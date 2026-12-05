@@ -1,0 +1,98 @@
+# Dependency discovery. The prebuilt binary tree is produced by
+# `scripts/fetch-deps.py`; CMake never downloads anything.
+include_guard(GLOBAL)
+
+set(EOS_DEPS_PREFIX "$ENV{HOME}/.local" CACHE PATH
+    "Prefix for Boost and SDL3 (not the prebuilt binary tree)")
+
+set(EOS_PREBUILT_ROOT "${CMAKE_SOURCE_DIR}/third_party/prebuilt" CACHE PATH
+    "In-tree prebuilt dependencies (Dawn, emdawnwebgpu, Slang)")
+
+if(NOT EOS_PREBUILT_PLATFORM)
+  if(CMAKE_HOST_WIN32)
+    set(_eos_prebuilt_os windows)
+  elseif(CMAKE_HOST_APPLE)
+    set(_eos_prebuilt_os darwin)
+  else()
+    set(_eos_prebuilt_os linux)
+  endif()
+  if(CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+    set(_eos_prebuilt_arch aarch64)
+  else()
+    set(_eos_prebuilt_arch x86_64)
+  endif()
+  set(EOS_PREBUILT_PLATFORM "${_eos_prebuilt_os}-${_eos_prebuilt_arch}" CACHE STRING
+      "Prebuilt platform key (e.g. linux-x86_64, windows-x86_64, ios-aarch64)")
+endif()
+if(NOT EOS_PREBUILT_MANIFEST)
+  set(EOS_PREBUILT_MANIFEST
+      "${EOS_PREBUILT_ROOT}/manifest-${EOS_PREBUILT_PLATFORM}.cmake")
+endif()
+
+if(NOT EXISTS "${EOS_PREBUILT_MANIFEST}")
+  # Transitional fallback for trees produced by the first version of the script.
+  if(EXISTS "${EOS_PREBUILT_ROOT}/manifest.cmake")
+    set(EOS_PREBUILT_MANIFEST "${EOS_PREBUILT_ROOT}/manifest.cmake")
+  else()
+    message(FATAL_ERROR
+      "The prebuilt dependency tree is missing.\n"
+      "  expected: ${EOS_PREBUILT_MANIFEST}\n"
+      "  run: python3 scripts/fetch-deps.py --platform ${EOS_PREBUILT_PLATFORM}\n"
+      "  (or set EOS_PREBUILT_ROOT to a tree produced by that script)")
+  endif()
+endif()
+include("${EOS_PREBUILT_MANIFEST}")
+
+include(EosDawn)
+if(EOS_SLANG_REL)
+  include(EosSlang)
+else()
+  # Target packages without a Slang build (for example iOS) still need the host
+  # slangc for material compilation, but nothing in M0 consumes libslang.
+  set(EOS_BUILD_SLANG_GATE OFF CACHE BOOL
+      "Run the M0.9 Slang go/no-go gate" FORCE)
+endif()
+
+add_library(eos_boost INTERFACE)
+if(EMSCRIPTEN)
+  # Only header-only Boost is used on the web. Point at the host headers
+  # explicitly because the toolchain restricts package discovery to the sysroot.
+  if(NOT EXISTS "${EOS_DEPS_PREFIX}/include/boost/version.hpp")
+    message(FATAL_ERROR
+      "Boost headers were not found.\n"
+      "  looked under: ${EOS_DEPS_PREFIX}/include\n"
+      "  install Boost or set EOS_DEPS_PREFIX.")
+  endif()
+  target_include_directories(eos_boost SYSTEM INTERFACE
+    "${EOS_DEPS_PREFIX}/include")
+else()
+  find_package(Boost 1.90 CONFIG QUIET HINTS "${EOS_DEPS_PREFIX}/lib/cmake")
+  if(NOT Boost_FOUND)
+    message(FATAL_ERROR
+      "Boost >= 1.90 was not found.\n"
+      "  looked under: ${EOS_DEPS_PREFIX}/lib/cmake\n"
+      "  install Boost or set EOS_DEPS_PREFIX.")
+  endif()
+  if(Boost_VERSION VERSION_LESS 1.90)
+    message(FATAL_ERROR "Boost ${Boost_VERSION} is too old; 1.90 or newer is required.")
+  endif()
+  target_link_libraries(eos_boost INTERFACE Boost::headers)
+endif()
+add_library(eos::boost ALIAS eos_boost)
+
+if(EMSCRIPTEN)
+  add_library(eos_sdl3 INTERFACE)
+  target_compile_options(eos_sdl3 INTERFACE --use-port=sdl3)
+  target_link_options(eos_sdl3 INTERFACE --use-port=sdl3)
+else()
+  find_package(SDL3 CONFIG QUIET HINTS "${EOS_DEPS_PREFIX}/lib/cmake/SDL3")
+  if(NOT SDL3_FOUND)
+    message(FATAL_ERROR
+      "SDL3 was not found.\n"
+      "  looked under: ${EOS_DEPS_PREFIX}/lib/cmake/SDL3\n"
+      "  install SDL3 or set EOS_DEPS_PREFIX.")
+  endif()
+  add_library(eos_sdl3 INTERFACE)
+  target_link_libraries(eos_sdl3 INTERFACE SDL3::SDL3)
+endif()
+add_library(eos::sdl3 ALIAS eos_sdl3)

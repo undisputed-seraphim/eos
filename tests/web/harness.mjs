@@ -1,0 +1,59 @@
+// Shared helpers for the Playwright image harnesses.
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+export function findChrome() {
+  if (process.env.EOS_CHROME_EXECUTABLE) return process.env.EOS_CHROME_EXECUTABLE;
+  const cache = path.join(process.env.HOME ?? '', '.cache/ms-playwright');
+  if (fs.existsSync(cache)) {
+    const builds = fs
+      .readdirSync(cache)
+      .filter((name) => /^chromium-\d+$/.test(name))
+      .sort((a, b) => Number(a.split('-')[1]) - Number(b.split('-')[1]));
+    for (let i = builds.length - 1; i >= 0; --i) {
+      const candidate = path.join(cache, builds[i], 'chrome-linux64', 'chrome');
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  for (const name of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']) {
+    for (const directory of (process.env.PATH ?? '').split(path.delimiter)) {
+      const candidate = path.join(directory, name);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+export async function startServer(root) {
+  const child = spawn(process.execPath, [path.join(repoRoot, 'web/server.mjs'), root, '0'], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const port = await new Promise((resolve, reject) => {
+    let buffer = '';
+    const timer = setTimeout(() => reject(new Error('server did not start')), 10000);
+    child.stdout.on('data', (chunk) => {
+      buffer += chunk.toString();
+      const match = /listening (\d+)/.exec(buffer);
+      if (match) {
+        clearTimeout(timer);
+        resolve(Number(match[1]));
+      }
+    });
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`server exited (${code})`));
+    });
+  });
+  return { child, port };
+}
+
+export function runImgDiff(imgdiff, actual, golden, extra = []) {
+  const proc = spawnSync(imgdiff, [actual, golden, ...extra], { stdio: 'inherit' });
+  return proc.status ?? 1;
+}
+
+export const skipCode = 77;

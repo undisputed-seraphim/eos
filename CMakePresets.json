@@ -1,0 +1,119 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 28,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "EOS_DEPS_PREFIX": "$env{HOME}/.local"
+      },
+      "environment": {
+        "PATH": "$env{HOME}/.local/bin:$penv{PATH}"
+      }
+    },
+    {
+      "name": "linux-debug",
+      "displayName": "Linux Debug (clang)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "EOS_WERROR": "ON"
+      }
+    },
+    {
+      "name": "linux-release",
+      "displayName": "Linux Release (clang)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++"
+      }
+    },
+    {
+      "name": "linux-headless",
+      "displayName": "Linux headless (lavapipe, no windowed samples)",
+      "inherits": "linux-release",
+      "cacheVariables": {
+        "EOS_BUILD_WINDOWED": "OFF"
+      }
+    },
+    {
+      "name": "wasm-debug",
+      "displayName": "WASM Debug (emdawnwebgpu)",
+      "inherits": "base",
+      "toolchainFile": "$env{HOME}/emsdk/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "EOS_BUILD_TESTS": "OFF",
+        "EOS_BUILD_TOOLS": "OFF"
+      }
+    },
+    {
+      "name": "wasm-release",
+      "displayName": "WASM Release (emdawnwebgpu)",
+      "inherits": "base",
+      "toolchainFile": "$env{HOME}/emsdk/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "EOS_BUILD_TESTS": "OFF",
+        "EOS_BUILD_TOOLS": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "linux-debug",
+      "configurePreset": "linux-debug"
+    },
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release"
+    },
+    {
+      "name": "linux-headless",
+      "configurePreset": "linux-headless"
+    },
+    {
+      "name": "wasm-debug",
+      "configurePreset": "wasm-debug"
+    },
+    {
+      "name": "wasm-release",
+      "configurePreset": "wasm-release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "linux-headless",
+      "configurePreset": "linux-headless",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-debug",
+      "configurePreset": "linux-debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

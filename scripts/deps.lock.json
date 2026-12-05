@@ -1,0 +1,384 @@
+{
+  "version": 2,
+  "platforms": {
+    "linux-x86_64": [
+      "dawn",
+      "slang",
+      "emdawnwebgpu"
+    ],
+    "windows-x86_64": [
+      "dawn",
+      "slang",
+      "emdawnwebgpu"
+    ],
+    "darwin-x86_64": [
+      "dawn",
+      "slang",
+      "emdawnwebgpu"
+    ],
+    "darwin-aarch64": [
+      "dawn",
+      "slang",
+      "emdawnwebgpu"
+    ],
+    "ios-aarch64": [
+      "dawn",
+      "dawn-headers"
+    ],
+    "ios-simulator": [
+      "dawn",
+      "dawn-headers"
+    ]
+  },
+  "packages": {
+    "dawn": {
+      "version": "v20261203.214319",
+      "revision": "e7dd86c48cc66556df5a09290e7f3d9e9ace9d8b",
+      "assets": {
+        "linux-x86_64": {
+          "url": "https://github.com/google/dawn/releases/download/v20261203.214319/Dawn-e7dd86c48cc66556df5a09290e7f3d9e9ace9d8b-ubuntu-latest-Release.tar.gz",
+          "sha256": "dab45f4fff17e2c8192b5a91f8a722353222305021fc8c5f2504f3c6040afe3d",
+          "archive": "tar.gz",
+          "root": "Dawn-e7dd86c48cc66556df5a09290e7f3d9e9ace9d8b-ubuntu-latest-Release",
+          "install": [
+            {
+              "from": "include",
+              "to": "include",
+              "type": "dir"
+            },
+            {
+              "from": "lib64/libwebgpu_dawn.a",
+              "to": "lib/libwebgpu_dawn.a",
+              "type": "file"
+            },
+            {
+              "from": "bin/tint",
+              "to": "bin/tint",
+              "type": "file",
+              "mode": "0755"
+            }
+          ],
+          "required": [
+            "include/dawn/webgpu_cpp.h",
+            "include/webgpu/webgpu_cpp.h",
+            "lib/libwebgpu_dawn.a",
+            "bin/tint"
+          ]
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/google/dawn/releases/download/v20261203.214319/Dawn-e7dd86c48cc66556df5a09290e7f3d9e9ace9d8b-windows-latest-Release.tar.gz",
+          "sha256": "575d1cd412652da894021baf1e7eac8d838d91a66396357b8e2071f1601bbc1c",
+          "archive": "tar.gz",
+          "root": "Dawn-e7dd86c48cc66556df5a09290e7f3d9e9ace9d8b-windows-latest-Release",
+          "install": [
+            {
+              "from": "include",
+              "to": "include",
+              "type": "dir"
+            },
+            {
+              "from": "lib/webgpu_dawn.lib",
+              "to": "lib/webgpu_dawn.lib",
+              "type": "file"
+            },
+            {
+              "from": "bin/tint.exe",
+              "to": "bin/tint.exe",
+              "type": "file"
+            }
+          ],
+          "required": [
+            "include/dawn/webgpu_cpp.h",
+            "include/webgpu/webgpu_cpp.h",
+            "lib/webgpu_dawn.lib",
+            "bin/tint.exe"
+          ]
+        },
+        "darwin-x86_64": {
+          "url": "https://github.com/google/dawn/releases/download/v20261203.214319/Dawn-e7dd86c48cc66556df5a09290e7f3d9e9ace9d8b-macos-15-intel-Release.tar.gz",
+          "sha256": "3b0a48a00891699a21be245cb60285b26d0c4d90db4854aa8f01314402de92d5",
+          "archive": "tar.gz",
+          "root": "Dawn-e7dd86c48cc66556df5a09290e7f3d9e9ace9d8b-macos-15-intel-Release",
+          "install": [
+            {
+              "from": "include",
+              "to": "include",
+              "type": "dir"
+            },
+            {
+              "from": "lib/libwebgpu_dawn.a",
+              "to": "lib/libwebgpu_dawn.a",
+              "type": "file"
+            },
+            {
+              "from": "bin/tint",
+              "to": "bin/tint",
+              "type": "file",
+              "mode": "0755"
+            }
+          ],
+          "required": [
+            "include/dawn/webgpu_cpp.h",
+            "include/webgpu/webgpu_cpp.h",
+            "lib/libwebgpu_dawn.a",
+            "bin/tint"
+          ]
+        },
+        "darwin-aarch64": {
+          "url": "https://github.com/google/dawn/releases/download/v20261203.214319/Dawn-e7dd86c48cc66556df5a09290e7f3d9e9ace9d8b-macos-latest-Release.tar.gz",
+          "sha256": "62482231c0e905f7b51a4484497ea4291cbf8f49dda4ab241cbb5dfa9bde6b28",
+          "archive": "tar.gz",
+          "root": "Dawn-e7dd86c48cc66556df5a09290e7f3d9e9ace9d8b-macos-latest-Release",
+          "install": [
+            {
+              "from": "include",
+              "to": "include",
+              "type": "dir"
+            },
+            {
+              "from": "lib/libwebgpu_dawn.a",
+              "to": "lib/libwebgpu_dawn.a",
+              "type": "file"
+            },
+            {
+              "from": "bin/tint",
+              "to": "bin/tint",
+              "type": "file",
+              "mode": "0755"
+            }
+          ],
+          "required": [
+            "include/dawn/webgpu_cpp.h",
+            "include/webgpu/webgpu_cpp.h",
+            "lib/libwebgpu_dawn.a",
+            "bin/tint"
+          ]
+        },
+        "ios-aarch64": {
+          "url": "https://github.com/google/dawn/releases/download/v20261203.214319/dawn-apple-e7dd86c48cc66556df5a09290e7f3d9e9ace9d8b.xcframework.tar.gz",
+          "sha256": "96970daa646c77df996ae5a51c07feb242d5fc85096155f4389434941bfd3928",
+          "archive": "tar.gz",
+          "root": "dawn-apple-e7dd86c48cc66556df5a09290e7f3d9e9ace9d8b.xcframework",
+          "install": [
+            {
+              "from": "ios-arm64/libwebgpu_dawn.a",
+              "to": "lib/libwebgpu_dawn.a",
+              "type": "file"
+            }
+          ],
+          "required": [
+            "lib/libwebgpu_dawn.a"
+          ]
+        },
+        "ios-simulator": {
+          "url": "https://github.com/google/dawn/releases/download/v20261203.214319/dawn-apple-e7dd86c48cc66556df5a09290e7f3d9e9ace9d8b.xcframework.tar.gz",
+          "sha256": "96970daa646c77df996ae5a51c07feb242d5fc85096155f4389434941bfd3928",
+          "archive": "tar.gz",
+          "root": "dawn-apple-e7dd86c48cc66556df5a09290e7f3d9e9ace9d8b.xcframework",
+          "install": [
+            {
+              "from": "ios-arm64_x86_64-simulator/libwebgpu_dawn.a",
+              "to": "lib/libwebgpu_dawn.a",
+              "type": "file"
+            }
+          ],
+          "required": [
+            "lib/libwebgpu_dawn.a"
+          ]
+        }
+      }
+    },
+    "dawn-headers": {
+      "version": "v20261203.214319",
+      "assets": {
+        "any": {
+          "url": "https://github.com/google/dawn/releases/download/v20261203.214319/dawn-headers-e7dd86c48cc66556df5a09290e7f3d9e9ace9d8b.tar.gz",
+          "sha256": "3c98c144840a62ee72fc9e3329975c795f8eb847524595a1bd66a37fbefd7504",
+          "archive": "tar.gz",
+          "root": "dawn-headers",
+          "install": [
+            {
+              "from": "include",
+              "to": "include",
+              "type": "dir"
+            }
+          ],
+          "required": [
+            "include/dawn/webgpu_cpp.h",
+            "include/webgpu/webgpu_cpp.h"
+          ]
+        }
+      }
+    },
+    "emdawnwebgpu": {
+      "version": "v20261203.214319",
+      "assets": {
+        "any": {
+          "url": "https://github.com/google/dawn/releases/download/v20261203.214319/emdawnwebgpu_pkg-v20261203.214319.zip",
+          "sha256": "af182b4f3bdbcf4779750946db83eb069a5f9a2461f6dbadd8f1eba662a00394",
+          "archive": "zip",
+          "root": "emdawnwebgpu_pkg",
+          "install": [
+            {
+              "from": ".",
+              "to": ".",
+              "type": "dir"
+            }
+          ],
+          "required": [
+            "emdawnwebgpu.port.py",
+            "webgpu_cpp/include/webgpu/webgpu_cpp.h",
+            "webgpu/include/webgpu/webgpu.h"
+          ]
+        }
+      }
+    },
+    "slang": {
+      "version": "2026.23.1",
+      "assets": {
+        "linux-x86_64": {
+          "url": "https://github.com/shader-slang/slang/releases/download/v2026.23.1/slang-2026.23.1-linux-x86_64.tar.gz",
+          "sha256": "2f62c0dec237609f810f9a0cdec8c1ee70e84c272a98d51f351773ff0657fdea",
+          "archive": "tar.gz",
+          "root": "",
+          "install": [
+            {
+              "from": "bin",
+              "to": "bin",
+              "type": "dir"
+            },
+            {
+              "from": "lib",
+              "to": "lib",
+              "type": "dir"
+            },
+            {
+              "from": "include",
+              "to": "include",
+              "type": "dir"
+            },
+            {
+              "from": "share",
+              "to": "share",
+              "type": "dir",
+              "optional": true
+            }
+          ],
+          "required": [
+            "bin/slangc",
+            "lib/libslang.so",
+            "include/slang.h"
+          ]
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/shader-slang/slang/releases/download/v2026.23.1/slang-2026.23.1-windows-x86_64.tar.gz",
+          "sha256": "76382805ade1a6569d86f75c37b1460d938967fa741ea5820e54152058ab06e5",
+          "archive": "tar.gz",
+          "root": "",
+          "install": [
+            {
+              "from": "bin",
+              "to": "bin",
+              "type": "dir"
+            },
+            {
+              "from": "lib",
+              "to": "lib",
+              "type": "dir"
+            },
+            {
+              "from": "include",
+              "to": "include",
+              "type": "dir"
+            },
+            {
+              "from": "share",
+              "to": "share",
+              "type": "dir",
+              "optional": true
+            }
+          ],
+          "required": [
+            "bin/slangc.exe",
+            "lib/slang.lib",
+            "include/slang.h"
+          ]
+        },
+        "darwin-x86_64": {
+          "url": "https://github.com/shader-slang/slang/releases/download/v2026.23.1/slang-2026.23.1-macos-x86_64.tar.gz",
+          "sha256": "7133f615559b3ce894fbb38602c73754ab56dd219afad394d3196ff9f82115b5",
+          "archive": "tar.gz",
+          "root": "",
+          "install": [
+            {
+              "from": "bin",
+              "to": "bin",
+              "type": "dir"
+            },
+            {
+              "from": "lib",
+              "to": "lib",
+              "type": "dir"
+            },
+            {
+              "from": "include",
+              "to": "include",
+              "type": "dir"
+            },
+            {
+              "from": "share",
+              "to": "share",
+              "type": "dir",
+              "optional": true
+            }
+          ],
+          "required": [
+            "bin/slangc",
+            "lib/libslang.dylib",
+            "include/slang.h"
+          ]
+        },
+        "darwin-aarch64": {
+          "url": "https://github.com/shader-slang/slang/releases/download/v2026.23.1/slang-2026.23.1-macos-aarch64.tar.gz",
+          "sha256": "34b09a55e2c3b1417e11846a259638f178b725c74613b04e863c095016fb21c6",
+          "archive": "tar.gz",
+          "root": "",
+          "install": [
+            {
+              "from": "bin",
+              "to": "bin",
+              "type": "dir"
+            },
+            {
+              "from": "lib",
+              "to": "lib",
+              "type": "dir"
+            },
+            {
+              "from": "include",
+              "to": "include",
+              "type": "dir"
+            },
+            {
+              "from": "share",
+              "to": "share",
+              "type": "dir",
+              "optional": true
+            }
+          ],
+          "required": [
+            "bin/slangc",
+            "lib/libslang.dylib",
+            "include/slang.h"
+          ]
+        }
+      }
+    }
+  },
+  "notes": {
+    "linux": "Primary development/test host. Dawn ubuntu-latest archive and Slang linux-x86_64.",
+    "windows": "Dawn windows-latest is an x86_64 MSVC build; Slang windows-x86_64. No Dawn Windows ARM64 asset is published.",
+    "macos": "Dawn has separate macos-15-intel (x86_64) and macos-latest (arm64) archives; Slang has matching macos-x86_64/aarch64 packages.",
+    "ios": "Dawn iOS device and simulator libraries come from the apple xcframework; headers come from dawn-headers. Slang publishes no iOS binaries, so iOS uses the host macOS slangc for shader compilation. iOS CMake wiring is not complete yet."
+  }
+}

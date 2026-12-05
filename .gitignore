@@ -1,0 +1,9 @@
+/build/
+/out/
+/compile_commands.json
+/tests/web/node_modules/
+*.swp
+*.user
+.DS_Store
+__pycache__/
+/third_party/prebuilt/

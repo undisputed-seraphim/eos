@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Formatting + the harness-side lint checks from the plan.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+files=$(find engine samples tests/slang_gate tools/eos-imgdiff -type f \( -name '*.h' -o -name '*.cpp' \))
+clang-format --dry-run --Werror $files
+
+# The web build must never block on WaitAny; native code should only use it
+# behind an explicit platform guard.
+if grep -RnE --include='*.cpp' --include='*.h' 'WaitAny[[:space:]]*\(' engine samples tests/slang_gate; then
+  echo "WaitAny found outside a reviewed platform guard" >&2
+  exit 1
+fi
+
+python3 -m py_compile tests/slang_gate/run_gate.py
+python3 -m py_compile scripts/fetch-deps.py
+if [ -f third_party/prebuilt/manifest.cmake ]; then
+  python3 scripts/fetch-deps.py --check >/dev/null
+fi
+node --check web/server.mjs
+node --check tests/web/run_triangle.mjs
+node --check tests/web/run_slang_gate.mjs
+node --check tests/web/harness.mjs
+
+echo "lint: ok"

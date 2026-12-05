@@ -1,0 +1,68 @@
+if(EMSCRIPTEN)
+  return()
+endif()
+
+# Goldens are per backend. Native defaults to lavapipe; Chrome uses its own
+# built-in software fallback in headless CI.
+set(EOS_GOLDEN_BACKEND "lavapipe" CACHE STRING
+    "Golden backend suffix for native image tests")
+set(EOS_TRIANGLE_GOLDEN_WEB
+    "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/triangle_chrome_256.png")
+set(EOS_TRIANGLE_GOLDEN_NATIVE
+    "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/triangle_${EOS_GOLDEN_BACKEND}_256.png")
+
+if(TARGET eos_triangle_headless AND TARGET eos-imgdiff)
+  add_test(NAME triangle_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_triangle_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${EOS_TRIANGLE_GOLDEN_NATIVE}
+      -DOUT=${CMAKE_BINARY_DIR}/tests/triangle_native.png
+      -DICD=${EOS_TEST_ICD}
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+
+  set_tests_properties(triangle_native PROPERTIES
+    LABELS "image;native"
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+endif()
+
+option(EOS_ENABLE_WEB_TESTS "Register the Playwright/Chrome tests against the wasm build" ON)
+set(EOS_WASM_BUILD_DIR "${CMAKE_SOURCE_DIR}/build/wasm-debug" CACHE PATH
+    "Wasm build directory used by the web golden tests")
+
+if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
+  file(GLOB _eos_emsdk_node_bins "$ENV{HOME}/emsdk/node/*/bin")
+  if(_eos_emsdk_node_bins)
+    list(SORT _eos_emsdk_node_bins COMPARE NATURAL)
+    list(GET _eos_emsdk_node_bins -1 _eos_emsdk_node_bin)
+  endif()
+  find_program(EOS_NODE_EXECUTABLE NAMES node HINTS "${_eos_emsdk_node_bin}")
+  if(EOS_NODE_EXECUTABLE)
+    add_test(NAME triangle_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_triangle.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/00_triangle/eos_triangle.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/00_triangle"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${EOS_TRIANGLE_GOLDEN_WEB}"
+        --out "${CMAKE_BINARY_DIR}/tests/triangle_web.png")
+    set_tests_properties(triangle_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 180
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME slang_gate_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_slang_gate.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/tests/slang_gate/eos_slang_gate_web.html"
+        --root "${EOS_WASM_BUILD_DIR}/tests/slang_gate"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden-dir "${CMAKE_CURRENT_SOURCE_DIR}/image/golden"
+        --out-dir "${CMAKE_BINARY_DIR}/tests/slang_gate"
+        --backend chrome)
+    set_tests_properties(slang_gate_web PROPERTIES
+      LABELS "image;web;slang"
+      TIMEOUT 240
+      SKIP_RETURN_CODE 77)
+  endif()
+endif()
