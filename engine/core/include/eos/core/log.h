@@ -2,8 +2,10 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <format>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 // Engine libraries are compiled without exceptions (enforced in CMake); fail
@@ -25,24 +27,44 @@ enum class Level : int {
 };
 
 struct Record {
-	Level level;
+	Level level = Level::Info;
 	std::string_view logger;
 	std::string_view message;
+	uint64_t frame = 0;
+	std::thread::id thread;
 };
 
+// A backend receives already-formatted records. Implementations must be safe
+// for concurrent calls when used from worker threads.
+class Backend {
+public:
+	virtual ~Backend() = default;
+	virtual void log(const Record& record) noexcept = 0;
+	virtual void flush() noexcept {}
+};
+
+// Compatibility with the tiny M0 facade. A null sink restores the default
+// stderr backend.
 using Sink = void (*)(const Record&) noexcept;
 
-// M0 logging is deliberately tiny: named loggers, a global level and one sink.
-// M1 replaces this with the full hierarchical EOS_LOG facade.
+void setBackend(Backend* backend) noexcept;
+[[nodiscard]] Backend* backend() noexcept;
 void setSink(Sink sink) noexcept;
 [[nodiscard]] Sink sink() noexcept;
 
+// Longest-prefix logger levels. setLevel("eos.render", Warn) also applies to
+// eos.render.shadow unless a more specific level is set.
+void setLevel(std::string_view logger, Level level) noexcept;
 void setGlobalLevel(Level level) noexcept;
 [[nodiscard]] Level globalLevel() noexcept;
-[[nodiscard]] bool enabled(Level level) noexcept;
+[[nodiscard]] bool enabled(std::string_view logger, Level level) noexcept;
+
+void setFrame(uint64_t frame) noexcept;
+[[nodiscard]] uint64_t frame() noexcept;
 
 // Reads EOS_LOG_LEVEL (trace|debug|info|warn|error|off).
 void initFromEnvironment() noexcept;
+void flush() noexcept;
 
 class Logger {
 public:
@@ -51,9 +73,9 @@ public:
 
 	template <class... Args>
 	void log(Level level, std::format_string<Args...> fmt, Args&&... args) const noexcept {
-		if (!enabled(level)) {
+		if (!enabled(name_, level))
 			return;
-		}
+
 		char buffer[1024];
 		constexpr std::size_t kCapacity = sizeof(buffer) - 1;
 		constexpr std::string_view kEllipsis = "...";
@@ -67,18 +89,21 @@ public:
 			length = kCapacity;
 		}
 		buffer[length] = '\0';
-		const Record record{level, name_, std::string_view(buffer, length)};
-		if (Sink s = sink()) {
-			s(record);
-		} else {
-			defaultSink(record);
-		}
+
+		const Record record{
+			level,
+			name_,
+			std::string_view(buffer, length),
+			frame(),
+			std::this_thread::get_id(),
+		};
+		if (Backend* target = backend())
+			target->log(record);
 	}
 
 	[[nodiscard]] constexpr std::string_view name() const noexcept { return name_; }
 
 private:
-	static void defaultSink(const Record& record) noexcept;
 	std::string_view name_;
 };
 
@@ -86,33 +111,42 @@ private:
 
 } // namespace eos::log
 
+#ifndef EOS_LOG_COMPILE_LEVEL
+#define EOS_LOG_COMPILE_LEVEL 0
+#endif
+
 #define EOS_LOG_TRACE(logger_name, ...)                                                                                \
 	do {                                                                                                               \
-		if (::eos::log::enabled(::eos::log::Level::Trace)) {                                                           \
-			::eos::log::get(logger_name).log(::eos::log::Level::Trace, __VA_ARGS__);                                   \
+		if constexpr (EOS_LOG_COMPILE_LEVEL <= 0) {                                                                    \
+			if (::eos::log::enabled(logger_name, ::eos::log::Level::Trace))                                            \
+				::eos::log::get(logger_name).log(::eos::log::Level::Trace, __VA_ARGS__);                               \
 		}                                                                                                              \
 	} while (0)
 #define EOS_LOG_DEBUG(logger_name, ...)                                                                                \
 	do {                                                                                                               \
-		if (::eos::log::enabled(::eos::log::Level::Debug)) {                                                           \
-			::eos::log::get(logger_name).log(::eos::log::Level::Debug, __VA_ARGS__);                                   \
+		if constexpr (EOS_LOG_COMPILE_LEVEL <= 1) {                                                                    \
+			if (::eos::log::enabled(logger_name, ::eos::log::Level::Debug))                                            \
+				::eos::log::get(logger_name).log(::eos::log::Level::Debug, __VA_ARGS__);                               \
 		}                                                                                                              \
 	} while (0)
 #define EOS_LOG_INFO(logger_name, ...)                                                                                 \
 	do {                                                                                                               \
-		if (::eos::log::enabled(::eos::log::Level::Info)) {                                                            \
-			::eos::log::get(logger_name).log(::eos::log::Level::Info, __VA_ARGS__);                                    \
+		if constexpr (EOS_LOG_COMPILE_LEVEL <= 2) {                                                                    \
+			if (::eos::log::enabled(logger_name, ::eos::log::Level::Info))                                             \
+				::eos::log::get(logger_name).log(::eos::log::Level::Info, __VA_ARGS__);                                \
 		}                                                                                                              \
 	} while (0)
 #define EOS_LOG_WARN(logger_name, ...)                                                                                 \
 	do {                                                                                                               \
-		if (::eos::log::enabled(::eos::log::Level::Warn)) {                                                            \
-			::eos::log::get(logger_name).log(::eos::log::Level::Warn, __VA_ARGS__);                                    \
+		if constexpr (EOS_LOG_COMPILE_LEVEL <= 3) {                                                                    \
+			if (::eos::log::enabled(logger_name, ::eos::log::Level::Warn))                                             \
+				::eos::log::get(logger_name).log(::eos::log::Level::Warn, __VA_ARGS__);                                \
 		}                                                                                                              \
 	} while (0)
 #define EOS_LOG_ERROR(logger_name, ...)                                                                                \
 	do {                                                                                                               \
-		if (::eos::log::enabled(::eos::log::Level::Error)) {                                                           \
-			::eos::log::get(logger_name).log(::eos::log::Level::Error, __VA_ARGS__);                                   \
+		if constexpr (EOS_LOG_COMPILE_LEVEL <= 4) {                                                                    \
+			if (::eos::log::enabled(logger_name, ::eos::log::Level::Error))                                            \
+				::eos::log::get(logger_name).log(::eos::log::Level::Error, __VA_ARGS__);                               \
 		}                                                                                                              \
 	} while (0)

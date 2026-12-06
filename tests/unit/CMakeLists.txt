@@ -1,0 +1,21 @@
+add_executable(eos_unit_tests
+  main.cpp
+  math_test.cpp
+  handle_test.cpp
+  log_test.cpp
+  jobs_test.cpp)
+
+target_compile_features(eos_unit_tests PRIVATE cxx_std_23)
+target_link_libraries(eos_unit_tests PRIVATE eos::core)
+
+if(MSVC)
+  target_compile_options(eos_unit_tests PRIVATE /W4)
+else()
+  target_compile_options(eos_unit_tests PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
+  if(EOS_WERROR)
+    target_compile_options(eos_unit_tests PRIVATE -Werror)
+  endif()
+endif()
+
+add_test(NAME eos_unit_tests COMMAND eos_unit_tests)
+set_tests_properties(eos_unit_tests PROPERTIES LABELS "unit")

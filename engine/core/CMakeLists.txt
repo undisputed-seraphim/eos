@@ -1,4 +1,5 @@
 add_library(eos_core STATIC
+  src/jobs.cpp
   src/log.cpp)
 
 eos_target_defaults(eos_core)

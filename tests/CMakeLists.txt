@@ -2,6 +2,8 @@ if(EMSCRIPTEN)
   return()
 endif()
 
+add_subdirectory(unit)
+
 # Goldens are per backend. Native defaults to lavapipe; Chrome uses its own
 # built-in software fallback in headless CI.
 set(EOS_GOLDEN_BACKEND "lavapipe" CACHE STRING
