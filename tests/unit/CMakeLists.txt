@@ -4,10 +4,11 @@ add_executable(eos_unit_tests
   handle_test.cpp
   log_test.cpp
   jobs_test.cpp
-  gpu_cache_test.cpp)
+  gpu_cache_test.cpp
+  frame_graph_test.cpp)
 
 target_compile_features(eos_unit_tests PRIVATE cxx_std_23)
-target_link_libraries(eos_unit_tests PRIVATE eos::core eos::gpu)
+target_link_libraries(eos_unit_tests PRIVATE eos::core eos::gpu eos::render)
 
 if(MSVC)
   target_compile_options(eos_unit_tests PRIVATE /W4)

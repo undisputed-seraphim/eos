@@ -91,14 +91,12 @@ void TriangleRenderer::shutdown() {
 	outputFormat_ = wgpu::TextureFormat::Undefined;
 	sceneBindGroup_ = {};
 	sceneView_ = {};
-	sceneTexture_ = {};
 	scenePipelineLayout_ = {};
 	scenePipeline_ = {};
 	outputModule_ = {};
 	sceneModule_ = {};
 	vertexBuffer_ = {};
-	width_ = 0;
-	height_ = 0;
+	frameGraph_ = eos::render::FrameGraph{};
 	queue_ = nullptr;
 	device_ = nullptr;
 }
@@ -109,6 +107,7 @@ Result<void> TriangleRenderer::initialize(const gpu::Context& context) {
 	}
 	device_ = context.device();
 	queue_ = context.queue();
+	frameGraph_ = eos::render::FrameGraph(device_);
 
 	wgpu::BufferDescriptor bufferDescriptor{};
 	bufferDescriptor.label = "triangle vertices";
@@ -189,22 +188,13 @@ Result<void> TriangleRenderer::initialize(const gpu::Context& context) {
 	return {};
 }
 
-Result<void> TriangleRenderer::ensureSize(uint32_t width, uint32_t height) {
-	if (width == 0 || height == 0) {
-		return makeError("triangle target has zero size", "eos.samples.triangle");
-	}
-	if (sceneTexture_ && width == width_ && height == height_) {
+Result<void> TriangleRenderer::ensureSceneBindGroup(const wgpu::TextureView& view) {
+	if (!view)
+		return makeError("triangle scene view is null", "eos.samples.triangle");
+	if (sceneBindGroup_ && sceneView_.Get() == view.Get())
 		return {};
-	}
 
-	wgpu::TextureDescriptor descriptor{};
-	descriptor.label = "triangle linear color";
-	descriptor.size = {width, height, 1};
-	descriptor.format = wgpu::TextureFormat::RGBA16Float;
-	descriptor.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding;
-	sceneTexture_ = device_.CreateTexture(&descriptor);
-	sceneView_ = sceneTexture_.CreateView();
-
+	sceneView_ = view;
 	wgpu::BindGroupEntry entry{};
 	entry.binding = 0;
 	entry.textureView = sceneView_;
@@ -215,9 +205,6 @@ Result<void> TriangleRenderer::ensureSize(uint32_t width, uint32_t height) {
 	bindGroupDescriptor.entryCount = 1;
 	bindGroupDescriptor.entries = &entry;
 	sceneBindGroup_ = device_.CreateBindGroup(&bindGroupDescriptor);
-
-	width_ = width;
-	height_ = height;
 	return {};
 }
 
@@ -264,18 +251,26 @@ Result<void> TriangleRenderer::render(
 	if (!target) {
 		return makeError("render target is null", "eos.samples.triangle");
 	}
-	if (auto result = ensureSize(width, height); !result) {
-		return result;
+	if (width == 0 || height == 0) {
+		return makeError("triangle target has zero size", "eos.samples.triangle");
 	}
 	if (auto result = ensureOutputPipeline(targetFormat); !result) {
 		return result;
 	}
 
-	wgpu::CommandEncoder encoder = device_.CreateCommandEncoder();
+	frameGraph_.beginFrame();
 
-	{
+	eos::render::TextureDesc sceneDescriptor{};
+	sceneDescriptor.label = "triangle linear color";
+	sceneDescriptor.format = wgpu::TextureFormat::RGBA16Float;
+	sceneDescriptor.width = width;
+	sceneDescriptor.height = height;
+	const eos::render::TextureHandle scene = frameGraph_.createTexture(1, sceneDescriptor);
+	const eos::render::TextureHandle output = frameGraph_.importTexture(2, {}, target, "triangle output");
+
+	frameGraph_.addPass("triangle scene").write(scene).execute([this, scene](eos::render::PassContext& context) {
 		wgpu::RenderPassColorAttachment attachment{};
-		attachment.view = sceneView_;
+		attachment.view = context.view(scene);
 		attachment.loadOp = wgpu::LoadOp::Clear;
 		attachment.storeOp = wgpu::StoreOp::Store;
 		attachment.clearValue = {0.01, 0.01, 0.012, 1.0};
@@ -285,32 +280,41 @@ Result<void> TriangleRenderer::render(
 		passDescriptor.colorAttachmentCount = 1;
 		passDescriptor.colorAttachments = &attachment;
 
-		wgpu::RenderPassEncoder pass = encoder.BeginRenderPass(&passDescriptor);
+		wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&passDescriptor);
 		pass.SetPipeline(scenePipeline_);
 		pass.SetVertexBuffer(0, vertexBuffer_);
 		pass.Draw(3);
 		pass.End();
+	});
+
+	frameGraph_.addPass("triangle output")
+		.read(scene)
+		.write(output)
+		.execute([this, output](eos::render::PassContext& context) {
+			wgpu::RenderPassColorAttachment attachment{};
+			attachment.view = context.view(output);
+			attachment.loadOp = wgpu::LoadOp::Clear;
+			attachment.storeOp = wgpu::StoreOp::Store;
+			attachment.clearValue = {0.0, 0.0, 0.0, 1.0};
+
+			wgpu::RenderPassDescriptor passDescriptor{};
+			passDescriptor.label = "triangle output pass";
+			passDescriptor.colorAttachmentCount = 1;
+			passDescriptor.colorAttachments = &attachment;
+
+			wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&passDescriptor);
+			pass.SetPipeline(outputPipeline_);
+			pass.SetBindGroup(0, sceneBindGroup_);
+			pass.Draw(3);
+			pass.End();
+		});
+
+	frameGraph_.compile();
+	if (auto result = ensureSceneBindGroup(frameGraph_.textureView(scene)); !result) {
+		return result;
 	}
-
-	{
-		wgpu::RenderPassColorAttachment attachment{};
-		attachment.view = target;
-		attachment.loadOp = wgpu::LoadOp::Clear;
-		attachment.storeOp = wgpu::StoreOp::Store;
-		attachment.clearValue = {0.0, 0.0, 0.0, 1.0};
-
-		wgpu::RenderPassDescriptor passDescriptor{};
-		passDescriptor.label = "triangle output pass";
-		passDescriptor.colorAttachmentCount = 1;
-		passDescriptor.colorAttachments = &attachment;
-
-		wgpu::RenderPassEncoder pass = encoder.BeginRenderPass(&passDescriptor);
-		pass.SetPipeline(outputPipeline_);
-		pass.SetBindGroup(0, sceneBindGroup_);
-		pass.Draw(3);
-		pass.End();
-	}
-
+	wgpu::CommandEncoder encoder = device_.CreateCommandEncoder();
+	frameGraph_.execute(encoder);
 	wgpu::CommandBuffer commands = encoder.Finish();
 	queue_.Submit(1, &commands);
 	return {};

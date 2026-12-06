@@ -6,11 +6,13 @@
 
 #include "eos/core/error.h"
 #include "eos/gpu/context.h"
+#include "eos/render/frame_graph.h"
 
 namespace eos::samples {
 
 // M0 renderer: hand-written WGSL, one scene pass into a linear HDR target and an
-// explicit sRGB output-transform pass into a non-sRGB target.
+// explicit sRGB output-transform pass into a non-sRGB target. The passes run
+// through the frame graph so the resource/culling path is exercised.
 class TriangleRenderer {
 public:
 	TriangleRenderer() = default;
@@ -27,8 +29,8 @@ public:
 	[[nodiscard]] bool initialized() const noexcept { return device_ != nullptr; }
 
 private:
-	Result<void> ensureSize(uint32_t width, uint32_t height);
 	Result<void> ensureOutputPipeline(wgpu::TextureFormat format);
+	Result<void> ensureSceneBindGroup(const wgpu::TextureView& view);
 	wgpu::ShaderModule makeModule(const char* label, const char* wgsl) const;
 
 	wgpu::Device device_;
@@ -42,11 +44,9 @@ private:
 	wgpu::PipelineLayout outputPipelineLayout_;
 	wgpu::RenderPipeline outputPipeline_;
 	wgpu::TextureFormat outputFormat_ = wgpu::TextureFormat::Undefined;
-	wgpu::Texture sceneTexture_;
 	wgpu::TextureView sceneView_;
 	wgpu::BindGroup sceneBindGroup_;
-	uint32_t width_ = 0;
-	uint32_t height_ = 0;
+	eos::render::FrameGraph frameGraph_;
 };
 
 } // namespace eos::samples

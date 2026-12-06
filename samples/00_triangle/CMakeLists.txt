@@ -3,7 +3,7 @@ add_library(eos_triangle_renderer STATIC
 
 eos_target_defaults(eos_triangle_renderer)
 target_include_directories(eos_triangle_renderer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(eos_triangle_renderer PUBLIC eos::gpu eos::sample::common)
+target_link_libraries(eos_triangle_renderer PUBLIC eos::gpu eos::render eos::sample::common)
 
 if(NOT EMSCRIPTEN)
   add_executable(eos_triangle_headless headless.cpp)

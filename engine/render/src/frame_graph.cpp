@@ -1,0 +1,263 @@
+#include "eos/render/frame_graph.h"
+
+#include <algorithm>
+#include <sstream>
+#include <utility>
+
+namespace eos::render {
+namespace {
+
+[[nodiscard]] bool sameDescriptor(const TextureDesc& a, const TextureDesc& b) noexcept {
+	return a.format == b.format && a.width == b.width && a.height == b.height &&
+		   a.depthOrArrayLayers == b.depthOrArrayLayers && a.mipLevelCount == b.mipLevelCount &&
+		   a.sampleCount == b.sampleCount && a.dimension == b.dimension && a.usage == b.usage;
+}
+
+[[nodiscard]] bool contains(const std::vector<TextureHandle>& handles, TextureHandle handle) noexcept {
+	return std::find(handles.begin(), handles.end(), handle) != handles.end();
+}
+
+} // namespace
+
+wgpu::TextureView PassContext::view(TextureHandle handle) const { return graph.textureView(handle); }
+
+wgpu::Texture PassContext::texture(TextureHandle handle) const { return graph.texture(handle); }
+
+PassBuilder& PassBuilder::read(TextureHandle handle) {
+	graph_.passes_[index_].reads.push_back(handle);
+	graph_.compiled_ = false;
+	return *this;
+}
+
+PassBuilder& PassBuilder::write(TextureHandle handle) {
+	graph_.passes_[index_].writes.push_back(handle);
+	graph_.compiled_ = false;
+	return *this;
+}
+
+PassBuilder& PassBuilder::sideEffect() {
+	graph_.passes_[index_].sideEffect = true;
+	graph_.compiled_ = false;
+	return *this;
+}
+
+PassBuilder& PassBuilder::execute(std::function<void(PassContext&)> callback) {
+	graph_.passes_[index_].execute = std::move(callback);
+	return *this;
+}
+
+FrameGraph::FrameGraph(wgpu::Device device)
+	: device_(std::move(device)) {}
+
+void FrameGraph::beginFrame() {
+	passes_.clear();
+	live_.clear();
+	compiled_ = false;
+	++frameIndex_;
+}
+
+TextureHandle FrameGraph::createTexture(uint64_t key, const TextureDesc& descriptor) {
+	for (size_t index = 0; index < textures_.size(); ++index) {
+		TextureEntry& entry = textures_[index];
+		if (entry.key != key)
+			continue;
+		if (!sameDescriptor(entry.descriptor, descriptor)) {
+			entry.texture = {};
+			entry.view = {};
+			entry.descriptor = descriptor;
+			entry.label = std::string(descriptor.label);
+		}
+		entry.imported = false;
+		compiled_ = false;
+		return {static_cast<uint32_t>(index)};
+	}
+
+	TextureEntry entry;
+	entry.key = key;
+	entry.descriptor = descriptor;
+	entry.label = std::string(descriptor.label);
+	entry.descriptor.label = {};
+	textures_.push_back(std::move(entry));
+	compiled_ = false;
+	return {static_cast<uint32_t>(textures_.size() - 1)};
+}
+
+TextureHandle
+FrameGraph::importTexture(uint64_t key, wgpu::Texture texture, wgpu::TextureView view, std::string_view label) {
+	for (size_t index = 0; index < textures_.size(); ++index) {
+		TextureEntry& entry = textures_[index];
+		if (entry.key != key)
+			continue;
+		entry.texture = std::move(texture);
+		entry.view = std::move(view);
+		entry.imported = true;
+		entry.label = std::string(label);
+		compiled_ = false;
+		return {static_cast<uint32_t>(index)};
+	}
+
+	TextureEntry entry;
+	entry.key = key;
+	entry.texture = std::move(texture);
+	entry.view = std::move(view);
+	entry.imported = true;
+	entry.label = std::string(label);
+	textures_.push_back(std::move(entry));
+	compiled_ = false;
+	return {static_cast<uint32_t>(textures_.size() - 1)};
+}
+
+void FrameGraph::preserve(TextureHandle handle) {
+	if (handle.index >= textures_.size())
+		return;
+	textures_[handle.index].preserved = true;
+	compiled_ = false;
+}
+
+PassBuilder FrameGraph::addPass(std::string_view name) {
+	Pass pass;
+	pass.name = std::string(name);
+	passes_.push_back(std::move(pass));
+	compiled_ = false;
+	return PassBuilder{*this, passes_.size() - 1};
+}
+
+void FrameGraph::compile() {
+	live_.assign(passes_.size(), false);
+
+	for (size_t index = 0; index < passes_.size(); ++index) {
+		const Pass& pass = passes_[index];
+		if (pass.sideEffect)
+			live_[index] = true;
+		for (TextureHandle handle : pass.writes) {
+			if (handle.index >= textures_.size())
+				continue;
+			const TextureEntry& entry = textures_[handle.index];
+			if (entry.imported || entry.preserved)
+				live_[index] = true;
+		}
+	}
+
+	bool changed = true;
+	while (changed) {
+		changed = false;
+		for (size_t index = 0; index < passes_.size(); ++index) {
+			if (!live_[index])
+				continue;
+			for (TextureHandle handle : passes_[index].reads) {
+				for (size_t producer = index; producer-- > 0;) {
+					if (!contains(passes_[producer].writes, handle))
+						continue;
+					if (!live_[producer]) {
+						live_[producer] = true;
+						changed = true;
+					}
+					break;
+				}
+			}
+		}
+	}
+
+	for (size_t index = 0; index < passes_.size(); ++index) {
+		if (!live_[index])
+			continue;
+		for (TextureHandle handle : passes_[index].reads)
+			if (handle.index < textures_.size())
+				ensureTexture(textures_[handle.index]);
+		for (TextureHandle handle : passes_[index].writes)
+			if (handle.index < textures_.size())
+				ensureTexture(textures_[handle.index]);
+	}
+	for (TextureEntry& entry : textures_) {
+		if (entry.preserved)
+			ensureTexture(entry);
+	}
+
+	compiled_ = true;
+}
+
+void FrameGraph::execute(wgpu::CommandEncoder& encoder) {
+	if (!compiled_)
+		compile();
+
+	PassContext context{*this, encoder};
+	for (size_t index = 0; index < passes_.size(); ++index) {
+		if (live_[index] && passes_[index].execute)
+			passes_[index].execute(context);
+	}
+}
+
+wgpu::TextureView FrameGraph::textureView(TextureHandle handle) const {
+	if (handle.index >= textures_.size())
+		return {};
+	return textures_[handle.index].view;
+}
+
+wgpu::Texture FrameGraph::texture(TextureHandle handle) const {
+	if (handle.index >= textures_.size())
+		return {};
+	return textures_[handle.index].texture;
+}
+
+bool FrameGraph::live(size_t passIndex) const { return passIndex < live_.size() && live_[passIndex]; }
+
+size_t FrameGraph::livePassCount() const { return static_cast<size_t>(std::count(live_.begin(), live_.end(), true)); }
+
+std::string FrameGraph::dumpJson() const {
+	std::ostringstream out;
+	out << "{\n  \"frame\": " << frameIndex_ << ",\n  \"resources\": [\n";
+	for (size_t index = 0; index < textures_.size(); ++index) {
+		const TextureEntry& entry = textures_[index];
+		out << "    {\"index\": " << index << ", \"label\": \"" << entry.label << "\", \"key\": " << entry.key
+			<< ", \"format\": " << static_cast<int>(entry.descriptor.format)
+			<< ", \"width\": " << entry.descriptor.width << ", \"height\": " << entry.descriptor.height
+			<< ", \"samples\": " << entry.descriptor.sampleCount
+			<< ", \"imported\": " << (entry.imported ? "true" : "false")
+			<< ", \"preserved\": " << (entry.preserved ? "true" : "false") << "}";
+		if (index + 1 < textures_.size())
+			out << ',';
+		out << '\n';
+	}
+	out << "  ],\n  \"passes\": [\n";
+	for (size_t index = 0; index < passes_.size(); ++index) {
+		const Pass& pass = passes_[index];
+		out << "    {\"index\": " << index << ", \"name\": \"" << pass.name
+			<< "\", \"live\": " << (live(index) ? "true" : "false")
+			<< ", \"sideEffect\": " << (pass.sideEffect ? "true" : "false") << ", \"reads\": [";
+		for (size_t i = 0; i < pass.reads.size(); ++i) {
+			out << pass.reads[i].index;
+			if (i + 1 < pass.reads.size())
+				out << ", ";
+		}
+		out << "], \"writes\": [";
+		for (size_t i = 0; i < pass.writes.size(); ++i) {
+			out << pass.writes[i].index;
+			if (i + 1 < pass.writes.size())
+				out << ", ";
+		}
+		out << "]}";
+		if (index + 1 < passes_.size())
+			out << ',';
+		out << '\n';
+	}
+	out << "  ]\n}\n";
+	return out.str();
+}
+
+void FrameGraph::ensureTexture(TextureEntry& entry) {
+	if (entry.texture || entry.imported || !device_)
+		return;
+
+	wgpu::TextureDescriptor descriptor{};
+	descriptor.label = entry.label.c_str();
+	descriptor.size = {entry.descriptor.width, entry.descriptor.height, entry.descriptor.depthOrArrayLayers};
+	descriptor.format = entry.descriptor.format;
+	descriptor.usage = entry.descriptor.usage;
+	descriptor.dimension = entry.descriptor.dimension;
+	descriptor.mipLevelCount = entry.descriptor.mipLevelCount;
+	descriptor.sampleCount = entry.descriptor.sampleCount;
+	entry.texture = device_.CreateTexture(&descriptor);
+	entry.view = entry.texture.CreateView();
+}
+
+} // namespace eos::render

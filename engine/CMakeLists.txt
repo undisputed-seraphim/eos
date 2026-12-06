@@ -5,4 +5,5 @@ set(EOS_ENGINE_CODE ON)
 
 add_subdirectory(core)
 add_subdirectory(gpu)
+add_subdirectory(render)
 add_subdirectory(platform/sdl3)

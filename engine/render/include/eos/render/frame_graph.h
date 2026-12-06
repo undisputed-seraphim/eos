@@ -1,0 +1,128 @@
+#pragma once
+
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <webgpu/webgpu_cpp.h>
+
+#include "eos/gpu/flags.h"
+
+namespace eos::render {
+
+using eos::gpu::operator|;
+
+struct TextureHandle {
+	uint32_t index = UINT32_MAX;
+
+	[[nodiscard]] constexpr explicit operator bool() const noexcept { return index != UINT32_MAX; }
+	[[nodiscard]] friend constexpr bool operator==(const TextureHandle&, const TextureHandle&) noexcept = default;
+};
+
+struct TextureDesc {
+	wgpu::TextureFormat format = wgpu::TextureFormat::Undefined;
+	uint32_t width = 1;
+	uint32_t height = 1;
+	uint32_t depthOrArrayLayers = 1;
+	uint32_t mipLevelCount = 1;
+	uint32_t sampleCount = 1;
+	wgpu::TextureDimension dimension = wgpu::TextureDimension::e2D;
+	wgpu::TextureUsage usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding;
+	std::string_view label;
+};
+
+class FrameGraph;
+
+struct PassContext {
+	FrameGraph& graph;
+	wgpu::CommandEncoder& encoder;
+
+	[[nodiscard]] wgpu::TextureView view(TextureHandle handle) const;
+	[[nodiscard]] wgpu::Texture texture(TextureHandle handle) const;
+};
+
+class PassBuilder {
+public:
+	PassBuilder(FrameGraph& graph, size_t index)
+		: graph_(graph)
+		, index_(index) {}
+
+	PassBuilder& read(TextureHandle handle);
+	PassBuilder& write(TextureHandle handle);
+	PassBuilder& sideEffect();
+	PassBuilder& execute(std::function<void(PassContext&)> callback);
+
+private:
+	FrameGraph& graph_;
+	size_t index_;
+};
+
+// M1 frame graph: ordered render passes, resource lifetime tracking, dead-pass
+// culling and a persistent texture pool keyed by a caller-provided id. There is
+// no aliasing or async-compute scheduling yet.
+class FrameGraph {
+public:
+	friend class PassBuilder;
+
+	explicit FrameGraph(wgpu::Device device = {});
+
+	// Keeps textures across frames, clears the pass list.
+	void beginFrame();
+
+	TextureHandle createTexture(uint64_t key, const TextureDesc& descriptor);
+	TextureHandle
+	importTexture(uint64_t key, wgpu::Texture texture, wgpu::TextureView view, std::string_view label = {});
+
+	// Marks a resource as externally visible (debug view, future outlines) so
+	// its producer survives culling.
+	void preserve(TextureHandle handle);
+
+	PassBuilder addPass(std::string_view name);
+
+	// Computes the live pass set. Call after all passes are declared.
+	void compile();
+
+	// Executes live passes in declaration order.
+	void execute(wgpu::CommandEncoder& encoder);
+
+	[[nodiscard]] wgpu::TextureView textureView(TextureHandle handle) const;
+	[[nodiscard]] wgpu::Texture texture(TextureHandle handle) const;
+
+	[[nodiscard]] bool live(size_t passIndex) const;
+	[[nodiscard]] size_t passCount() const noexcept { return passes_.size(); }
+	[[nodiscard]] size_t livePassCount() const;
+	[[nodiscard]] std::string dumpJson() const;
+
+private:
+	struct Pass {
+		std::string name;
+		std::vector<TextureHandle> reads;
+		std::vector<TextureHandle> writes;
+		std::function<void(PassContext&)> execute;
+		bool sideEffect = false;
+	};
+
+	struct TextureEntry {
+		uint64_t key = 0;
+		TextureDesc descriptor;
+		std::string label;
+		wgpu::Texture texture;
+		wgpu::TextureView view;
+		bool imported = false;
+		bool preserved = false;
+	};
+
+	void ensureTexture(TextureEntry& entry);
+
+	wgpu::Device device_;
+	std::deque<Pass> passes_;
+	std::vector<TextureEntry> textures_;
+	std::vector<bool> live_;
+	uint64_t frameIndex_ = 0;
+	bool compiled_ = false;
+};
+
+} // namespace eos::render
