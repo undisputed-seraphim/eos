@@ -1,0 +1,42 @@
+#pragma once
+
+#include <cstdint>
+
+#include "eos/core/log.h"
+
+namespace eos::gpu {
+
+// Renderer-level counters. A full per-wgpu-call facade is deferred until the
+// performance milestone; these are enough to compare native and web scenes.
+struct FrameStats {
+	uint32_t passes = 0;
+	uint32_t draws = 0;
+	uint32_t bindGroups = 0;
+	uint32_t pipelineBinds = 0;
+	uint32_t bufferWrites = 0;
+	uint64_t bytesUploaded = 0;
+
+	void reset() noexcept {
+		passes = 0;
+		draws = 0;
+		bindGroups = 0;
+		pipelineBinds = 0;
+		bufferWrites = 0;
+		bytesUploaded = 0;
+	}
+
+	void log(const char* logger) const {
+		EOS_LOG_INFO(
+			logger,
+			"frame {}: passes={} draws={} bindGroups={} pipelineBinds={} bufferWrites={} bytes={}",
+			eos::log::frame(),
+			passes,
+			draws,
+			bindGroups,
+			pipelineBinds,
+			bufferWrites,
+			bytesUploaded);
+	}
+};
+
+} // namespace eos::gpu
