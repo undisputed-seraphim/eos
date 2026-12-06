@@ -29,6 +29,21 @@ if(TARGET eos_triangle_headless AND TARGET eos-imgdiff)
     ENVIRONMENT "EOS_LOG_LEVEL=info")
 endif()
 
+if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
+  add_test(NAME lit_cube_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/lit_cube_${EOS_GOLDEN_BACKEND}_256.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/lit_cube_native.png
+      -DICD=${EOS_TEST_ICD}
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+
+  set_tests_properties(lit_cube_native PROPERTIES
+    LABELS "image;native"
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+endif()
+
 option(EOS_ENABLE_WEB_TESTS "Register the Playwright/Chrome tests against the wasm build" ON)
 option(EOS_REQUIRE_WEB_TESTS "Fail instead of skipping when web test prerequisites are missing" OFF)
 set(EOS_WASM_BUILD_DIR "${CMAKE_SOURCE_DIR}/build/wasm-debug" CACHE PATH
@@ -62,6 +77,19 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
       LABELS "image;web"
       TIMEOUT 180
       ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME lit_cube_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_lit_cube.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube/eos_lit_cube.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/lit_cube_chrome_256.png"
+        --out "${CMAKE_BINARY_DIR}/tests/lit_cube_web.png")
+    set_tests_properties(lit_cube_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 180
       SKIP_RETURN_CODE 77)
 
     add_test(NAME slang_gate_web

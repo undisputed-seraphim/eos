@@ -1,0 +1,74 @@
+#include <boost/test/unit_test.hpp>
+
+#include "eos/core/math.h"
+#include "eos/material/package.h"
+
+namespace {
+
+constexpr std::string_view kMaterialJson = R"json({
+  "formatVersion": "1.0.0",
+  "name": "test",
+  "materials": [
+    {
+      "name": "test",
+      "renderState": {
+        "queue": 2000,
+        "cull": 1,
+        "depthTest": true,
+        "depthWrite": true,
+        "models": 2
+      },
+      "variants": [
+        {
+          "key": 0,
+          "vertexEntry": "vsMain",
+          "fragmentEntry": "fsMain",
+          "vertexWgsl": "@vertex fn vsMain() {}",
+          "fragmentWgsl": "@fragment fn fsMain() {}"
+        }
+      ],
+      "bindings": [
+        {"group": 2, "binding": 0, "kind": "uniformBuffer", "minBindingSize": 16, "visibility": 2},
+        {"group": 2, "binding": 1, "kind": "texture", "visibility": 2},
+        {"group": 2, "binding": 2, "kind": "sampler", "visibility": 2}
+      ],
+      "parameters": [{"name": "baseColor", "offset": 0, "size": 16}],
+      "overrides": []
+    }
+  ]
+})json";
+
+BOOST_AUTO_TEST_SUITE(material_suite)
+
+BOOST_AUTO_TEST_CASE(parses_library) {
+	auto library = eos::material::Library::fromJson(kMaterialJson);
+	BOOST_REQUIRE(library);
+	const eos::material::MaterialDesc* material = library->find("test");
+	BOOST_REQUIRE(material != nullptr);
+	BOOST_CHECK_EQUAL(material->variants.size(), 1u);
+	BOOST_CHECK_EQUAL(material->bindings.size(), 3u);
+	BOOST_REQUIRE_EQUAL(material->parameters.size(), 1u);
+	BOOST_CHECK_EQUAL(material->parameters[0].name, "baseColor");
+	BOOST_CHECK_EQUAL(material->parameters[0].offset, 0u);
+	BOOST_CHECK_EQUAL(material->parameters[0].size, 16u);
+	BOOST_CHECK(material->findVariant(0) != nullptr);
+	BOOST_CHECK(material->findVariant(1) == nullptr);
+}
+
+BOOST_AUTO_TEST_CASE(parameter_block) {
+	auto library = eos::material::Library::fromJson(kMaterialJson);
+	BOOST_REQUIRE(library);
+	const eos::material::MaterialDesc* material = library->find("test");
+	BOOST_REQUIRE(material != nullptr);
+
+	eos::material::ParameterBlock block(*material);
+	BOOST_CHECK_EQUAL(block.bytes().size(), 16u);
+	const eos::math::Vec4f color{0.5f, 0.25f, 0.125f, 1.0f};
+	BOOST_CHECK(block.set("baseColor", color));
+	BOOST_CHECK(!block.set("missing", color));
+	BOOST_CHECK_EQUAL(block.bytes().size(), 16u);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+} // namespace

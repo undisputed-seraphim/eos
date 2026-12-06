@@ -25,6 +25,7 @@ option(EOS_WERROR "Treat warnings in eos targets as errors" OFF)
 
 include(EosToolchain)
 include(EosDeps)
+include(EosMaterial)
 
 # Private: engine libraries (see engine/CMakeLists.txt) are built without C++
 # exceptions. Samples, tools, tests and downstream users keep the default.
@@ -66,6 +67,7 @@ add_subdirectory(samples/common)
 
 if(EOS_BUILD_SAMPLES)
   add_subdirectory(samples/00_triangle)
+  add_subdirectory(samples/01_lit_cube)
 endif()
 
 if(EOS_BUILD_TOOLS AND NOT EMSCRIPTEN)

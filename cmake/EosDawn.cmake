@@ -38,6 +38,18 @@ if(EMSCRIPTEN)
       "The prebuilt manifest has no emdawnwebgpu entry for this platform.\n"
       "  run: python3 scripts/fetch-deps.py")
   endif()
+
+  # Shader packs need the host tint even when the target is WebAssembly.
+  if(NOT EOS_TINT_EXECUTABLE)
+    set(EOS_TINT_EXECUTABLE "${EOS_DAWN_ROOT}/bin/tint" CACHE FILEPATH
+        "Host tint executable used to validate generated WGSL")
+  endif()
+  if(NOT EXISTS "${EOS_TINT_EXECUTABLE}")
+    message(FATAL_ERROR
+      "host tint was not found.\n"
+      "  expected: ${EOS_TINT_EXECUTABLE}\n"
+      "  run: python3 scripts/fetch-deps.py")
+  endif()
   if(NOT EOS_EMDAWNWEBGPU_ROOT)
     set(EOS_EMDAWNWEBGPU_ROOT "${EOS_PREBUILT_ROOT}/${EOS_EMDAWNWEBGPU_REL}")
   endif()

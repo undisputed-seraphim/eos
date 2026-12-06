@@ -292,6 +292,15 @@ orthographicReverseZ(float left, float right, float bottom, float top, float nea
 
 [[nodiscard]] inline Mat3f normalMatrix(const Mat4f& m) noexcept { return transpose(inverse(upperLeft3(m))); }
 
+[[nodiscard]] inline Mat4f normalMatrix4(const Mat4f& m) noexcept {
+	const Mat3f normal = normalMatrix(m);
+	Mat4f result = Mat4f::identity();
+	for (size_t column = 0; column < 3; ++column)
+		for (size_t row = 0; row < 3; ++row)
+			result(column, row) = normal(column, row);
+	return result;
+}
+
 static_assert(sizeof(Mat3<float>) == 36);
 static_assert(sizeof(Mat4<float>) == 64);
 

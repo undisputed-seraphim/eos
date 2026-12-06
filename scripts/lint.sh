@@ -16,6 +16,7 @@ fi
 
 python3 -m py_compile tests/slang_gate/run_gate.py
 python3 -m py_compile scripts/fetch-deps.py
+python3 -m py_compile tools/eos-matc/eos_matc.py
 if compgen -G "third_party/prebuilt/manifest-*.cmake" >/dev/null; then
   python3 scripts/fetch-deps.py --check >/dev/null
 fi
@@ -24,6 +25,7 @@ if [ "${EOS_TIDY:-0}" = 1 ]; then
 fi
 node --check web/server.mjs
 node --check tests/web/run_triangle.mjs
+node --check tests/web/run_lit_cube.mjs
 node --check tests/web/run_slang_gate.mjs
 node --check tests/web/harness.mjs
 

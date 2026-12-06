@@ -1,0 +1,339 @@
+#include <cstdio>
+#include <cstdlib>
+#include <optional>
+#include <vector>
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_hints.h>
+#include <SDL3/SDL_log.h>
+
+#include "capture.h"
+#include "eos/core/log.h"
+#include "eos/gpu/context.h"
+#include "eos/gpu/surface.h"
+#include "eos/platform/sdl3/app.h"
+#include "eos/platform/sdl3/surface.h"
+#include "lit_cube_renderer.h"
+
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+
+// clang-format off
+EM_JS(int, eos_is_capture, (),
+      { return new URLSearchParams(location.search).has('capture') ? 1 : 0; });
+
+EM_JS(void, eos_set_ready, (), { window.eosReady = true; });
+
+EM_JS(void, eos_publish_capture, (const unsigned char* data, int size), {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < size; i += chunk) {
+    binary += String.fromCharCode.apply(
+        null, HEAPU8.subarray(data + i, data + Math.min(i + chunk, size)));
+  }
+  window.eosCapture = btoa(binary);
+  window.eosCaptureDone = true;
+});
+// clang-format on
+#endif
+
+namespace {
+
+constexpr const char* kLogger = "eos.samples.lit_cube";
+constexpr uint32_t kCaptureWidth = 256;
+constexpr uint32_t kCaptureHeight = 256;
+
+void SDLCALL sdlLogBridge(void*, int category, SDL_LogPriority priority, const char* message) {
+	switch (priority) {
+	case SDL_LOG_PRIORITY_VERBOSE:
+		EOS_LOG_TRACE("eos.sdl", "[{}] {}", category, message);
+		break;
+	case SDL_LOG_PRIORITY_DEBUG:
+		EOS_LOG_DEBUG("eos.sdl", "[{}] {}", category, message);
+		break;
+	case SDL_LOG_PRIORITY_INFO:
+		EOS_LOG_INFO("eos.sdl", "[{}] {}", category, message);
+		break;
+	case SDL_LOG_PRIORITY_WARN:
+		EOS_LOG_WARN("eos.sdl", "[{}] {}", category, message);
+		break;
+	case SDL_LOG_PRIORITY_ERROR:
+	case SDL_LOG_PRIORITY_CRITICAL:
+		EOS_LOG_ERROR("eos.sdl", "[{}] {}", category, message);
+		break;
+	default:
+		EOS_LOG_DEBUG("eos.sdl", "[{}] {}", category, message);
+		break;
+	}
+}
+
+class LitCubeApp {
+public:
+	SDL_AppResult init(int argc, char** argv) {
+		(void)argc;
+		(void)argv;
+		eos::log::initFromEnvironment();
+		SDL_SetLogOutputFunction(&sdlLogBridge, nullptr);
+
+#if defined(__EMSCRIPTEN__)
+		SDL_SetHint(SDL_HINT_EMSCRIPTEN_CANVAS_SELECTOR, "#canvas");
+#endif
+
+		if (!SDL_Init(SDL_INIT_VIDEO)) {
+			std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+			return SDL_APP_FAILURE;
+		}
+
+		window_ = SDL_CreateWindow("eos - lit cube", 960, 540, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+		if (!window_) {
+			std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
+			return SDL_APP_FAILURE;
+		}
+		SDL_AddEventWatch(&LitCubeApp::eventWatch, this);
+		EOS_LOG_INFO(kLogger, "window created");
+
+		instance_ = eos::gpu::Context::createInstance("eos");
+		context_.begin(instance_);
+
+		auto surface = eos::platform::sdl3::makeSurface(instance_, window_);
+		if (!surface) {
+			std::fprintf(stderr, "surface creation failed: %s\n", surface.error().message.c_str());
+			return SDL_APP_FAILURE;
+		}
+		auto ownedSurface = eos::gpu::Surface::create(instance_, std::move(*surface));
+		if (!ownedSurface) {
+			std::fprintf(stderr, "surface creation failed: %s\n", ownedSurface.error().message.c_str());
+			return SDL_APP_FAILURE;
+		}
+		surface_.emplace(std::move(*ownedSurface));
+
+#if defined(__EMSCRIPTEN__)
+		captureMode_ = eos_is_capture() != 0;
+#else
+		captureMode_ = std::getenv("EOS_CAPTURE") != nullptr;
+#endif
+
+		updatePixelSize();
+		return SDL_APP_CONTINUE;
+	}
+
+	SDL_AppResult iterate() {
+		context_.poll();
+
+		if (context_.failed()) {
+			std::fprintf(
+				stderr,
+				"gpu context failed: %s\n",
+				context_.error() ? context_.error()->message.c_str() : "unknown error");
+			return SDL_APP_FAILURE;
+		}
+		if (!context_.ready())
+			return SDL_APP_CONTINUE;
+
+		if (!renderer_.initialized()) {
+			if (auto result = renderer_.initialize(context_); !result) {
+				std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
+				return SDL_APP_FAILURE;
+			}
+		}
+
+		if (recreateSurface_) {
+			recreateSurface_ = false;
+			auto raw = eos::platform::sdl3::makeSurface(instance_, window_);
+			if (!raw) {
+				std::fprintf(stderr, "surface recreation failed: %s\n", raw.error().message.c_str());
+				return SDL_APP_FAILURE;
+			}
+			surface_->reset(std::move(*raw));
+		}
+
+		if (captureMode_)
+			return captureIterate();
+
+		if (!surface_->configured()) {
+			if (auto result = surface_->configure(context_, width_, height_); !result) {
+				std::fprintf(stderr, "surface configure failed: %s\n", result.error().message.c_str());
+				return SDL_APP_FAILURE;
+			}
+		}
+		if (!renderer_.ready(surface_->format())) {
+			if (auto result = renderer_.prepare(surface_->format()); !result) {
+				std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
+				return SDL_APP_FAILURE;
+			}
+			return SDL_APP_CONTINUE;
+		}
+
+		auto frame = surface_->acquire();
+		if (!frame) {
+			const auto& error = frame.error();
+			if (error.code == "surface-outdated" || error.code == "surface-lost") {
+				surface_->unconfigure();
+				return SDL_APP_CONTINUE;
+			}
+			std::fprintf(stderr, "acquire failed: %s\n", error.message.c_str());
+			return SDL_APP_FAILURE;
+		}
+
+		if (auto result = renderer_.render(frame->view, surface_->format(), width_, height_); !result) {
+			std::fprintf(stderr, "render failed: %s\n", result.error().message.c_str());
+			return SDL_APP_FAILURE;
+		}
+
+		if (auto result = surface_->present(); !result) {
+			surface_->unconfigure();
+			return SDL_APP_CONTINUE;
+		}
+
+#if defined(__EMSCRIPTEN__)
+		if (!announcedReady_) {
+			announcedReady_ = true;
+			eos_set_ready();
+		}
+#endif
+		return SDL_APP_CONTINUE;
+	}
+
+	SDL_AppResult event(const SDL_Event& event) {
+		switch (event.type) {
+		case SDL_EVENT_QUIT:
+			return SDL_APP_SUCCESS;
+		case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+			updatePixelSize();
+			if (surface_)
+				surface_->unconfigure();
+			return SDL_APP_CONTINUE;
+		case SDL_EVENT_WILL_ENTER_BACKGROUND:
+			if (surface_)
+				surface_->suspend();
+			return SDL_APP_CONTINUE;
+		case SDL_EVENT_DID_ENTER_FOREGROUND:
+		case SDL_EVENT_WINDOW_RESTORED:
+			if (surface_)
+				surface_->unconfigure();
+			return SDL_APP_CONTINUE;
+		case SDL_EVENT_KEY_DOWN:
+			if (event.key.key == SDLK_ESCAPE)
+				return SDL_APP_SUCCESS;
+			return SDL_APP_CONTINUE;
+		default:
+			return SDL_APP_CONTINUE;
+		}
+	}
+
+	void quit(SDL_AppResult result) {
+		(void)result;
+		if (window_)
+			SDL_RemoveEventWatch(&LitCubeApp::eventWatch, this);
+		captureTexture_ = {};
+		captureView_ = {};
+		surface_.reset();
+		if (window_) {
+			SDL_DestroyWindow(window_);
+			window_ = nullptr;
+		}
+		SDL_Quit();
+	}
+
+private:
+	static bool SDLCALL eventWatch(void* userdata, SDL_Event* event) {
+		auto* self = static_cast<LitCubeApp*>(userdata);
+		if (event->type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+			if (self->surface_)
+				self->surface_->suspend();
+		} else if (event->type == SDL_EVENT_DID_ENTER_FOREGROUND || event->type == SDL_EVENT_WINDOW_RESTORED) {
+			if (self->surface_) {
+				self->surface_->suspend();
+#if !defined(__EMSCRIPTEN__)
+				self->recreateSurface_ = true;
+#endif
+			}
+		}
+		return true;
+	}
+
+	void updatePixelSize() {
+		int width = 960;
+		int height = 540;
+		if (window_)
+			SDL_GetWindowSizeInPixels(window_, &width, &height);
+		width_ = static_cast<uint32_t>(width > 0 ? width : 960);
+		height_ = static_cast<uint32_t>(height > 0 ? height : 540);
+	}
+
+	SDL_AppResult captureIterate() {
+		if (captureDone_)
+			return SDL_APP_SUCCESS;
+		if (!captureStarted_) {
+			captureStarted_ = true;
+			if (auto result = renderer_.prepare(wgpu::TextureFormat::RGBA8Unorm); !result) {
+				std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
+				return SDL_APP_FAILURE;
+			}
+			wgpu::TextureDescriptor descriptor{};
+			descriptor.label = "web capture";
+			descriptor.size = {kCaptureWidth, kCaptureHeight, 1};
+			descriptor.format = wgpu::TextureFormat::RGBA8Unorm;
+			descriptor.usage = static_cast<wgpu::TextureUsage>(
+				static_cast<uint64_t>(wgpu::TextureUsage::RenderAttachment) |
+				static_cast<uint64_t>(wgpu::TextureUsage::CopySrc));
+			captureTexture_ = context_.device().CreateTexture(&descriptor);
+			captureView_ = captureTexture_.CreateView();
+		}
+		if (!renderer_.ready(wgpu::TextureFormat::RGBA8Unorm))
+			return SDL_APP_CONTINUE;
+		if (captureRendered_)
+			return SDL_APP_CONTINUE;
+
+		captureRendered_ = true;
+		if (auto result =
+				renderer_.render(captureView_, wgpu::TextureFormat::RGBA8Unorm, kCaptureWidth, kCaptureHeight);
+			!result) {
+			std::fprintf(stderr, "capture render failed: %s\n", result.error().message.c_str());
+			return SDL_APP_FAILURE;
+		}
+		renderer_.stats().log(kLogger);
+
+		eos::samples::captureToPng(
+			context_.device(),
+			context_.queue(),
+			captureTexture_,
+			kCaptureWidth,
+			kCaptureHeight,
+			[this](std::vector<uint8_t> png) {
+#if defined(__EMSCRIPTEN__)
+				if (!png.empty()) {
+					eos_publish_capture(png.data(), static_cast<int>(png.size()));
+				} else {
+					EM_ASM({ window.eosCaptureDone = true; });
+				}
+#else
+				std::printf("captured %zu bytes (native EOS_CAPTURE)\n", png.size());
+#endif
+				captureDone_ = true;
+			});
+		return SDL_APP_CONTINUE;
+	}
+
+	SDL_Window* window_ = nullptr;
+	wgpu::Instance instance_;
+	eos::gpu::Context context_;
+	std::optional<eos::gpu::Surface> surface_;
+	eos::samples::LitCubeRenderer renderer_;
+	wgpu::Texture captureTexture_;
+	wgpu::TextureView captureView_;
+	uint32_t width_ = 960;
+	uint32_t height_ = 540;
+	bool captureMode_ = false;
+	bool captureStarted_ = false;
+	bool captureRendered_ = false;
+	bool captureDone_ = false;
+	bool recreateSurface_ = false;
+#if defined(__EMSCRIPTEN__)
+	bool announcedReady_ = false;
+#endif
+};
+
+} // namespace
+
+EOS_DECLARE_SDL3_APP(LitCubeApp)
