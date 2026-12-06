@@ -63,11 +63,13 @@ endfunction()
 
 add_subdirectory(engine)
 add_subdirectory(third_party/stb)
+add_subdirectory(third_party/cgltf)
 add_subdirectory(samples/common)
 
 if(EOS_BUILD_SAMPLES)
   add_subdirectory(samples/00_triangle)
   add_subdirectory(samples/01_lit_cube)
+  add_subdirectory(samples/01_gltf_viewer)
 endif()
 
 if(EOS_BUILD_TOOLS AND NOT EMSCRIPTEN)

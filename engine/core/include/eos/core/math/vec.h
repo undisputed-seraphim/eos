@@ -23,22 +23,22 @@ struct Vec<T, 2> {
 	[[nodiscard]] constexpr T& operator[](size_t index) noexcept { return index == 0 ? x : y; }
 	[[nodiscard]] constexpr const T& operator[](size_t index) const noexcept { return index == 0 ? x : y; }
 
-	[[nodiscard]] constexpr Vec& operator+=(const Vec& other) noexcept {
+	constexpr Vec& operator+=(const Vec& other) noexcept {
 		x += other.x;
 		y += other.y;
 		return *this;
 	}
-	[[nodiscard]] constexpr Vec& operator-=(const Vec& other) noexcept {
+	constexpr Vec& operator-=(const Vec& other) noexcept {
 		x -= other.x;
 		y -= other.y;
 		return *this;
 	}
-	[[nodiscard]] constexpr Vec& operator*=(T scalar) noexcept {
+	constexpr Vec& operator*=(T scalar) noexcept {
 		x *= scalar;
 		y *= scalar;
 		return *this;
 	}
-	[[nodiscard]] constexpr Vec& operator/=(T scalar) noexcept {
+	constexpr Vec& operator/=(T scalar) noexcept {
 		x /= scalar;
 		y /= scalar;
 		return *this;
@@ -62,25 +62,25 @@ struct Vec<T, 3> {
 		return index == 0 ? x : (index == 1 ? y : z);
 	}
 
-	[[nodiscard]] constexpr Vec& operator+=(const Vec& other) noexcept {
+	constexpr Vec& operator+=(const Vec& other) noexcept {
 		x += other.x;
 		y += other.y;
 		z += other.z;
 		return *this;
 	}
-	[[nodiscard]] constexpr Vec& operator-=(const Vec& other) noexcept {
+	constexpr Vec& operator-=(const Vec& other) noexcept {
 		x -= other.x;
 		y -= other.y;
 		z -= other.z;
 		return *this;
 	}
-	[[nodiscard]] constexpr Vec& operator*=(T scalar) noexcept {
+	constexpr Vec& operator*=(T scalar) noexcept {
 		x *= scalar;
 		y *= scalar;
 		z *= scalar;
 		return *this;
 	}
-	[[nodiscard]] constexpr Vec& operator/=(T scalar) noexcept {
+	constexpr Vec& operator/=(T scalar) noexcept {
 		x /= scalar;
 		y /= scalar;
 		z /= scalar;
@@ -116,28 +116,28 @@ struct Vec<T, 4> {
 
 	[[nodiscard]] constexpr Vec<T, 3> xyz() const noexcept { return {x, y, z}; }
 
-	[[nodiscard]] constexpr Vec& operator+=(const Vec& other) noexcept {
+	constexpr Vec& operator+=(const Vec& other) noexcept {
 		x += other.x;
 		y += other.y;
 		z += other.z;
 		w += other.w;
 		return *this;
 	}
-	[[nodiscard]] constexpr Vec& operator-=(const Vec& other) noexcept {
+	constexpr Vec& operator-=(const Vec& other) noexcept {
 		x -= other.x;
 		y -= other.y;
 		z -= other.z;
 		w -= other.w;
 		return *this;
 	}
-	[[nodiscard]] constexpr Vec& operator*=(T scalar) noexcept {
+	constexpr Vec& operator*=(T scalar) noexcept {
 		x *= scalar;
 		y *= scalar;
 		z *= scalar;
 		w *= scalar;
 		return *this;
 	}
-	[[nodiscard]] constexpr Vec& operator/=(T scalar) noexcept {
+	constexpr Vec& operator/=(T scalar) noexcept {
 		x /= scalar;
 		y /= scalar;
 		z /= scalar;

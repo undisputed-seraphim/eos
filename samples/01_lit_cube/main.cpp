@@ -9,11 +9,12 @@
 
 #include "capture.h"
 #include "eos/core/log.h"
+#include "eos/core/math.h"
 #include "eos/gpu/context.h"
 #include "eos/gpu/surface.h"
 #include "eos/platform/sdl3/app.h"
 #include "eos/platform/sdl3/surface.h"
-#include "lit_cube_renderer.h"
+#include "material_renderer.h"
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/emscripten.h>
@@ -135,6 +136,22 @@ public:
 				std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;
 			}
+			auto cube = eos::samples::makeCubeMesh();
+			if (auto result = renderer_.setMesh(cube.vertices, cube.indices); !result) {
+				std::fprintf(stderr, "mesh setup failed: %s\n", result.error().message.c_str());
+				return SDL_APP_FAILURE;
+			}
+			auto checker = eos::samples::makeCheckerTexture();
+			if (auto result = renderer_.setBaseColorTexture(checker.data(), 16, 16, true); !result) {
+				std::fprintf(stderr, "texture setup failed: %s\n", result.error().message.c_str());
+				return SDL_APP_FAILURE;
+			}
+			if (auto result = renderer_.setBaseColor({1.0f, 0.6f, 0.45f, 1.0f}); !result) {
+				std::fprintf(stderr, "material setup failed: %s\n", result.error().message.c_str());
+				return SDL_APP_FAILURE;
+			}
+			renderer_.setObjectTransform(eos::math::rotationMatrix(eos::math::fromEuler(0.55f, 0.25f, 0.0f)));
+			renderer_.setCamera({1.9f, 1.3f, 2.4f}, {0.0f, 0.0f, 0.0f}, eos::math::radians(60.0f), 14.0f);
 		}
 
 		if (recreateSurface_) {
@@ -319,7 +336,7 @@ private:
 	wgpu::Instance instance_;
 	eos::gpu::Context context_;
 	std::optional<eos::gpu::Surface> surface_;
-	eos::samples::LitCubeRenderer renderer_;
+	eos::samples::MaterialRenderer renderer_;
 	wgpu::Texture captureTexture_;
 	wgpu::TextureView captureView_;
 	uint32_t width_ = 960;

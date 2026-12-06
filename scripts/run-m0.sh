@@ -35,6 +35,11 @@ if ! python3 scripts/fetch-deps.py --check >/dev/null; then
   python3 scripts/fetch-deps.py
 fi
 
+if ! python3 scripts/fetch-assets.py --check >/dev/null; then
+  echo "installing test assets into tests/assets"
+  python3 scripts/fetch-assets.py
+fi
+
 cmake --preset linux-debug
 cmake --build --preset linux-debug
 

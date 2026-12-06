@@ -6,6 +6,13 @@ foreach(var EXE IMDIFF GOLDEN OUT)
   endif()
 endforeach()
 
+if(NOT DEFINED WIDTH)
+  set(WIDTH 256)
+endif()
+if(NOT DEFINED HEIGHT)
+  set(HEIGHT ${WIDTH})
+endif()
+
 if(DEFINED ICD AND NOT ICD STREQUAL "")
   set(ENV{VK_ICD_FILENAMES} "${ICD}")
   set(ENV{VK_DRIVER_FILES} "${ICD}")
@@ -18,7 +25,7 @@ get_filename_component(out_dir "${OUT}" DIRECTORY)
 file(MAKE_DIRECTORY "${out_dir}")
 
 execute_process(
-  COMMAND "${EXE}" --output "${OUT}" --width 256 --height 256
+  COMMAND "${EXE}" --output "${OUT}" --width "${WIDTH}" --height "${HEIGHT}"
   RESULT_VARIABLE run_result)
 if(NOT run_result EQUAL 0)
   message(FATAL_ERROR "headless render failed (${run_result})")

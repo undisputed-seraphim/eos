@@ -1,0 +1,59 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "eos/core/error.h"
+#include "eos/core/math.h"
+
+namespace eos::assets {
+
+struct MeshVertex {
+	eos::math::Vec3f position{};
+	eos::math::Vec3f normal{0.0f, 1.0f, 0.0f};
+	eos::math::Vec2f uv{};
+};
+
+struct Mesh {
+	std::vector<MeshVertex> vertices;
+	std::vector<uint32_t> indices;
+	eos::math::AABB bounds = eos::math::AABB::empty();
+};
+
+struct Texture {
+	uint32_t width = 0;
+	uint32_t height = 0;
+	bool srgb = false;
+	std::vector<uint8_t> rgba8;
+};
+
+struct Material {
+	eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
+	eos::math::Vec3f emissive{0.0f, 0.0f, 0.0f};
+	uint32_t baseColorTexture = UINT32_MAX;
+	uint32_t emissiveTexture = UINT32_MAX;
+	bool doubleSided = false;
+};
+
+// One drawable primitive instance. A glTF node with a multi-primitive mesh
+// produces several RenderNodes that share the node transform.
+struct RenderNode {
+	eos::math::Mat4f transform = eos::math::Mat4f::identity();
+	uint32_t mesh = 0;
+	uint32_t material = UINT32_MAX;
+	std::string name;
+};
+
+struct GltfAsset {
+	std::vector<Mesh> meshes;
+	std::vector<Material> materials;
+	std::vector<Texture> textures;
+	std::vector<RenderNode> nodes;
+	eos::math::AABB bounds = eos::math::AABB::empty();
+};
+
+[[nodiscard]] Result<GltfAsset> loadGltf(std::string_view path);
+
+} // namespace eos::assets

@@ -10,8 +10,9 @@
 
 #include "capture.h"
 #include "eos/core/log.h"
+#include "eos/core/math.h"
 #include "eos/gpu/context.h"
-#include "lit_cube_renderer.h"
+#include "material_renderer.h"
 
 namespace {
 
@@ -78,11 +79,27 @@ int main(int argc, char** argv) {
 	wgpu::Texture target = context.device().CreateTexture(&targetDescriptor);
 	wgpu::TextureView view = target.CreateView();
 
-	eos::samples::LitCubeRenderer renderer;
+	eos::samples::MaterialRenderer renderer;
 	if (auto result = renderer.initialize(context); !result) {
 		std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
+	auto cube = eos::samples::makeCubeMesh();
+	if (auto result = renderer.setMesh(cube.vertices, cube.indices); !result) {
+		std::fprintf(stderr, "mesh setup failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	auto checker = eos::samples::makeCheckerTexture();
+	if (auto result = renderer.setBaseColorTexture(checker.data(), 16, 16, true); !result) {
+		std::fprintf(stderr, "texture setup failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	if (auto result = renderer.setBaseColor({1.0f, 0.6f, 0.45f, 1.0f}); !result) {
+		std::fprintf(stderr, "material setup failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	renderer.setObjectTransform(eos::math::rotationMatrix(eos::math::fromEuler(0.55f, 0.25f, 0.0f)));
+	renderer.setCamera({1.9f, 1.3f, 2.4f}, {0.0f, 0.0f, 0.0f}, eos::math::radians(60.0f), 14.0f);
 	if (auto result = renderer.prepare(wgpu::TextureFormat::RGBA8Unorm); !result) {
 		std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
 		return 1;

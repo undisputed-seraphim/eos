@@ -12,7 +12,7 @@ eos_add_shader_pack(lit_prepass
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
 
 add_library(eos_lit_cube_renderer STATIC
-  lit_cube_renderer.cpp)
+  material_renderer.cpp)
 
 eos_target_defaults(eos_lit_cube_renderer)
 target_include_directories(eos_lit_cube_renderer PUBLIC

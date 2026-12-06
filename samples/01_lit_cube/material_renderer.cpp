@@ -1,10 +1,11 @@
-#include "lit_cube_renderer.h"
+#include "material_renderer.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <iterator>
 
 #include "eos/core/log.h"
 #include "eos/core/math.h"
@@ -21,13 +22,7 @@ namespace {
 
 constexpr const char* kLogger = "eos.samples.lit_cube";
 
-struct Vertex {
-	float position[3];
-	float normal[3];
-	float uv[2];
-};
-
-constexpr Vertex kVertices[] = {
+constexpr MeshVertex kCubeVertices[] = {
 	// +Z
 	{{-0.5f, -0.5f, 0.5f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}},
 	{{0.5f, -0.5f, 0.5f}, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f}},
@@ -60,7 +55,7 @@ constexpr Vertex kVertices[] = {
 	{{-0.5f, -0.5f, 0.5f}, {0.0f, -1.0f, 0.0f}, {0.0f, 1.0f}},
 };
 
-constexpr uint16_t kIndices[] = {
+constexpr uint16_t kCubeIndices[] = {
 	0,	1,	2,	0,	2,	3,	4,	5,	6,	4,	6,	7,	8,	9,	10, 8,	10, 11,
 	12, 13, 14, 12, 14, 15, 16, 17, 18, 16, 18, 19, 20, 21, 22, 20, 22, 23,
 };
@@ -97,7 +92,31 @@ static_assert(offsetof(ViewParams, cameraPosExposure) == 96);
 
 } // namespace
 
-Result<void> LitCubeRenderer::initialize(const gpu::Context& context) {
+MeshData makeCubeMesh() {
+	MeshData mesh;
+	mesh.vertices.assign(std::begin(kCubeVertices), std::end(kCubeVertices));
+	mesh.indices.assign(std::begin(kCubeIndices), std::end(kCubeIndices));
+	return mesh;
+}
+
+std::vector<uint8_t> makeCheckerTexture() {
+	constexpr uint32_t kSize = 16;
+	std::vector<uint8_t> pixels(static_cast<size_t>(kSize) * kSize * 4);
+	for (uint32_t y = 0; y < kSize; ++y) {
+		for (uint32_t x = 0; x < kSize; ++x) {
+			const bool light = ((x / 2) + (y / 2)) % 2 == 0;
+			const uint8_t value = light ? 220 : 120;
+			const size_t index = (static_cast<size_t>(y) * kSize + x) * 4;
+			pixels[index + 0] = value;
+			pixels[index + 1] = value;
+			pixels[index + 2] = value;
+			pixels[index + 3] = 255;
+		}
+	}
+	return pixels;
+}
+
+Result<void> MaterialRenderer::initialize(const gpu::Context& context) {
 	if (!context.ready())
 		return makeError("cannot initialize a renderer without a ready context", "eos.samples.lit_cube");
 
@@ -267,23 +286,6 @@ Result<void> LitCubeRenderer::initialize(const gpu::Context& context) {
 		return makeError(outputBuffer.error().message, outputBuffer.error().code);
 	outputBuffer_ = *outputBuffer;
 
-	auto vertexBuffer =
-		createBuffer(sizeof(kVertices), wgpu::BufferUsage::Vertex | wgpu::BufferUsage::CopyDst, "cube vertices");
-	if (!vertexBuffer)
-		return makeError(vertexBuffer.error().message, vertexBuffer.error().code);
-	vertexBuffer_ = *vertexBuffer;
-
-	auto indexBuffer =
-		createBuffer(sizeof(kIndices), wgpu::BufferUsage::Index | wgpu::BufferUsage::CopyDst, "cube indices");
-	if (!indexBuffer)
-		return makeError(indexBuffer.error().message, indexBuffer.error().code);
-	indexBuffer_ = *indexBuffer;
-
-	if (auto result = upload_.write(vertexBuffer_, 0, kVertices, sizeof(kVertices)); !result)
-		return result;
-	if (auto result = upload_.write(indexBuffer_, 0, kIndices, sizeof(kIndices)); !result)
-		return result;
-
 	eos::material::ParameterBlock materialParameters(*material_);
 	if (!materialParameters.set("baseColor", eos::math::Vec4f{1.0f, 0.6f, 0.45f, 1.0f}))
 		return makeError("material parameter baseColor is missing", "eos.samples.lit_cube");
@@ -293,51 +295,14 @@ Result<void> LitCubeRenderer::initialize(const gpu::Context& context) {
 		return result;
 
 	{
-		constexpr uint32_t kTextureSize = 16;
-		wgpu::TextureDescriptor descriptor{};
-		descriptor.label = "lit cube base color";
-		descriptor.size = {kTextureSize, kTextureSize, 1};
-		descriptor.format = wgpu::TextureFormat::RGBA8UnormSrgb;
-		descriptor.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst;
-		baseColorTexture_ = device_.CreateTexture(&descriptor);
-		if (!baseColorTexture_)
-			return makeError("failed to create base color texture", "eos.samples.lit_cube");
-		baseColorView_ = baseColorTexture_.CreateView();
-
-		std::array<uint8_t, kTextureSize * kTextureSize * 4> pixels{};
-		for (uint32_t y = 0; y < kTextureSize; ++y) {
-			for (uint32_t x = 0; x < kTextureSize; ++x) {
-				const bool light = ((x / 2) + (y / 2)) % 2 == 0;
-				const uint8_t value = light ? 220 : 120;
-				const size_t index = (static_cast<size_t>(y) * kTextureSize + x) * 4;
-				pixels[index + 0] = value;
-				pixels[index + 1] = value;
-				pixels[index + 2] = value;
-				pixels[index + 3] = 255;
-			}
-		}
-		wgpu::TexelCopyTextureInfo destination{};
-		destination.texture = baseColorTexture_;
-		destination.mipLevel = 0;
-		destination.origin = {0, 0, 0};
-		destination.aspect = wgpu::TextureAspect::All;
-		wgpu::TexelCopyBufferLayout layout{};
-		layout.offset = 0;
-		layout.bytesPerRow = kTextureSize * 4;
-		layout.rowsPerImage = kTextureSize;
-		wgpu::Extent3D writeSize{kTextureSize, kTextureSize, 1};
-		queue_.WriteTexture(&destination, pixels.data(), pixels.size(), &layout, &writeSize);
-	}
-
-	{
 		wgpu::SamplerDescriptor descriptor{};
 		descriptor.label = "base color sampler";
 		descriptor.addressModeU = wgpu::AddressMode::Repeat;
 		descriptor.addressModeV = wgpu::AddressMode::Repeat;
 		descriptor.addressModeW = wgpu::AddressMode::Repeat;
-		descriptor.magFilter = wgpu::FilterMode::Nearest;
-		descriptor.minFilter = wgpu::FilterMode::Nearest;
-		descriptor.mipmapFilter = wgpu::MipmapFilterMode::Nearest;
+		descriptor.magFilter = wgpu::FilterMode::Linear;
+		descriptor.minFilter = wgpu::FilterMode::Linear;
+		descriptor.mipmapFilter = wgpu::MipmapFilterMode::Linear;
 		baseColorSampler_ = device_.CreateSampler(&descriptor);
 
 		descriptor.label = "hdr sampler";
@@ -358,22 +323,6 @@ Result<void> LitCubeRenderer::initialize(const gpu::Context& context) {
 		descriptor.entryCount = 1;
 		descriptor.entries = &entry;
 		viewBindGroup_ = device_.CreateBindGroup(&descriptor);
-	}
-	{
-		wgpu::BindGroupEntry entries[3]{};
-		entries[0].binding = 0;
-		entries[0].buffer = materialBuffer_;
-		entries[0].size = sizeof(eos::math::Vec4f);
-		entries[1].binding = 1;
-		entries[1].textureView = baseColorView_;
-		entries[2].binding = 2;
-		entries[2].sampler = baseColorSampler_;
-		wgpu::BindGroupDescriptor descriptor{};
-		descriptor.label = "material bind group";
-		descriptor.layout = materialLayout_;
-		descriptor.entryCount = 3;
-		descriptor.entries = entries;
-		materialBindGroup_ = device_.CreateBindGroup(&descriptor);
 	}
 	{
 		wgpu::BindGroupEntry entry{};
@@ -400,17 +349,109 @@ Result<void> LitCubeRenderer::initialize(const gpu::Context& context) {
 		outputParamsBindGroup_ = device_.CreateBindGroup(&descriptor);
 	}
 
-	if (!viewBindGroup_ || !materialBindGroup_ || !objectBindGroup_ || !outputParamsBindGroup_)
+	if (!viewBindGroup_ || !objectBindGroup_ || !outputParamsBindGroup_)
 		return makeError("failed to create bind groups", "eos.samples.lit_cube");
 
 	if (auto result = prepare(wgpu::TextureFormat::RGBA8Unorm); !result)
 		return result;
 
-	EOS_LOG_INFO(kLogger, "initialized lit cube renderer");
+	EOS_LOG_INFO(kLogger, "initialized material renderer");
 	return {};
 }
 
-Result<void> LitCubeRenderer::prepare(wgpu::TextureFormat targetFormat) {
+Result<void> MaterialRenderer::setMesh(std::span<const MeshVertex> vertices, std::span<const uint32_t> indices) {
+	if (!device_)
+		return makeError("renderer is not initialized", "eos.samples.material");
+	if (vertices.empty() || indices.empty())
+		return makeError("mesh has no vertices or indices", "eos.samples.material");
+
+	wgpu::BufferDescriptor descriptor{};
+	descriptor.label = "mesh vertices";
+	descriptor.size = vertices.size_bytes();
+	descriptor.usage = wgpu::BufferUsage::Vertex | wgpu::BufferUsage::CopyDst;
+	vertexBuffer_ = device_.CreateBuffer(&descriptor);
+	if (!vertexBuffer_)
+		return makeError("failed to create vertex buffer", "eos.samples.material");
+	if (auto result = upload_.write(vertexBuffer_, 0, vertices.data(), vertices.size_bytes()); !result)
+		return result;
+
+	descriptor.label = "mesh indices";
+	descriptor.size = indices.size_bytes();
+	descriptor.usage = wgpu::BufferUsage::Index | wgpu::BufferUsage::CopyDst;
+	indexBuffer_ = device_.CreateBuffer(&descriptor);
+	if (!indexBuffer_)
+		return makeError("failed to create index buffer", "eos.samples.material");
+	if (auto result = upload_.write(indexBuffer_, 0, indices.data(), indices.size_bytes()); !result)
+		return result;
+
+	indexCount_ = static_cast<uint32_t>(indices.size());
+	EOS_LOG_INFO(kLogger, "mesh: {} vertices, {} indices", vertices.size(), indices.size());
+	return {};
+}
+
+Result<void> MaterialRenderer::setBaseColorTexture(const uint8_t* rgba8, uint32_t width, uint32_t height, bool srgb) {
+	if (!device_)
+		return makeError("renderer is not initialized", "eos.samples.material");
+	if (rgba8 == nullptr || width == 0 || height == 0)
+		return makeError("invalid base color texture", "eos.samples.material");
+
+	wgpu::TextureDescriptor descriptor{};
+	descriptor.label = "base color";
+	descriptor.size = {width, height, 1};
+	descriptor.format = srgb ? wgpu::TextureFormat::RGBA8UnormSrgb : wgpu::TextureFormat::RGBA8Unorm;
+	descriptor.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst;
+	baseColorTexture_ = device_.CreateTexture(&descriptor);
+	if (!baseColorTexture_)
+		return makeError("failed to create base color texture", "eos.samples.material");
+	baseColorView_ = baseColorTexture_.CreateView();
+
+	wgpu::TexelCopyTextureInfo destination{};
+	destination.texture = baseColorTexture_;
+	destination.mipLevel = 0;
+	destination.origin = {0, 0, 0};
+	destination.aspect = wgpu::TextureAspect::All;
+	wgpu::TexelCopyBufferLayout layout{};
+	layout.offset = 0;
+	layout.bytesPerRow = width * 4;
+	layout.rowsPerImage = height;
+	wgpu::Extent3D writeSize{width, height, 1};
+	queue_.WriteTexture(&destination, rgba8, static_cast<size_t>(width) * height * 4, &layout, &writeSize);
+
+	return createMaterialBindGroup();
+}
+
+Result<void> MaterialRenderer::setBaseColor(const eos::math::Vec4f& color) {
+	if (!device_)
+		return makeError("renderer is not initialized", "eos.samples.material");
+	eos::material::ParameterBlock parameters(*material_);
+	if (!parameters.set("baseColor", color))
+		return makeError("material parameter baseColor is missing", "eos.samples.material");
+	return upload_.write(materialBuffer_, 0, parameters.bytes().data(), parameters.bytes().size());
+}
+
+Result<void> MaterialRenderer::createMaterialBindGroup() {
+	if (!baseColorView_ || !materialBuffer_)
+		return makeError("material resources are not ready", "eos.samples.material");
+	wgpu::BindGroupEntry entries[3]{};
+	entries[0].binding = 0;
+	entries[0].buffer = materialBuffer_;
+	entries[0].size = sizeof(eos::math::Vec4f);
+	entries[1].binding = 1;
+	entries[1].textureView = baseColorView_;
+	entries[2].binding = 2;
+	entries[2].sampler = baseColorSampler_;
+	wgpu::BindGroupDescriptor descriptor{};
+	descriptor.label = "material bind group";
+	descriptor.layout = materialLayout_;
+	descriptor.entryCount = 3;
+	descriptor.entries = entries;
+	materialBindGroup_ = device_.CreateBindGroup(&descriptor);
+	if (!materialBindGroup_)
+		return makeError("failed to create material bind group", "eos.samples.material");
+	return {};
+}
+
+Result<void> MaterialRenderer::prepare(wgpu::TextureFormat targetFormat) {
 	if (!materialPipelinesRequested_) {
 		if (auto result = requestMaterialPipelines(); !result)
 			return result;
@@ -425,25 +466,25 @@ Result<void> LitCubeRenderer::prepare(wgpu::TextureFormat targetFormat) {
 	return {};
 }
 
-bool LitCubeRenderer::ready(wgpu::TextureFormat targetFormat) const {
+bool MaterialRenderer::ready(wgpu::TextureFormat targetFormat) const {
 	return initialized() && pipelines_.get(kMaterialPipelineKey) && pipelines_.get(kPrepassPipelineKey) &&
 		   pipelines_.get(outputPipelineKey(targetFormat));
 }
 
-Result<void> LitCubeRenderer::requestMaterialPipelines() {
+Result<void> MaterialRenderer::requestMaterialPipelines() {
 	wgpu::VertexAttribute attributes[3]{};
 	attributes[0].format = wgpu::VertexFormat::Float32x3;
-	attributes[0].offset = offsetof(Vertex, position);
+	attributes[0].offset = offsetof(MeshVertex, position);
 	attributes[0].shaderLocation = 0;
 	attributes[1].format = wgpu::VertexFormat::Float32x3;
-	attributes[1].offset = offsetof(Vertex, normal);
+	attributes[1].offset = offsetof(MeshVertex, normal);
 	attributes[1].shaderLocation = 1;
 	attributes[2].format = wgpu::VertexFormat::Float32x2;
-	attributes[2].offset = offsetof(Vertex, uv);
+	attributes[2].offset = offsetof(MeshVertex, uv);
 	attributes[2].shaderLocation = 2;
 
 	wgpu::VertexBufferLayout vertexLayout{};
-	vertexLayout.arrayStride = sizeof(Vertex);
+	vertexLayout.arrayStride = sizeof(MeshVertex);
 	vertexLayout.stepMode = wgpu::VertexStepMode::Vertex;
 	vertexLayout.attributeCount = 3;
 	vertexLayout.attributes = attributes;
@@ -514,7 +555,7 @@ Result<void> LitCubeRenderer::requestMaterialPipelines() {
 	return {};
 }
 
-Result<void> LitCubeRenderer::requestOutputPipeline(wgpu::TextureFormat targetFormat) {
+Result<void> MaterialRenderer::requestOutputPipeline(wgpu::TextureFormat targetFormat) {
 	wgpu::ColorTargetState target{};
 	target.format = targetFormat;
 
@@ -538,25 +579,23 @@ Result<void> LitCubeRenderer::requestOutputPipeline(wgpu::TextureFormat targetFo
 	return {};
 }
 
-Result<void> LitCubeRenderer::updateFrameData(uint32_t width, uint32_t height) {
+Result<void> MaterialRenderer::updateFrameData(uint32_t width, uint32_t height) {
 	const float aspect = static_cast<float>(width) / static_cast<float>(height);
-	const eos::math::Vec3f eye{1.9f, 1.3f, 2.4f};
-	const eos::math::Vec3f lightDirection = eos::math::normalize(eos::math::Vec3f{0.6f, 0.8f, 0.5f});
-	const float exposure = 1.0f / (1.2f * std::exp2(14.0f));
+	const eos::math::Vec3f lightDirection = eos::math::normalize(lightDirection_);
+	const float exposure = 1.0f / (1.2f * std::exp2(cameraEv100_));
 
 	ViewParams view{};
-	view.viewProj = eos::math::perspectiveReverseZ(eos::math::radians(60.0f), aspect, 0.1f) *
-					eos::math::lookAt(eye, {0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
-	view.lightDirIntensity = {lightDirection, 100000.0f};
-	view.lightColor = {1.0f, 0.96f, 0.9f, 1.0f};
-	view.cameraPosExposure = {eye, exposure};
+	view.viewProj = eos::math::perspectiveReverseZ(cameraFovY_, aspect, 0.1f) *
+					eos::math::lookAt(cameraEye_, cameraTarget_, {0.0f, 1.0f, 0.0f});
+	view.lightDirIntensity = {lightDirection, lightIlluminance_};
+	view.lightColor = {lightColor_, 1.0f};
+	view.cameraPosExposure = {cameraEye_, exposure};
 	if (auto result = upload_.write(viewBuffer_, 0, &view, sizeof(view)); !result)
 		return result;
 
-	const eos::math::Mat4f model = eos::math::rotationMatrix(eos::math::fromEuler(0.55f, 0.25f, 0.0f));
 	ObjectData object{};
-	object.model = model;
-	object.normalMatrix = eos::math::normalMatrix4(model);
+	object.model = objectTransform_;
+	object.normalMatrix = eos::math::normalMatrix4(objectTransform_);
 	object.id = 1;
 	if (auto result = upload_.write(objectBuffer_, 0, &object, sizeof(object)); !result)
 		return result;
@@ -570,7 +609,7 @@ Result<void> LitCubeRenderer::updateFrameData(uint32_t width, uint32_t height) {
 	return {};
 }
 
-Result<void> LitCubeRenderer::ensureHdrBindGroup(const wgpu::TextureView& view) {
+Result<void> MaterialRenderer::ensureHdrBindGroup(const wgpu::TextureView& view) {
 	if (!view)
 		return makeError("resolved HDR view is null", "eos.samples.lit_cube");
 	if (hdrBindGroup_ && hdrView_.Get() == view.Get())
@@ -594,7 +633,7 @@ Result<void> LitCubeRenderer::ensureHdrBindGroup(const wgpu::TextureView& view) 
 	return {};
 }
 
-Result<void> LitCubeRenderer::render(
+Result<void> MaterialRenderer::render(
 	const wgpu::TextureView& target,
 	wgpu::TextureFormat targetFormat,
 	uint32_t width,
@@ -605,6 +644,10 @@ Result<void> LitCubeRenderer::render(
 		return makeError("render target is null", "eos.samples.lit_cube");
 	if (width == 0 || height == 0)
 		return makeError("render target has zero size", "eos.samples.lit_cube");
+	if (indexCount_ == 0)
+		return makeError("mesh is not set", "eos.samples.lit_cube");
+	if (!materialBindGroup_)
+		return makeError("material texture is not set", "eos.samples.lit_cube");
 	if (auto result = prepare(targetFormat); !result)
 		return result;
 	if (!ready(targetFormat))
@@ -706,7 +749,7 @@ Result<void> LitCubeRenderer::render(
 	return {};
 }
 
-void LitCubeRenderer::renderPrepass(
+void MaterialRenderer::renderPrepass(
 	eos::render::PassContext& context,
 	eos::render::TextureHandle normal,
 	eos::render::TextureHandle id,
@@ -739,8 +782,8 @@ void LitCubeRenderer::renderPrepass(
 	pass.SetBindGroup(0, viewBindGroup_);
 	pass.SetBindGroup(3, objectBindGroup_);
 	pass.SetVertexBuffer(0, vertexBuffer_);
-	pass.SetIndexBuffer(indexBuffer_, wgpu::IndexFormat::Uint16);
-	pass.DrawIndexed(36);
+	pass.SetIndexBuffer(indexBuffer_, wgpu::IndexFormat::Uint32);
+	pass.DrawIndexed(indexCount_);
 	pass.End();
 
 	++stats_.passes;
@@ -749,7 +792,7 @@ void LitCubeRenderer::renderPrepass(
 	++stats_.pipelineBinds;
 }
 
-void LitCubeRenderer::renderForward(
+void MaterialRenderer::renderForward(
 	eos::render::PassContext& context,
 	eos::render::TextureHandle color,
 	eos::render::TextureHandle resolved,
@@ -780,8 +823,8 @@ void LitCubeRenderer::renderForward(
 	pass.SetBindGroup(2, materialBindGroup_);
 	pass.SetBindGroup(3, objectBindGroup_);
 	pass.SetVertexBuffer(0, vertexBuffer_);
-	pass.SetIndexBuffer(indexBuffer_, wgpu::IndexFormat::Uint16);
-	pass.DrawIndexed(36);
+	pass.SetIndexBuffer(indexBuffer_, wgpu::IndexFormat::Uint32);
+	pass.DrawIndexed(indexCount_);
 	pass.End();
 
 	++stats_.passes;
@@ -790,7 +833,7 @@ void LitCubeRenderer::renderForward(
 	++stats_.pipelineBinds;
 }
 
-void LitCubeRenderer::renderOutput(
+void MaterialRenderer::renderOutput(
 	eos::render::PassContext& context,
 	eos::render::TextureHandle target,
 	const wgpu::RenderPipeline& pipeline) {

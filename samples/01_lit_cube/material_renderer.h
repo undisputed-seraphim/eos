@@ -2,11 +2,13 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include <webgpu/webgpu_cpp.h>
 
 #include "eos/core/error.h"
+#include "eos/core/math.h"
 #include "eos/gpu/context.h"
 #include "eos/gpu/pipeline_cache.h"
 #include "eos/gpu/stats.h"
@@ -16,18 +18,54 @@
 
 namespace eos::samples {
 
-// M1 material-renderer validation: a lit cube with a reflection-driven material
-// bind group, a depth/normal/ID prepass, 4x MSAA forward rendering and an
-// explicit output transform.
-class LitCubeRenderer {
+struct MeshVertex {
+	float position[3];
+	float normal[3];
+	float uv[2];
+};
+
+struct MeshData {
+	std::vector<MeshVertex> vertices;
+	std::vector<uint32_t> indices;
+};
+
+// Unit cube with per-face normals and UVs.
+[[nodiscard]] MeshData makeCubeMesh();
+
+// 16x16 grayscale checker, RGBA8. Useful for the material smoke test.
+[[nodiscard]] std::vector<uint8_t> makeCheckerTexture();
+
+// M1 material renderer: reflection-driven material bind group, depth/normal/ID
+// prepass, 4x MSAA forward rendering and an explicit output transform.
+// The mesh and base-color texture are supplied by the sample so the same path
+// renders the lit cube and glTF assets.
+class MaterialRenderer {
 public:
-	LitCubeRenderer() = default;
-	~LitCubeRenderer() = default;
-	LitCubeRenderer(const LitCubeRenderer&) = delete;
-	LitCubeRenderer& operator=(const LitCubeRenderer&) = delete;
+	MaterialRenderer() = default;
+	~MaterialRenderer() = default;
+	MaterialRenderer(const MaterialRenderer&) = delete;
+	MaterialRenderer& operator=(const MaterialRenderer&) = delete;
 
 	Result<void> initialize(const gpu::Context& context);
 	Result<void> prepare(wgpu::TextureFormat targetFormat);
+
+	Result<void> setMesh(std::span<const MeshVertex> vertices, std::span<const uint32_t> indices);
+	Result<void> setBaseColorTexture(const uint8_t* rgba8, uint32_t width, uint32_t height, bool srgb);
+	Result<void> setBaseColor(const eos::math::Vec4f& color);
+	void setObjectTransform(const eos::math::Mat4f& transform) { objectTransform_ = transform; }
+	void
+	setCamera(const eos::math::Vec3f& eye, const eos::math::Vec3f& target, float fovYRadians, float ev100 = 15.0f) {
+		cameraEye_ = eye;
+		cameraTarget_ = target;
+		cameraFovY_ = fovYRadians;
+		cameraEv100_ = ev100;
+	}
+	void setLight(const eos::math::Vec3f& direction, const eos::math::Vec3f& color, float illuminance) {
+		lightDirection_ = direction;
+		lightColor_ = color;
+		lightIlluminance_ = illuminance;
+	}
+
 	Result<void>
 	render(const wgpu::TextureView& target, wgpu::TextureFormat targetFormat, uint32_t width, uint32_t height);
 
@@ -38,6 +76,7 @@ public:
 private:
 	Result<void> requestMaterialPipelines();
 	Result<void> requestOutputPipeline(wgpu::TextureFormat targetFormat);
+	Result<void> createMaterialBindGroup();
 	Result<void> ensureHdrBindGroup(const wgpu::TextureView& view);
 	Result<void> updateFrameData(uint32_t width, uint32_t height);
 	void renderPrepass(
@@ -120,6 +159,16 @@ private:
 	eos::render::FrameGraph frameGraph_;
 	std::vector<wgpu::TextureFormat> requestedOutputFormats_;
 	bool materialPipelinesRequested_ = false;
+	uint32_t indexCount_ = 0;
+
+	eos::math::Mat4f objectTransform_ = eos::math::Mat4f::identity();
+	eos::math::Vec3f cameraEye_{2.0f, 1.4f, 2.6f};
+	eos::math::Vec3f cameraTarget_{0.0f, 0.0f, 0.0f};
+	float cameraFovY_ = eos::math::radians(60.0f);
+	float cameraEv100_ = 14.0f;
+	eos::math::Vec3f lightDirection_ = eos::math::normalize(eos::math::Vec3f{0.6f, 0.8f, 0.5f});
+	eos::math::Vec3f lightColor_{1.0f, 0.96f, 0.9f};
+	float lightIlluminance_ = 100000.0f;
 };
 
 } // namespace eos::samples

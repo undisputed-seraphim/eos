@@ -1,0 +1,31 @@
+add_executable(eos_gltf_viewer_headless headless.cpp)
+eos_target_defaults(eos_gltf_viewer_headless)
+target_link_libraries(eos_gltf_viewer_headless PRIVATE
+  eos_lit_cube_renderer
+  eos::assets
+  eos::sample::common)
+target_compile_definitions(eos_gltf_viewer_headless PRIVATE
+  EOS_DEFAULT_MODEL="${CMAKE_SOURCE_DIR}/tests/assets/DamagedHelmet/DamagedHelmet.gltf")
+
+if(EOS_BUILD_WINDOWED)
+  add_executable(eos_gltf_viewer main.cpp)
+  eos_target_defaults(eos_gltf_viewer)
+  target_link_libraries(eos_gltf_viewer PRIVATE
+    eos_lit_cube_renderer
+    eos::assets
+    eos::platform::sdl3
+    eos::sdl3
+    eos::sample::common)
+  target_compile_definitions(eos_gltf_viewer PRIVATE
+    EOS_DEFAULT_MODEL="${CMAKE_SOURCE_DIR}/tests/assets/DamagedHelmet/DamagedHelmet.gltf")
+
+  if(EMSCRIPTEN)
+    set_target_properties(eos_gltf_viewer PROPERTIES SUFFIX ".html")
+    target_link_options(eos_gltf_viewer PRIVATE
+      "-sALLOW_MEMORY_GROWTH=1"
+      "-sEXIT_RUNTIME=0"
+      "-sENVIRONMENT=web"
+      "-sASSERTIONS=0"
+      "--preload-file=${CMAKE_SOURCE_DIR}/tests/assets/DamagedHelmet@/assets/DamagedHelmet")
+  endif()
+endif()
