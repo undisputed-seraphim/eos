@@ -49,6 +49,19 @@
       }
     },
     {
+      "name": "windows-release",
+      "displayName": "Windows RelWithDebInfo (MSVC x64)",
+      "inherits": "base",
+      "generator": "Visual Studio 18 2026",
+      "architecture": {
+        "value": "x64",
+        "strategy": "external"
+      },
+      "cacheVariables": {
+        "CMAKE_CONFIGURATION_TYPES": "RelWithDebInfo"
+      }
+    },
+    {
       "name": "wasm-debug",
       "displayName": "WASM Debug (emdawnwebgpu)",
       "inherits": "base",
@@ -83,6 +96,11 @@
     {
       "name": "linux-headless",
       "configurePreset": "linux-headless"
+    },
+    {
+      "name": "windows-release",
+      "configurePreset": "windows-release",
+      "configuration": "RelWithDebInfo"
     },
     {
       "name": "wasm-debug",

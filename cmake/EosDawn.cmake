@@ -82,6 +82,22 @@ foreach(path EOS_DAWN_INCLUDE_DIR EOS_DAWN_LIBRARY)
   endif()
 endforeach()
 
+if(MSVC)
+  # The prebuilt Dawn package uses the release CRT (/MD,
+  # _ITERATOR_DEBUG_LEVEL=0). MSVC Debug objects (/MDd, level 2) cannot link
+  # against it, so build RelWithDebInfo until a Debug Dawn package exists.
+  get_property(_eos_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+  if(_eos_multi_config)
+    set(CMAKE_CONFIGURATION_TYPES "RelWithDebInfo" CACHE STRING
+        "Only RelWithDebInfo can link against the prebuilt Dawn package" FORCE)
+  elseif(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    message(FATAL_ERROR
+      "Debug builds cannot link against the prebuilt Dawn package.\n"
+      "  Dawn uses the release CRT (/MD, _ITERATOR_DEBUG_LEVEL=0).\n"
+      "  configure with -DCMAKE_BUILD_TYPE=RelWithDebInfo")
+  endif()
+endif()
+
 if(UNIX AND NOT APPLE)
   find_package(Vulkan QUIET)
   if(NOT Vulkan_FOUND)
@@ -111,7 +127,10 @@ target_link_libraries(eos_dawn INTERFACE
 if(UNIX AND NOT APPLE)
   target_link_libraries(eos_dawn INTERFACE Vulkan::Vulkan rt)
 elseif(WIN32)
-  target_link_libraries(eos_dawn INTERFACE d3d12 dxgi d3dcompiler)
+  # dxguid: WKPDID_D3DDebugObjectName (D3D11/D3D12 debug names).
+  # mincore: CompareObjectHandles, used by the D3D shared-fence path.
+  target_link_libraries(eos_dawn INTERFACE
+    d3d12 dxgi d3dcompiler dxguid mincore)
 elseif(APPLE)
   target_link_libraries(eos_dawn INTERFACE
     "-framework Metal"

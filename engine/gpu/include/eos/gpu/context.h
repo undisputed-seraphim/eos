@@ -28,6 +28,10 @@ public:
 	struct Options {
 		wgpu::PowerPreference powerPreference = wgpu::PowerPreference::HighPerformance;
 		bool forceFallbackAdapter = false;
+		// Native only: request a specific Dawn backend. Undefined lets Dawn pick
+		// (D3D12 on Windows, Vulkan on Linux). The Windows build defaults to
+		// Vulkan; EOS_GPU_BACKEND overrides it at runtime. Ignored on the web.
+		wgpu::BackendType backend = wgpu::BackendType::Undefined;
 	};
 
 	Context() = default;
@@ -58,6 +62,8 @@ public:
 	[[nodiscard]] const Capabilities& capabilities() const noexcept { return capabilities_; }
 
 private:
+	void requestAdapter();
+	bool tryFallbackBackend(std::string_view reason);
 	void requestDevice();
 	void fail(std::string_view what, std::string_view detail);
 	void onAdapterReady(wgpu::RequestAdapterStatus status, wgpu::Adapter adapter, wgpu::StringView message);
@@ -68,6 +74,9 @@ private:
 	static void
 	onDeviceLost(const wgpu::Device& device, wgpu::DeviceLostReason reason, wgpu::StringView message, Context* self);
 
+	Options options_{};
+	wgpu::BackendType requestedBackend_ = wgpu::BackendType::Undefined;
+	bool fallbackAttempted_ = false;
 	wgpu::Instance instance_;
 	wgpu::Adapter adapter_;
 	wgpu::Device device_;

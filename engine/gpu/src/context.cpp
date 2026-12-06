@@ -1,15 +1,30 @@
 #include "eos/gpu/context.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #include "eos/core/log.h"
 
 #ifndef __EMSCRIPTEN__
 #include <dawn/native/DawnNative.h>
+#endif
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <filesystem>
 #endif
 
 namespace eos::gpu {
@@ -26,6 +41,210 @@ constexpr const char* kLogger = "eos.gpu";
 	}
 	return std::string_view(text.data, text.length);
 }
+
+[[nodiscard]] const char* backendName(wgpu::BackendType backend) noexcept {
+	switch (backend) {
+	case wgpu::BackendType::Null:
+		return "null";
+	case wgpu::BackendType::WebGPU:
+		return "webgpu";
+	case wgpu::BackendType::D3D11:
+		return "d3d11";
+	case wgpu::BackendType::D3D12:
+		return "d3d12";
+	case wgpu::BackendType::Metal:
+		return "metal";
+	case wgpu::BackendType::Vulkan:
+		return "vulkan";
+	case wgpu::BackendType::OpenGL:
+		return "opengl";
+	case wgpu::BackendType::OpenGLES:
+		return "opengles";
+	case wgpu::BackendType::Undefined:
+		break;
+	}
+	return "default";
+}
+
+[[nodiscard]] wgpu::BackendType parseBackendName(std::string_view name) noexcept {
+	if (name == "vulkan" || name == "vk") {
+		return wgpu::BackendType::Vulkan;
+	}
+	if (name == "d3d12") {
+		return wgpu::BackendType::D3D12;
+	}
+	if (name == "d3d11") {
+		return wgpu::BackendType::D3D11;
+	}
+	if (name == "metal") {
+		return wgpu::BackendType::Metal;
+	}
+	if (name == "opengl" || name == "gl") {
+		return wgpu::BackendType::OpenGL;
+	}
+	if (name == "opengles" || name == "gles") {
+		return wgpu::BackendType::OpenGLES;
+	}
+	if (name == "null") {
+		return wgpu::BackendType::Null;
+	}
+	return wgpu::BackendType::Undefined;
+}
+
+// The prebuilt Dawn package is linked on Windows with both D3D12 and Vulkan.
+// Prefer Vulkan by default: Tint emits SPIR-V directly, so no runtime HLSL
+// compiler (DXC/FXC) has to be deployed next to the executable.
+[[nodiscard]] wgpu::BackendType defaultBackend() noexcept {
+#if defined(_WIN32)
+#if defined(EOS_GPU_BACKEND_DEFAULT)
+	const std::string_view configured = EOS_GPU_BACKEND_DEFAULT;
+	if (configured == "default") {
+		return wgpu::BackendType::Undefined;
+	}
+	const wgpu::BackendType backend = parseBackendName(configured);
+	if (backend != wgpu::BackendType::Undefined) {
+		return backend;
+	}
+#endif
+	return wgpu::BackendType::Vulkan;
+#else
+	return wgpu::BackendType::Undefined;
+#endif
+}
+
+[[nodiscard]] wgpu::BackendType resolveRequestedBackend(const Context::Options& options) {
+	if (options.backend != wgpu::BackendType::Undefined) {
+		return options.backend;
+	}
+#if defined(_WIN32)
+	if (const char* value = std::getenv("EOS_GPU_BACKEND")) {
+		if (std::string_view(value) != "default" && parseBackendName(value) == wgpu::BackendType::Undefined) {
+			EOS_LOG_WARN(kLogger, "unknown EOS_GPU_BACKEND='{}'; using the Dawn default", value);
+			return wgpu::BackendType::Undefined;
+		}
+		return parseBackendName(value);
+	}
+#endif
+	return defaultBackend();
+}
+
+#if defined(_WIN32)
+constexpr const char* kWindowsArchDir =
+#if defined(_M_ARM64)
+	"arm64";
+#elif defined(_M_IX86)
+	"x86";
+#else
+	"x64";
+#endif
+
+[[nodiscard]] std::string utf8FromWide(const wchar_t* text) {
+	if (text == nullptr || *text == L'\0') {
+		return {};
+	}
+	const int length = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+	if (length <= 1) {
+		return {};
+	}
+	std::string result(static_cast<size_t>(length - 1), '\0');
+	WideCharToMultiByte(CP_UTF8, 0, text, -1, result.data(), length, nullptr, nullptr);
+	return result;
+}
+
+[[nodiscard]] std::string environmentValue(const char* name) {
+	const char* value = std::getenv(name);
+	return value != nullptr ? std::string(value) : std::string();
+}
+
+void addSearchPath(std::vector<std::string>& paths, std::string path) {
+	if (path.empty()) {
+		return;
+	}
+	const char last = path.back();
+	if (last != '\\' && last != '/') {
+		path.push_back('\\');
+	}
+	if (std::find(paths.begin(), paths.end(), path) == paths.end()) {
+		paths.push_back(std::move(path));
+	}
+}
+
+// Dawn loads its runtime DLLs from these directories. Without a fully qualified
+// path its Windows loader hits ERROR_INVALID_PARAMETER (87) for bare names, so
+// the system directory (vulkan-1.dll) and the Windows SDK bins (DXC/FXC) have
+// to be provided explicitly.
+void addInstalledWindowsSdkPaths(std::vector<std::string>& paths) {
+	const std::string sdkDir = environmentValue("WindowsSdkDir");
+	std::string version = environmentValue("WindowsSDKVersion");
+	while (!version.empty() && (version.back() == '\\' || version.back() == '/')) {
+		version.pop_back();
+	}
+	if (!sdkDir.empty() && !version.empty()) {
+		addSearchPath(paths, sdkDir + "bin\\" + version + "\\" + kWindowsArchDir);
+	}
+
+	std::string programFiles = environmentValue("ProgramFiles(x86)");
+	if (programFiles.empty()) {
+		programFiles = environmentValue("ProgramFiles");
+	}
+	if (programFiles.empty()) {
+		return;
+	}
+
+	const std::filesystem::path binDir = std::filesystem::path(programFiles) / "Windows Kits" / "10" / "bin";
+	std::error_code error;
+	std::vector<std::filesystem::path> versions;
+	for (std::filesystem::directory_iterator it(binDir, error), end; !error && it != end; it.increment(error)) {
+		if (it->is_directory(error)) {
+			versions.push_back(it->path());
+		}
+	}
+	std::sort(versions.begin(), versions.end());
+
+	// Newest SDKs first; a few candidates are enough to find DXC.
+	size_t added = 0;
+	for (auto it = versions.rbegin(); it != versions.rend() && added < 3; ++it) {
+		const std::filesystem::path archDir = *it / kWindowsArchDir;
+		if (std::filesystem::is_directory(archDir, error)) {
+			addSearchPath(paths, utf8FromWide(archDir.c_str()));
+			++added;
+		}
+	}
+}
+
+// Additional search paths are tried before Dawn's own executable-directory
+// entry, so only probe installed SDKs when the app does not ship its own DXC.
+[[nodiscard]] bool hasLocalDxc() {
+	wchar_t modulePath[MAX_PATH] = {};
+	const DWORD length = GetModuleFileNameW(nullptr, modulePath, MAX_PATH);
+	if (length == 0 || length == MAX_PATH) {
+		return false;
+	}
+	const std::filesystem::path dir = std::filesystem::path(modulePath).parent_path();
+	std::error_code error;
+	return std::filesystem::exists(dir / "dxcompiler.dll", error) && std::filesystem::exists(dir / "dxil.dll", error);
+}
+
+[[nodiscard]] std::vector<std::string> windowsRuntimeSearchPaths() {
+	std::vector<std::string> paths;
+
+	wchar_t systemDir[MAX_PATH] = {};
+	if (GetSystemDirectoryW(systemDir, MAX_PATH) > 0) {
+		addSearchPath(paths, utf8FromWide(systemDir));
+	}
+	if (const std::string vulkanSdk = environmentValue("VULKAN_SDK"); !vulkanSdk.empty()) {
+		addSearchPath(paths, vulkanSdk + "\\Bin");
+	}
+	if (const std::string dxcDir = environmentValue("EOS_DXC_DIR"); !dxcDir.empty()) {
+		addSearchPath(paths, dxcDir);
+	}
+	if (!hasLocalDxc()) {
+		addInstalledWindowsSdkPaths(paths);
+	}
+
+	return paths;
+}
+#endif
 
 #ifndef __EMSCRIPTEN__
 void logDawn(wgpu::LoggingType type, wgpu::StringView message) noexcept {
@@ -54,8 +273,21 @@ wgpu::Instance Context::createInstance(std::string_view label) {
 	EOS_LOG_DEBUG("eos.gpu", "creating instance {}", label);
 
 #ifndef __EMSCRIPTEN__
+#if defined(_WIN32)
+	std::vector<std::string> runtimePathStorage = windowsRuntimeSearchPaths();
+	std::vector<std::string_view> runtimePaths;
+	runtimePaths.reserve(runtimePathStorage.size());
+	for (const std::string& path : runtimePathStorage) {
+		runtimePaths.emplace_back(path);
+		EOS_LOG_DEBUG(kLogger, "dawn runtime search path: {}", path);
+	}
+#endif
+
 	dawn::native::DawnInstanceDescriptor dawnDescriptor;
 	dawnDescriptor.SetLoggingCallback(&logDawn);
+#if defined(_WIN32)
+	dawnDescriptor.additionalRuntimeSearchPaths = runtimePaths;
+#endif
 	descriptor.nextInChain = &dawnDescriptor;
 #endif
 
@@ -68,14 +300,25 @@ void Context::begin(const wgpu::Instance& instance, const Options& options) {
 		return;
 	}
 	instance_ = instance;
+	options_ = options;
+	fallbackAttempted_ = false;
+	requestedBackend_ = resolveRequestedBackend(options);
 	state_ = ContextState::RequestingAdapter;
+	requestAdapter();
+}
 
+void Context::requestAdapter() {
 	wgpu::RequestAdapterOptions request{};
-	request.powerPreference = options.powerPreference;
-	request.forceFallbackAdapter = options.forceFallbackAdapter;
+	request.powerPreference = options_.powerPreference;
+	request.forceFallbackAdapter = options_.forceFallbackAdapter;
 	// The engine targets WebGPU Core, not Compatibility mode. On Vulkan this
 	// means Vulkan 1.1-class hardware; older adapters are not accepted.
 	request.featureLevel = wgpu::FeatureLevel::Core;
+
+	EOS_LOG_DEBUG(kLogger, "requesting {} adapter", backendName(requestedBackend_));
+#if !defined(__EMSCRIPTEN__)
+	request.backendType = requestedBackend_;
+#endif
 
 	instance_.RequestAdapter(
 		&request,
@@ -85,8 +328,27 @@ void Context::begin(const wgpu::Instance& instance, const Options& options) {
 		});
 }
 
+bool Context::tryFallbackBackend(std::string_view reason) {
+	if (fallbackAttempted_ || requestedBackend_ == wgpu::BackendType::Undefined) {
+		return false;
+	}
+	fallbackAttempted_ = true;
+	EOS_LOG_WARN(
+		kLogger,
+		"{} adapter unavailable ({}); falling back to Dawn's default backend",
+		backendName(requestedBackend_),
+		reason);
+	requestedBackend_ = wgpu::BackendType::Undefined;
+	state_ = ContextState::RequestingAdapter;
+	requestAdapter();
+	return true;
+}
+
 void Context::onAdapterReady(wgpu::RequestAdapterStatus status, wgpu::Adapter adapter, wgpu::StringView message) {
 	if (status != wgpu::RequestAdapterStatus::Success || !adapter) {
+		if (tryFallbackBackend(viewOf(message))) {
+			return;
+		}
 		fail("requestAdapter", viewOf(message));
 		return;
 	}
