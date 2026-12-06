@@ -1,5 +1,6 @@
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <optional>
 #include <vector>
 
@@ -154,6 +155,10 @@ public:
 			renderer_.setCamera({1.9f, 1.3f, 2.4f}, {0.0f, 0.0f, 0.0f}, eos::math::radians(60.0f), 14.0f);
 		}
 
+#if defined(EOS_MATERIAL_JSON) && !defined(__EMSCRIPTEN__)
+		hotReloadCheck();
+#endif
+
 		if (recreateSurface_) {
 			recreateSurface_ = false;
 			auto raw = eos::platform::sdl3::makeSurface(instance_, window_);
@@ -269,6 +274,21 @@ private:
 		return true;
 	}
 
+#if defined(EOS_MATERIAL_JSON) && !defined(__EMSCRIPTEN__)
+	void hotReloadCheck() {
+		std::error_code error;
+		const auto writeTime = std::filesystem::last_write_time(EOS_MATERIAL_JSON, error);
+		if (error)
+			return;
+		if (writeTime == lastMaterialWrite_)
+			return;
+		lastMaterialWrite_ = writeTime;
+		if (auto result = renderer_.reloadMaterialFromFile(EOS_MATERIAL_JSON); !result) {
+			EOS_LOG_WARN(kLogger, "hot reload failed: {}", result.error().message);
+		}
+	}
+#endif
+
 	void updatePixelSize() {
 		int width = 960;
 		int height = 540;
@@ -341,6 +361,7 @@ private:
 	wgpu::TextureView captureView_;
 	uint32_t width_ = 960;
 	uint32_t height_ = 540;
+	std::filesystem::file_time_type lastMaterialWrite_{};
 	bool captureMode_ = false;
 	bool captureStarted_ = false;
 	bool captureRendered_ = false;

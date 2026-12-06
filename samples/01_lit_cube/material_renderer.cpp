@@ -5,7 +5,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <fstream>
 #include <iterator>
+#include <sstream>
 
 #include "eos/core/log.h"
 #include "eos/core/math.h"
@@ -141,6 +143,8 @@ Result<void> MaterialRenderer::initialize(const gpu::Context& context) {
 	prepassLibrary_ = std::move(*prepassLibrary);
 
 	material_ = materialLibrary_.find("lit_default");
+	if (material_ != nullptr)
+		materialName_ = material_->name;
 	const eos::material::MaterialDesc* output = outputLibrary_.find("lit_output");
 	const eos::material::MaterialDesc* prepass = prepassLibrary_.find("lit_prepass");
 	if (material_ == nullptr || output == nullptr || prepass == nullptr)
@@ -449,6 +453,74 @@ Result<void> MaterialRenderer::createMaterialBindGroup() {
 	if (!materialBindGroup_)
 		return makeError("failed to create material bind group", "eos.samples.material");
 	return {};
+}
+
+Result<void> MaterialRenderer::reloadMaterial(std::string_view json) {
+	if (!device_)
+		return makeError("renderer is not initialized", "eos.samples.material");
+
+	auto library = eos::material::Library::fromJson(json);
+	if (!library)
+		return makeError(library.error().message, library.error().code);
+	const eos::material::MaterialDesc* material = library->find(materialName_);
+	if (material == nullptr)
+		return makeError("reloaded pack is missing " + materialName_, "eos.samples.material");
+
+	std::array<wgpu::ShaderModule, 2> vertexModules{};
+	std::array<wgpu::ShaderModule, 2> fragmentModules{};
+	for (const eos::material::VariantDesc& variant : material->variants) {
+		if (variant.key >= vertexModules.size())
+			continue;
+		auto vertexModule = eos::material::createShaderModule(device_, "reloaded material vertex", variant.vertexWgsl);
+		if (!vertexModule)
+			return makeError(vertexModule.error().message, vertexModule.error().code);
+		auto fragmentModule =
+			eos::material::createShaderModule(device_, "reloaded material fragment", variant.fragmentWgsl);
+		if (!fragmentModule)
+			return makeError(fragmentModule.error().message, fragmentModule.error().code);
+		vertexModules[variant.key] = std::move(*vertexModule);
+		fragmentModules[variant.key] = std::move(*fragmentModule);
+	}
+	if (!vertexModules[0] || !vertexModules[1] || !fragmentModules[0] || !fragmentModules[1])
+		return makeError("reloaded material does not contain both variants", "eos.samples.material");
+
+	materialLibrary_ = std::move(*library);
+	material_ = materialLibrary_.find(materialName_);
+	materialVertexModules_ = std::move(vertexModules);
+	materialFragmentModules_ = std::move(fragmentModules);
+
+	auto layout = eos::material::createBindGroupLayout(device_, *material_, 2);
+	if (!layout)
+		return makeError(layout.error().message, layout.error().code);
+	materialLayout_ = *layout;
+
+	wgpu::BindGroupLayout layouts[4] = {viewLayout_, emptyLayout_, materialLayout_, objectLayout_};
+	wgpu::PipelineLayoutDescriptor layoutDescriptor{};
+	layoutDescriptor.label = "reloaded material pipeline layout";
+	layoutDescriptor.bindGroupLayoutCount = 4;
+	layoutDescriptor.bindGroupLayouts = layouts;
+	materialPipelineLayout_ = device_.CreatePipelineLayout(&layoutDescriptor);
+	if (!materialPipelineLayout_)
+		return makeError("failed to create reloaded pipeline layout", "eos.samples.material");
+
+	if (auto result = createMaterialBindGroup(); !result)
+		return result;
+
+	pipelines_.erase(kMaterialPipelineKey);
+	if (auto result = requestMaterialPipelines(); !result)
+		return result;
+
+	EOS_LOG_INFO(kLogger, "reloaded material {}", materialName_);
+	return {};
+}
+
+Result<void> MaterialRenderer::reloadMaterialFromFile(const std::string& path) {
+	std::ifstream file(path, std::ios::binary);
+	if (!file)
+		return makeError("could not open material JSON: " + path, "eos.samples.material");
+	std::ostringstream buffer;
+	buffer << file.rdbuf();
+	return reloadMaterial(buffer.str());
 }
 
 Result<void> MaterialRenderer::prepare(wgpu::TextureFormat targetFormat) {

@@ -9,7 +9,9 @@ compiled to WGSL, and cel / physically-based cel shading as the primary shading
 model. PBR is just another shading model, not the architectural center.
 
 `DESIGN.md` explains the choices; `IMPLEMENTATION_PLAN.md` has the milestones.
-The repository is currently at M0: foundations and risk spikes.
+The repository currently covers the foundation and core-renderer milestones:
+GPU context/surface, frame graph, material compiler and runtime, glTF loading,
+and a native/Chrome image-test harness.
 
 ## Dependencies
 
@@ -21,6 +23,7 @@ Build:
 - Dawn native libraries and headers, plus the matching `emdawnwebgpu` package
 - Slang (`slangc` and `libslang`)
 - Emscripten/emsdk for the WASM build
+- Python 3 for the dependency scripts and the material compiler
 
 The engine targets WebGPU Core, which means Vulkan 1.1-class hardware on
 native Vulkan. Adapters that only expose compatibility mode / Vulkan 1.0 are
@@ -30,13 +33,20 @@ Tests and tools:
 
 - lavapipe (Mesa's software Vulkan driver) for native headless tests
 - Node and Playwright (`playwright-core`) with a Chrome for Testing build
-- Python 3 for the Slang gate
+- `zstd`/image tooling is not required for the current test suite
 
 Prebuilt Dawn, emdawnwebgpu and Slang are installed into the gitignored
 `third_party/prebuilt/` tree:
 
 ```sh
 python3 scripts/fetch-deps.py
+```
+
+The pinned glTF test assets are installed into the gitignored `tests/assets/`
+tree:
+
+```sh
+python3 scripts/fetch-assets.py
 ```
 
 Boost and SDL3 are expected externally, in the dependency prefix
@@ -47,3 +57,30 @@ Dawn iOS assets. Linux and WASM are built and tested locally; CI also builds
 Windows with MSVC. `fetch-deps.py` writes one manifest per platform; CMake
 selects the host manifest by default (`-DEOS_PREBUILT_PLATFORM=ios-aarch64` for
 a cross build).
+
+## Build and test
+
+```sh
+./scripts/run-m0.sh
+```
+
+This fetches the binary dependencies and test assets, builds the Linux and WASM
+configurations, and runs the native, Chrome and Slang tests. The main presets are:
+
+```sh
+cmake --preset linux-debug
+cmake --build --preset linux-debug
+ctest --preset linux-debug
+```
+
+## Samples and shaders
+
+- `samples/00_triangle`: foundation sample (linear HDR scene + sRGB output).
+- `samples/01_lit_cube`: material pipeline, depth/normal/ID prepass, 4x MSAA and
+  output transforms using a procedural cube.
+- `samples/01_gltf_viewer`: DamagedHelmet glTF viewer with native and headless
+  Chrome goldens.
+- `materials/*.slang` and `shaders/eos/*.slang`: Slang material sources. CMake
+  runs `tools/eos-matc/eos_matc.py` to produce WGSL, reflection JSON and an
+  embedded generated header. `eos_matc.py --watch` recompiles on source changes;
+  the windowed samples poll the generated JSON to hot-reload the material.

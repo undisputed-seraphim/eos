@@ -59,6 +59,22 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos-imgdiff)
   set_tests_properties(gltf_viewer_native PROPERTIES
     LABELS "image;native"
     ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME gltf_reload_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_gltf_viewer_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/gltf_damaged_helmet_${EOS_GOLDEN_BACKEND}_512.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/gltf_reload_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=512
+      -DHEIGHT=512
+      -DEXTRA=--reload-material
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+
+  set_tests_properties(gltf_reload_native PROPERTIES
+    LABELS "image;native"
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
 endif()
 
 option(EOS_ENABLE_WEB_TESTS "Register the Playwright/Chrome tests against the wasm build" ON)

@@ -3,6 +3,8 @@
 #include <array>
 #include <cstdint>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include <webgpu/webgpu_cpp.h>
@@ -50,6 +52,10 @@ public:
 	Result<void> prepare(wgpu::TextureFormat targetFormat);
 
 	Result<void> setMesh(std::span<const MeshVertex> vertices, std::span<const uint32_t> indices);
+	// Native hot reload: replace the material shader pack and rebuild its
+	// pipeline. The material bindings are expected to stay compatible.
+	Result<void> reloadMaterial(std::string_view json);
+	Result<void> reloadMaterialFromFile(const std::string& path);
 	Result<void> setBaseColorTexture(const uint8_t* rgba8, uint32_t width, uint32_t height, bool srgb);
 	Result<void> setBaseColor(const eos::math::Vec4f& color);
 	void setObjectTransform(const eos::math::Mat4f& transform) { objectTransform_ = transform; }
@@ -111,6 +117,7 @@ private:
 	eos::material::Library outputLibrary_;
 	eos::material::Library prepassLibrary_;
 	const eos::material::MaterialDesc* material_ = nullptr;
+	std::string materialName_;
 
 	std::array<wgpu::ShaderModule, 2> materialVertexModules_{};
 	std::array<wgpu::ShaderModule, 2> materialFragmentModules_{};

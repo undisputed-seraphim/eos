@@ -30,6 +30,7 @@ struct Options {
 	uint32_t width = 512;
 	uint32_t height = 512;
 	float ev100 = 14.0f;
+	bool reloadMaterial = false;
 };
 
 bool parseU32(std::string_view text, uint32_t& out) {
@@ -62,6 +63,8 @@ bool parseArgs(int argc, char** argv, Options& options) {
 		} else if (arg == "--ev" && i + 1 < argc) {
 			if (!parseFloat(argv[++i], options.ev100))
 				return false;
+		} else if (arg == "--reload-material") {
+			options.reloadMaterial = true;
 		} else {
 			std::fprintf(stderr, "unknown argument: %.*s\n", static_cast<int>(arg.size()), arg.data());
 			return false;
@@ -196,6 +199,26 @@ int main(int argc, char** argv) {
 	if (auto result = renderer.render(view, wgpu::TextureFormat::RGBA8Unorm, options.width, options.height); !result) {
 		std::fprintf(stderr, "render failed: %s\n", result.error().message.c_str());
 		return 1;
+	}
+	if (options.reloadMaterial) {
+		if (auto result = renderer.reloadMaterialFromFile(EOS_MATERIAL_JSON); !result) {
+			std::fprintf(stderr, "material reload failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		const auto reloadDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+		while (!renderer.ready(wgpu::TextureFormat::RGBA8Unorm) && std::chrono::steady_clock::now() < reloadDeadline) {
+			context.poll();
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		if (!renderer.ready(wgpu::TextureFormat::RGBA8Unorm)) {
+			std::fprintf(stderr, "reloaded pipeline did not become ready\n");
+			return 1;
+		}
+		if (auto result = renderer.render(view, wgpu::TextureFormat::RGBA8Unorm, options.width, options.height);
+			!result) {
+			std::fprintf(stderr, "render after reload failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
 	}
 	renderer.stats().log("eos.samples.gltf_viewer");
 
