@@ -1,4 +1,5 @@
 add_library(eos_platform_sdl3 STATIC
+  src/log.cpp
   src/surface.cpp)
 
 eos_target_defaults(eos_platform_sdl3)

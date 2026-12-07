@@ -14,6 +14,7 @@ if(EOS_BUILD_WINDOWED)
   target_link_libraries(eos_gltf_viewer PRIVATE
     eos_lit_cube_renderer
     eos::assets
+    eos::log
     eos::platform::sdl3
     eos::sdl3
     eos::sample::common)

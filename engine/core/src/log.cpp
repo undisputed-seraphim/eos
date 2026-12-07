@@ -4,10 +4,15 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+#endif
 
 namespace eos::log {
 namespace {
@@ -29,27 +34,43 @@ constexpr const char* kLevelNames[] = {"trace", "debug", "info", "warn", "error"
 
 std::atomic<Sink> gSink{nullptr};
 
+// The default backend formats once into a stack line and writes it with a
+// single stdio call. On the web every stdio write is a JS crossing, so batching
+// the prefix, message and newline matters more than the snprintf itself.
 class StderrBackend final : public Backend {
 public:
 	void log(const Record& record) noexcept override {
-		std::lock_guard lock(mutex_);
-		std::fprintf(
-			stderr,
-			"[%s] %.*s: %.*s\n",
+		char line[1200];
+		const int prefix = std::snprintf(
+			line,
+			sizeof(line),
+			"[%s] %.*s: ",
 			levelName(record.level),
 			static_cast<int>(record.logger.size()),
-			record.logger.data(),
-			static_cast<int>(record.message.size()),
-			record.message.data());
+			record.logger.data());
+		if (prefix < 0)
+			return;
+
+		std::size_t used = std::min(static_cast<std::size_t>(prefix), sizeof(line) - 1);
+		const std::size_t room = sizeof(line) - used - 2; // newline and terminator
+		const std::size_t messageBytes = std::min(record.message.size(), room);
+		std::memcpy(line + used, record.message.data(), messageBytes);
+		used += messageBytes;
+
+#if defined(__EMSCRIPTEN__)
+		if (record.level >= Level::Error) {
+			// Route errors to console.error so the Playwright harness sees them.
+			line[used] = '\0';
+			emscripten_log(EM_LOG_CONSOLE | EM_LOG_ERROR, "%s", line);
+			return;
+		}
+#endif
+
+		line[used++] = '\n';
+		std::fwrite(line, 1, used, stderr);
 	}
 
-	void flush() noexcept override {
-		std::lock_guard lock(mutex_);
-		std::fflush(stderr);
-	}
-
-private:
-	std::mutex mutex_;
+	void flush() noexcept override { std::fflush(stderr); }
 };
 
 class FunctionBackend final : public Backend {
@@ -74,6 +95,9 @@ struct LevelEntry {
 
 std::mutex gLevelMutex;
 std::vector<LevelEntry> gLevels;
+// Non-zero once any per-logger override exists. The common case has none, so
+// enabled() stays lock-free and does not scan the override list.
+std::atomic<uint32_t> gLevelOverrideCount{0};
 
 } // namespace
 
@@ -103,6 +127,7 @@ void setLevel(std::string_view logger, Level level) noexcept {
 		}
 	}
 	gLevels.push_back({std::string(logger), level});
+	gLevelOverrideCount.fetch_add(1, std::memory_order_release);
 }
 
 void setGlobalLevel(Level level) noexcept { gGlobalLevel.store(level, std::memory_order_release); }
@@ -114,6 +139,9 @@ bool enabled(std::string_view logger, Level level) noexcept {
 		return false;
 
 	Level effective = gGlobalLevel.load(std::memory_order_acquire);
+	if (gLevelOverrideCount.load(std::memory_order_acquire) == 0)
+		return level >= effective;
+
 	{
 		std::lock_guard lock(gLevelMutex);
 		size_t bestLength = 0;

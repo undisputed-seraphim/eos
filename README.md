@@ -19,6 +19,8 @@ Build:
 
 - Boost 1.90 or newer
 - SDL3 (app shell only; the engine core does not include it)
+- quill 13 or newer (native log writer thread; the web build uses the minimal
+  stderr backend instead)
 - Vulkan loader (for the native Dawn static library)
 - Dawn native libraries and headers, plus the matching `emdawnwebgpu` package
 - Slang (`slangc` and `libslang`)
@@ -49,8 +51,9 @@ tree:
 python3 scripts/fetch-assets.py
 ```
 
-Boost and SDL3 are expected externally, in the dependency prefix
-(`~/.local` by default).
+Boost, SDL3 and quill are expected externally, in the dependency prefix
+(`~/.local` by default). Configure with `-DEOS_ENABLE_QUILL=OFF` to build
+without quill; the default stderr backend remains usable.
 
 The lock file carries Linux x86_64, Windows x86_64, macOS x86_64/arm64, and
 Dawn iOS assets. Linux and WASM are built and tested locally; CI also builds

@@ -23,6 +23,16 @@ option(EOS_BUILD_SLANG_GATE "Run the M0.9 Slang go/no-go gate" ON)
 option(EOS_BUILD_WINDOWED "Build the SDL3 windowed samples" ON)
 option(EOS_WERROR "Treat warnings in eos targets as errors" OFF)
 
+# Compile-time log floor: 0 trace, 1 debug, 2 info, 3 warn, 4 error. Statements
+# below the floor are removed before their arguments are evaluated. Shipping
+# wasm builds use 3 to keep std::format instantiations out of the binary.
+set(EOS_LOG_COMPILE_LEVEL "0" CACHE STRING
+    "Compile-time log level floor (0=trace, 1=debug, 2=info, 3=warn, 4=error)")
+if(NOT EOS_LOG_COMPILE_LEVEL MATCHES "^[0-4]$")
+  message(FATAL_ERROR
+    "EOS_LOG_COMPILE_LEVEL must be 0, 1, 2, 3 or 4 (got '${EOS_LOG_COMPILE_LEVEL}')")
+endif()
+
 include(EosToolchain)
 include(EosDeps)
 include(EosMaterial)

@@ -10,7 +10,6 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_hints.h>
-#include <SDL3/SDL_log.h>
 
 #include "capture.h"
 #include "eos/core/log.h"
@@ -18,7 +17,9 @@
 
 #include "eos/gpu/context.h"
 #include "eos/gpu/surface.h"
+#include "eos/log/native.h"
 #include "eos/platform/sdl3/app.h"
+#include "eos/platform/sdl3/log.h"
 #include "eos/platform/sdl3/surface.h"
 #include "material_renderer.h"
 
@@ -50,37 +51,14 @@ constexpr const char* kLogger = "eos.samples.lit_cube";
 constexpr uint32_t kCaptureWidth = 256;
 constexpr uint32_t kCaptureHeight = 256;
 
-void SDLCALL sdlLogBridge(void*, int category, SDL_LogPriority priority, const char* message) {
-	switch (priority) {
-	case SDL_LOG_PRIORITY_VERBOSE:
-		EOS_LOG_TRACE("eos.sdl", "[{}] {}", category, message);
-		break;
-	case SDL_LOG_PRIORITY_DEBUG:
-		EOS_LOG_DEBUG("eos.sdl", "[{}] {}", category, message);
-		break;
-	case SDL_LOG_PRIORITY_INFO:
-		EOS_LOG_INFO("eos.sdl", "[{}] {}", category, message);
-		break;
-	case SDL_LOG_PRIORITY_WARN:
-		EOS_LOG_WARN("eos.sdl", "[{}] {}", category, message);
-		break;
-	case SDL_LOG_PRIORITY_ERROR:
-	case SDL_LOG_PRIORITY_CRITICAL:
-		EOS_LOG_ERROR("eos.sdl", "[{}] {}", category, message);
-		break;
-	default:
-		EOS_LOG_DEBUG("eos.sdl", "[{}] {}", category, message);
-		break;
-	}
-}
-
 class LitCubeApp {
 public:
 	SDL_AppResult init(int argc, char** argv) {
 		(void)argc;
 		(void)argv;
 		eos::log::initFromEnvironment();
-		SDL_SetLogOutputFunction(&sdlLogBridge, nullptr);
+		eos::log::installNative();
+		eos::platform::sdl3::installLogBridge();
 
 #if defined(__EMSCRIPTEN__)
 		SDL_SetHint(SDL_HINT_EMSCRIPTEN_CANVAS_SELECTOR, "#canvas");
@@ -304,6 +282,7 @@ public:
 			window_ = nullptr;
 		}
 		SDL_Quit();
+		eos::log::shutdownNative();
 	}
 
 private:

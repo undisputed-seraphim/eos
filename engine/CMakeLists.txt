@@ -9,3 +9,6 @@ add_subdirectory(render)
 add_subdirectory(material)
 add_subdirectory(assets)
 add_subdirectory(platform/sdl3)
+
+# App-level log bindings (opt out of EOS_ENGINE_CODE internally).
+add_subdirectory(log)

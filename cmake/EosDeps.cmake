@@ -100,3 +100,21 @@ else()
   target_link_libraries(eos_sdl3 INTERFACE SDL3::SDL3)
 endif()
 add_library(eos::sdl3 ALIAS eos_sdl3)
+
+# quill backs the native logger. It is app-level glue, not engine code, and is
+# skipped on the web where the minimal stderr backend is cheaper.
+option(EOS_ENABLE_QUILL "Use quill for the native log backend" ON)
+set(EOS_QUILL_AVAILABLE OFF)
+add_library(eos_quill INTERFACE)
+if(NOT EMSCRIPTEN AND EOS_ENABLE_QUILL)
+  find_package(quill CONFIG QUIET HINTS "${EOS_DEPS_PREFIX}/lib/cmake")
+  if(NOT quill_FOUND)
+    message(FATAL_ERROR
+      "quill was not found.\n"
+      "  looked under: ${EOS_DEPS_PREFIX}/lib/cmake\n"
+      "  install quill or configure with -DEOS_ENABLE_QUILL=OFF.")
+  endif()
+  target_link_libraries(eos_quill INTERFACE quill::quill)
+  set(EOS_QUILL_AVAILABLE ON)
+endif()
+add_library(eos::quill ALIAS eos_quill)

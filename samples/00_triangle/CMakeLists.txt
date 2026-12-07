@@ -16,6 +16,7 @@ if(EOS_BUILD_WINDOWED)
   eos_target_defaults(eos_triangle)
   target_link_libraries(eos_triangle PRIVATE
     eos_triangle_renderer
+    eos::log
     eos::platform::sdl3
     eos::sdl3
     eos::sample::common)

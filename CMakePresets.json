@@ -37,7 +37,8 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "CMAKE_C_COMPILER": "clang",
-        "CMAKE_CXX_COMPILER": "clang++"
+        "CMAKE_CXX_COMPILER": "clang++",
+        "EOS_LOG_COMPILE_LEVEL": "2"
       }
     },
     {
@@ -58,7 +59,8 @@
         "strategy": "external"
       },
       "cacheVariables": {
-        "CMAKE_CONFIGURATION_TYPES": "RelWithDebInfo"
+        "CMAKE_CONFIGURATION_TYPES": "RelWithDebInfo",
+        "EOS_LOG_COMPILE_LEVEL": "2"
       }
     },
     {
@@ -80,7 +82,8 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "EOS_BUILD_TESTS": "OFF",
-        "EOS_BUILD_TOOLS": "OFF"
+        "EOS_BUILD_TOOLS": "OFF",
+        "EOS_LOG_COMPILE_LEVEL": "3"
       }
     }
   ],

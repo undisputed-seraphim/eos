@@ -43,6 +43,7 @@ if(EOS_BUILD_WINDOWED)
   eos_target_defaults(eos_lit_cube)
   target_link_libraries(eos_lit_cube PRIVATE
     eos_lit_cube_renderer
+    eos::log
     eos::platform::sdl3
     eos::sdl3
     eos::sample::common)

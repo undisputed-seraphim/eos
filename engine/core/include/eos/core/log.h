@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <source_location>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -32,6 +33,7 @@ struct Record {
 	std::string_view message;
 	uint64_t frame = 0;
 	std::thread::id thread;
+	std::source_location location{};
 };
 
 // A backend receives already-formatted records. Implementations must be safe
@@ -71,11 +73,27 @@ public:
 	explicit constexpr Logger(std::string_view name) noexcept
 		: name_(name) {}
 
+	// Convenience for direct calls; the location points at this header. The
+	// EOS_LOG_* macros capture the caller's location instead.
 	template <class... Args>
 	void log(Level level, std::format_string<Args...> fmt, Args&&... args) const noexcept {
+		log(level, std::source_location::current(), fmt, std::forward<Args>(args)...);
+	}
+
+	template <class... Args>
+	void
+	log(Level level, std::source_location location, std::format_string<Args...> fmt, Args&&... args) const noexcept {
 		if (!enabled(name_, level))
 			return;
+		logUnchecked(level, location, fmt, std::forward<Args>(args)...);
+	}
 
+	// Formats and dispatches without consulting the level configuration. The
+	// EOS_LOG_* macros check enabled() first so arguments are not evaluated for
+	// disabled statements; this avoids a second lookup on the hot path.
+	template <class... Args>
+	void logUnchecked(Level level, std::source_location location, std::format_string<Args...> fmt, Args&&... args)
+		const noexcept {
 		char buffer[1024];
 		constexpr std::size_t kCapacity = sizeof(buffer) - 1;
 		constexpr std::string_view kEllipsis = "...";
@@ -96,6 +114,7 @@ public:
 			std::string_view(buffer, length),
 			frame(),
 			std::this_thread::get_id(),
+			location,
 		};
 		if (Backend* target = backend())
 			target->log(record);
@@ -119,34 +138,39 @@ private:
 	do {                                                                                                               \
 		if constexpr (EOS_LOG_COMPILE_LEVEL <= 0) {                                                                    \
 			if (::eos::log::enabled(logger_name, ::eos::log::Level::Trace))                                            \
-				::eos::log::get(logger_name).log(::eos::log::Level::Trace, __VA_ARGS__);                               \
+				::eos::log::get(logger_name)                                                                           \
+					.logUnchecked(::eos::log::Level::Trace, std::source_location::current(), __VA_ARGS__);             \
 		}                                                                                                              \
 	} while (0)
 #define EOS_LOG_DEBUG(logger_name, ...)                                                                                \
 	do {                                                                                                               \
 		if constexpr (EOS_LOG_COMPILE_LEVEL <= 1) {                                                                    \
 			if (::eos::log::enabled(logger_name, ::eos::log::Level::Debug))                                            \
-				::eos::log::get(logger_name).log(::eos::log::Level::Debug, __VA_ARGS__);                               \
+				::eos::log::get(logger_name)                                                                           \
+					.logUnchecked(::eos::log::Level::Debug, std::source_location::current(), __VA_ARGS__);             \
 		}                                                                                                              \
 	} while (0)
 #define EOS_LOG_INFO(logger_name, ...)                                                                                 \
 	do {                                                                                                               \
 		if constexpr (EOS_LOG_COMPILE_LEVEL <= 2) {                                                                    \
 			if (::eos::log::enabled(logger_name, ::eos::log::Level::Info))                                             \
-				::eos::log::get(logger_name).log(::eos::log::Level::Info, __VA_ARGS__);                                \
+				::eos::log::get(logger_name)                                                                           \
+					.logUnchecked(::eos::log::Level::Info, std::source_location::current(), __VA_ARGS__);              \
 		}                                                                                                              \
 	} while (0)
 #define EOS_LOG_WARN(logger_name, ...)                                                                                 \
 	do {                                                                                                               \
 		if constexpr (EOS_LOG_COMPILE_LEVEL <= 3) {                                                                    \
 			if (::eos::log::enabled(logger_name, ::eos::log::Level::Warn))                                             \
-				::eos::log::get(logger_name).log(::eos::log::Level::Warn, __VA_ARGS__);                                \
+				::eos::log::get(logger_name)                                                                           \
+					.logUnchecked(::eos::log::Level::Warn, std::source_location::current(), __VA_ARGS__);              \
 		}                                                                                                              \
 	} while (0)
 #define EOS_LOG_ERROR(logger_name, ...)                                                                                \
 	do {                                                                                                               \
 		if constexpr (EOS_LOG_COMPILE_LEVEL <= 4) {                                                                    \
 			if (::eos::log::enabled(logger_name, ::eos::log::Level::Error))                                            \
-				::eos::log::get(logger_name).log(::eos::log::Level::Error, __VA_ARGS__);                               \
+				::eos::log::get(logger_name)                                                                           \
+					.logUnchecked(::eos::log::Level::Error, std::source_location::current(), __VA_ARGS__);             \
 		}                                                                                                              \
 	} while (0)
