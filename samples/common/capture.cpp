@@ -18,10 +18,6 @@ void appendToVector(void* context, void* data, int size) {
 	png->insert(png->end(), bytes, bytes + size);
 }
 
-constexpr wgpu::BufferUsage operator|(wgpu::BufferUsage a, wgpu::BufferUsage b) {
-	return static_cast<wgpu::BufferUsage>(static_cast<uint64_t>(a) | static_cast<uint64_t>(b));
-}
-
 } // namespace
 
 void captureToPng(
@@ -39,6 +35,15 @@ void captureToPng(
 	const uint64_t tightBytesPerRow = static_cast<uint64_t>(width) * 4;
 	const uint64_t alignedBytesPerRow = (tightBytesPerRow + 255) & ~uint64_t{255};
 	const uint64_t bufferSize = alignedBytesPerRow * height;
+
+	const wgpu::TextureFormat format = texture.GetFormat();
+	const bool bgra = format == wgpu::TextureFormat::BGRA8Unorm || format == wgpu::TextureFormat::BGRA8UnormSrgb;
+	const bool rgba = format == wgpu::TextureFormat::RGBA8Unorm || format == wgpu::TextureFormat::RGBA8UnormSrgb;
+	if (!bgra && !rgba) {
+		EOS_LOG_ERROR(kLogger, "unsupported capture format {}", static_cast<int>(format));
+		done({});
+		return;
+	}
 
 	wgpu::BufferDescriptor bufferDescriptor{};
 	bufferDescriptor.label = "readback";
@@ -64,7 +69,7 @@ void captureToPng(
 		0,
 		bufferSize,
 		eos::gpu::callbackMode(),
-		[buffer, done = std::move(done), width, height, alignedBytesPerRow](
+		[buffer, done = std::move(done), width, height, alignedBytesPerRow, bgra](
 			wgpu::MapAsyncStatus status, wgpu::StringView) {
 			if (status != wgpu::MapAsyncStatus::Success) {
 				EOS_LOG_ERROR(kLogger, "buffer map failed ({})", static_cast<int>(status));
@@ -83,10 +88,18 @@ void captureToPng(
 
 			std::vector<uint8_t> tight(static_cast<size_t>(width) * height * 4);
 			for (uint32_t y = 0; y < height; ++y) {
-				std::memcpy(
-					tight.data() + static_cast<size_t>(y) * width * 4,
-					mapped + static_cast<size_t>(y) * alignedBytesPerRow,
-					static_cast<size_t>(width) * 4);
+				auto* destination = tight.data() + static_cast<size_t>(y) * width * 4;
+				const auto* source = mapped + static_cast<size_t>(y) * alignedBytesPerRow;
+				if (!bgra) {
+					std::memcpy(destination, source, static_cast<size_t>(width) * 4);
+					continue;
+				}
+				for (uint32_t x = 0; x < width; ++x) {
+					destination[x * 4 + 0] = source[x * 4 + 2];
+					destination[x * 4 + 1] = source[x * 4 + 1];
+					destination[x * 4 + 2] = source[x * 4 + 0];
+					destination[x * 4 + 3] = source[x * 4 + 3];
+				}
 			}
 			buffer.Unmap();
 

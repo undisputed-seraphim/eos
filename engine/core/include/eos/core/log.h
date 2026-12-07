@@ -79,8 +79,33 @@ private:
 
 } // namespace eos::log
 
-#define EOS_LOG_TRACE(logger_name, ...) ::eos::log::get(logger_name).log(::eos::log::Level::Trace, __VA_ARGS__)
-#define EOS_LOG_DEBUG(logger_name, ...) ::eos::log::get(logger_name).log(::eos::log::Level::Debug, __VA_ARGS__)
-#define EOS_LOG_INFO(logger_name, ...) ::eos::log::get(logger_name).log(::eos::log::Level::Info, __VA_ARGS__)
-#define EOS_LOG_WARN(logger_name, ...) ::eos::log::get(logger_name).log(::eos::log::Level::Warn, __VA_ARGS__)
-#define EOS_LOG_ERROR(logger_name, ...) ::eos::log::get(logger_name).log(::eos::log::Level::Error, __VA_ARGS__)
+#define EOS_LOG_TRACE(logger_name, ...)                                                                                \
+	do {                                                                                                               \
+		if (::eos::log::enabled(::eos::log::Level::Trace)) {                                                           \
+			::eos::log::get(logger_name).log(::eos::log::Level::Trace, __VA_ARGS__);                                   \
+		}                                                                                                              \
+	} while (0)
+#define EOS_LOG_DEBUG(logger_name, ...)                                                                                \
+	do {                                                                                                               \
+		if (::eos::log::enabled(::eos::log::Level::Debug)) {                                                           \
+			::eos::log::get(logger_name).log(::eos::log::Level::Debug, __VA_ARGS__);                                   \
+		}                                                                                                              \
+	} while (0)
+#define EOS_LOG_INFO(logger_name, ...)                                                                                 \
+	do {                                                                                                               \
+		if (::eos::log::enabled(::eos::log::Level::Info)) {                                                            \
+			::eos::log::get(logger_name).log(::eos::log::Level::Info, __VA_ARGS__);                                    \
+		}                                                                                                              \
+	} while (0)
+#define EOS_LOG_WARN(logger_name, ...)                                                                                 \
+	do {                                                                                                               \
+		if (::eos::log::enabled(::eos::log::Level::Warn)) {                                                            \
+			::eos::log::get(logger_name).log(::eos::log::Level::Warn, __VA_ARGS__);                                    \
+		}                                                                                                              \
+	} while (0)
+#define EOS_LOG_ERROR(logger_name, ...)                                                                                \
+	do {                                                                                                               \
+		if (::eos::log::enabled(::eos::log::Level::Error)) {                                                           \
+			::eos::log::get(logger_name).log(::eos::log::Level::Error, __VA_ARGS__);                                   \
+		}                                                                                                              \
+	} while (0)

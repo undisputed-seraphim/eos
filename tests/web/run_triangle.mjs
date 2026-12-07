@@ -1,7 +1,13 @@
 // Headless Chrome golden test for samples/00_triangle.
 import fs from 'node:fs';
 import path from 'node:path';
-import { findChrome, runImgDiff, skipCode, startServer, watchErrors } from './harness.mjs';
+import {
+  findChrome,
+  missingPrerequisite,
+  runImgDiff,
+  startServer,
+  watchErrors,
+} from './harness.mjs';
 
 function parseArgs() {
   const args = { out: null };
@@ -23,21 +29,18 @@ function parseArgs() {
 async function main() {
   const args = parseArgs();
   if (!fs.existsSync(args.app) || !fs.existsSync(args.root)) {
-    console.error(`missing wasm build: ${args.app}`);
-    return skipCode;
+    return missingPrerequisite(`missing wasm build: ${args.app}`);
   }
   const chrome = findChrome();
   if (!chrome) {
-    console.error('no Chrome for Testing build found; set EOS_CHROME_EXECUTABLE');
-    return skipCode;
+    return missingPrerequisite('no Chrome for Testing build found; set EOS_CHROME_EXECUTABLE');
   }
 
   let chromium;
   try {
     ({ chromium } = await import('playwright-core'));
   } catch (error) {
-    console.error(`playwright-core is not installed (${error.message})`);
-    return skipCode;
+    return missingPrerequisite(`playwright-core is not installed (${error.message})`);
   }
 
   const { child, port } = await startServer(args.root);

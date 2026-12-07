@@ -70,7 +70,9 @@ export function watchErrors(page, label) {
     } else if (
       message.type() === 'error' &&
       !text.startsWith('[') &&
-      !text.includes('Failed to load resource')
+      !text.includes('Failed to load resource') &&
+      !text.includes('program exited') &&
+      !text.includes('keepRuntimeAlive')
     ) {
       errors.push(text);
     }
@@ -79,3 +81,8 @@ export function watchErrors(page, label) {
 }
 
 export const skipCode = 77;
+
+export function missingPrerequisite(message) {
+  console.error(message);
+  return process.env.EOS_REQUIRE_WEB_TESTS === '1' ? 1 : skipCode;
+}

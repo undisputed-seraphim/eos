@@ -11,8 +11,6 @@ namespace {
 
 constexpr const char* kLogger = "eos.gpu.surface";
 
-[[nodiscard]] uint64_t usageBits(wgpu::TextureUsage usage) noexcept { return static_cast<uint64_t>(usage); }
-
 [[nodiscard]] std::optional<wgpu::TextureFormat> chooseFormat(const wgpu::SurfaceCapabilities& caps) {
 	const auto available = [&](wgpu::TextureFormat format) {
 		for (size_t i = 0; i < caps.formatCount; ++i) {
@@ -22,6 +20,12 @@ constexpr const char* kLogger = "eos.gpu.surface";
 		}
 		return false;
 	};
+
+	// Respect the platform's first non-sRGB format before falling back to the
+	// portable pair below.
+	if (caps.formatCount > 0 && !isSrgbFormat(caps.formats[0])) {
+		return caps.formats[0];
+	}
 
 	// Prefer the canvas format the platform asks for. Chrome on Linux prefers
 	// rgba8unorm while desktop Vulkan surfaces usually prefer bgra8unorm.
@@ -76,13 +80,13 @@ Result<void> Surface::configure(const Context& context, uint32_t width, uint32_t
 	if (surface_.GetCapabilities(context.adapter(), &caps) != wgpu::Status::Success) {
 		return makeError("surface.GetCapabilities failed", "eos.gpu.surface");
 	}
-	const uint64_t surfaceUsages = usageBits(caps.usages);
-	EOS_LOG_DEBUG(kLogger, "surface capabilities: usages={} formats={}", surfaceUsages, caps.formatCount);
-	if (surfaceUsages == 0) {
+	EOS_LOG_DEBUG(
+		kLogger, "surface capabilities: usages={} formats={}", static_cast<uint64_t>(caps.usages), caps.formatCount);
+	if (caps.usages == wgpu::TextureUsage::None) {
 		// emdawnwebgpu currently leaves the usage flags empty for canvas surfaces.
 		// Every WebGPU canvas supports render attachments, so proceed.
 		EOS_LOG_DEBUG(kLogger, "surface usages unavailable; assuming render attachment");
-	} else if ((surfaceUsages & usageBits(wgpu::TextureUsage::RenderAttachment)) == 0) {
+	} else if (!(caps.usages & wgpu::TextureUsage::RenderAttachment)) {
 		return makeError("surface does not support render attachments", "eos.gpu.surface");
 	}
 
@@ -118,6 +122,7 @@ Result<void> Surface::configure(const Context& context, uint32_t width, uint32_t
 	width_ = width;
 	height_ = height;
 	configured_ = true;
+	needsReconfigure_ = false;
 
 	EOS_LOG_INFO(
 		kLogger,
@@ -134,6 +139,7 @@ void Surface::unconfigure() {
 		surface_.Unconfigure();
 	}
 	configured_ = false;
+	needsReconfigure_ = false;
 }
 
 void Surface::reset(wgpu::Surface surface) {
@@ -144,28 +150,30 @@ void Surface::reset(wgpu::Surface surface) {
 	height_ = 0;
 }
 
-Result<SurfaceFrame> Surface::acquire() {
+SurfaceResult Surface::acquire() {
 	if (!configured_) {
-		return makeError("surface is not configured", "surface-outdated");
+		return std::unexpected(SurfaceError{SurfaceStatus::Outdated, "surface is not configured"});
 	}
 	wgpu::SurfaceTexture current{};
 	surface_.GetCurrentTexture(&current);
 	switch (current.status) {
 	case wgpu::SurfaceGetCurrentTextureStatus::SuccessOptimal:
+		break;
 	case wgpu::SurfaceGetCurrentTextureStatus::SuccessSuboptimal:
+		needsReconfigure_ = true;
 		break;
 	case wgpu::SurfaceGetCurrentTextureStatus::Outdated:
-		return makeError("surface is outdated", "surface-outdated");
+		return std::unexpected(SurfaceError{SurfaceStatus::Outdated, "surface is outdated"});
 	case wgpu::SurfaceGetCurrentTextureStatus::Lost:
-		return makeError("surface was lost", "surface-lost");
+		return std::unexpected(SurfaceError{SurfaceStatus::Lost, "surface was lost"});
 	case wgpu::SurfaceGetCurrentTextureStatus::Timeout:
-		return makeError("surface acquire timed out", "surface-timeout");
+		return std::unexpected(SurfaceError{SurfaceStatus::Timeout, "surface acquire timed out"});
 	case wgpu::SurfaceGetCurrentTextureStatus::Error:
 	default:
-		return makeError("surface acquire failed", "surface-error");
+		return std::unexpected(SurfaceError{SurfaceStatus::Error, "surface acquire failed"});
 	}
 	if (!current.texture) {
-		return makeError("surface returned no texture", "eos.gpu.surface");
+		return std::unexpected(SurfaceError{SurfaceStatus::Error, "surface returned no texture"});
 	}
 
 	SurfaceFrame frame;

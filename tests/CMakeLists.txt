@@ -23,10 +23,12 @@ if(TARGET eos_triangle_headless AND TARGET eos-imgdiff)
 
   set_tests_properties(triangle_native PROPERTIES
     LABELS "image;native"
+    TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")
 endif()
 
 option(EOS_ENABLE_WEB_TESTS "Register the Playwright/Chrome tests against the wasm build" ON)
+option(EOS_REQUIRE_WEB_TESTS "Fail instead of skipping when web test prerequisites are missing" OFF)
 set(EOS_WASM_BUILD_DIR "${CMAKE_SOURCE_DIR}/build/wasm-debug" CACHE PATH
     "Wasm build directory used by the web golden tests")
 
@@ -37,7 +39,15 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
     list(GET _eos_emsdk_node_bins -1 _eos_emsdk_node_bin)
   endif()
   find_program(EOS_NODE_EXECUTABLE NAMES node HINTS "${_eos_emsdk_node_bin}")
+  if(EOS_REQUIRE_WEB_TESTS AND NOT EOS_NODE_EXECUTABLE)
+    message(FATAL_ERROR "EOS_REQUIRE_WEB_TESTS is ON but node was not found")
+  endif()
   if(EOS_NODE_EXECUTABLE)
+    if(EOS_REQUIRE_WEB_TESTS)
+      set(_eos_web_test_env "EOS_REQUIRE_WEB_TESTS=1")
+    else()
+      set(_eos_web_test_env "EOS_REQUIRE_WEB_TESTS=0")
+    endif()
     add_test(NAME triangle_web
       COMMAND ${EOS_NODE_EXECUTABLE}
         "${CMAKE_CURRENT_SOURCE_DIR}/web/run_triangle.mjs"
@@ -49,6 +59,7 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
     set_tests_properties(triangle_web PROPERTIES
       LABELS "image;web"
       TIMEOUT 180
+      ENVIRONMENT "${_eos_web_test_env}"
       SKIP_RETURN_CODE 77)
 
     add_test(NAME slang_gate_web
@@ -63,6 +74,7 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
     set_tests_properties(slang_gate_web PROPERTIES
       LABELS "image;web;slang"
       TIMEOUT 240
+      ENVIRONMENT "${_eos_web_test_env}"
       SKIP_RETURN_CODE 77)
   endif()
 endif()

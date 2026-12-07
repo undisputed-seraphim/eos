@@ -129,10 +129,21 @@ def safe_extract(archive: Path, kind: str, destination: Path) -> None:
     if kind in {"tar.gz", "tgz", "tar"}:
         with tarfile.open(archive, "r:*") as handle:
             members = handle.getmembers()
+            root = destination.resolve()
             for member in members:
                 path = Path(member.name)
                 if path.is_absolute() or ".." in path.parts:
                     raise FetchError(f"unsafe tar member: {member.name}")
+                if member.issym() or member.islnk():
+                    target = Path(member.linkname)
+                    if target.is_absolute():
+                        raise FetchError(f"unsafe link target in {member.name}: {member.linkname}")
+                    if member.issym():
+                        resolved = (destination / path.parent / target).resolve()
+                    else:
+                        resolved = (destination / target).resolve()
+                    if resolved != root and root not in resolved.parents:
+                        raise FetchError(f"link escapes extraction root: {member.name}")
             if sys.version_info >= (3, 12):
                 handle.extractall(destination, filter="data")
             else:

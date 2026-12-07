@@ -13,18 +13,6 @@ namespace {
 
 constexpr const char* kLogger = "eos.slang_gate";
 
-constexpr wgpu::ShaderStage operator|(wgpu::ShaderStage a, wgpu::ShaderStage b) {
-	return static_cast<wgpu::ShaderStage>(static_cast<uint32_t>(a) | static_cast<uint32_t>(b));
-}
-
-constexpr wgpu::BufferUsage operator|(wgpu::BufferUsage a, wgpu::BufferUsage b) {
-	return static_cast<wgpu::BufferUsage>(static_cast<uint64_t>(a) | static_cast<uint64_t>(b));
-}
-
-constexpr wgpu::TextureUsage operator|(wgpu::TextureUsage a, wgpu::TextureUsage b) {
-	return static_cast<wgpu::TextureUsage>(static_cast<uint64_t>(a) | static_cast<uint64_t>(b));
-}
-
 void putFloat(std::array<uint8_t, kParamsSize>& data, uint32_t offset, float value) {
 	std::memcpy(data.data() + offset, &value, sizeof(value));
 }

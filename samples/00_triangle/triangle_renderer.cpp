@@ -73,14 +73,6 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 }
 )wgsl";
 
-constexpr wgpu::BufferUsage operator|(wgpu::BufferUsage a, wgpu::BufferUsage b) {
-	return static_cast<wgpu::BufferUsage>(static_cast<uint64_t>(a) | static_cast<uint64_t>(b));
-}
-
-constexpr wgpu::TextureUsage operator|(wgpu::TextureUsage a, wgpu::TextureUsage b) {
-	return static_cast<wgpu::TextureUsage>(static_cast<uint64_t>(a) | static_cast<uint64_t>(b));
-}
-
 } // namespace
 
 wgpu::ShaderModule TriangleRenderer::makeModule(const char* label, const char* wgsl) const {

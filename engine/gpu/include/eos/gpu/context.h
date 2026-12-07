@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -58,8 +59,8 @@ public:
 	// Native only: pump Dawn callbacks. Safe to call on the web (no-op).
 	void poll();
 
-	// Native only: poll until ready/failed. Never used by the web build.
-	void wait();
+	// Native only: poll until ready/failed or the timeout expires.
+	bool wait(std::chrono::milliseconds timeout = std::chrono::seconds(30));
 
 	[[nodiscard]] ContextState state() const noexcept { return state_; }
 	[[nodiscard]] bool ready() const noexcept { return state_ == ContextState::Ready; }

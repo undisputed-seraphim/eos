@@ -300,7 +300,7 @@ wgpu::Instance Context::createInstance(std::string_view label) {
 
 void Context::begin(const wgpu::Instance& instance, const Options& options) {
 	if (state_ != ContextState::Idle) {
-		fail("begin", "Context::begin called more than once");
+		EOS_LOG_ERROR(kLogger, "Context::begin called more than once");
 		return;
 	}
 	instance_ = instance;
@@ -430,12 +430,20 @@ void Context::poll() {
 #endif
 }
 
-void Context::wait() {
+bool Context::wait(std::chrono::milliseconds timeout) {
 #ifndef __EMSCRIPTEN__
-	while (!ready() && !failed()) {
+	const auto deadline = std::chrono::steady_clock::now() + timeout;
+	while (!ready() && !failed() && std::chrono::steady_clock::now() < deadline) {
 		poll();
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
+	if (!ready() && !failed()) {
+		fail("wait", "timed out waiting for GPU initialization");
+	}
+	return ready();
+#else
+	(void)timeout;
+	return ready();
 #endif
 }
 

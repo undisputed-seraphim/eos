@@ -26,6 +26,6 @@ if(EOS_BUILD_WINDOWED)
       "-sALLOW_MEMORY_GROWTH=1"
       "-sEXIT_RUNTIME=0"
       "-sENVIRONMENT=web"
-      "-sASSERTIONS=0")
+      "-sASSERTIONS=$<IF:$<CONFIG:Debug>,2,0>")
   endif()
 endif()

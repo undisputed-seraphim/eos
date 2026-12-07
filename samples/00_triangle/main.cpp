@@ -205,15 +205,18 @@ public:
 		auto frame = surface_->acquire();
 		if (!frame) {
 			const auto& error = frame.error();
-			if (error.code == "surface-timeout") {
+			switch (error.status) {
+			case eos::gpu::SurfaceStatus::Timeout:
 				return SDL_APP_CONTINUE;
-			}
-			if (error.code == "surface-outdated" || error.code == "surface-lost") {
+			case eos::gpu::SurfaceStatus::Outdated:
+			case eos::gpu::SurfaceStatus::Lost:
 				surface_->unconfigure();
 				return SDL_APP_CONTINUE;
+			case eos::gpu::SurfaceStatus::Error:
+			default:
+				std::fprintf(stderr, "acquire failed: %s\n", error.message.c_str());
+				return SDL_APP_FAILURE;
 			}
-			std::fprintf(stderr, "acquire failed: %s\n", error.message.c_str());
-			return SDL_APP_FAILURE;
 		}
 
 		if (auto result = renderer_.render(frame->view, surface_->format(), width_, height_); !result) {
@@ -224,6 +227,9 @@ public:
 		if (auto result = surface_->present(); !result) {
 			surface_->unconfigure();
 			return SDL_APP_CONTINUE;
+		}
+		if (surface_->needsReconfigure()) {
+			surface_->unconfigure();
 		}
 
 		if (context_.errorCount() != 0) {
@@ -322,9 +328,7 @@ private:
 		descriptor.label = "web capture";
 		descriptor.size = {kCaptureWidth, kCaptureHeight, 1};
 		descriptor.format = wgpu::TextureFormat::RGBA8Unorm;
-		descriptor.usage = static_cast<wgpu::TextureUsage>(
-			static_cast<uint64_t>(wgpu::TextureUsage::RenderAttachment) |
-			static_cast<uint64_t>(wgpu::TextureUsage::CopySrc));
+		descriptor.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc;
 		captureTexture_ = context_.device().CreateTexture(&descriptor);
 		captureView_ = captureTexture_.CreateView();
 

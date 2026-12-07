@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 #include <webgpu/webgpu_cpp.h>
 
@@ -14,6 +15,20 @@ struct SurfaceFrame {
 	wgpu::Texture texture;
 	wgpu::TextureView view;
 };
+
+enum class SurfaceStatus {
+	Outdated,
+	Lost,
+	Timeout,
+	Error,
+};
+
+struct SurfaceError {
+	SurfaceStatus status = SurfaceStatus::Error;
+	std::string message;
+};
+
+using SurfaceResult = std::expected<SurfaceFrame, SurfaceError>;
 
 // Owns a wgpu::Surface and its configuration.
 //
@@ -41,12 +56,13 @@ public:
 	}
 	void reset(wgpu::Surface surface);
 
-	// Returns an error with code "surface-outdated" or "surface-lost" when the
-	// caller should reconfigure.
-	Result<SurfaceFrame> acquire();
+	// Outdated and lost surfaces should be reconfigured; timeouts should skip the
+	// frame. The status is an enum so callers do not branch on error strings.
+	SurfaceResult acquire();
 	Result<void> present();
 
 	[[nodiscard]] bool configured() const noexcept { return configured_; }
+	[[nodiscard]] bool needsReconfigure() const noexcept { return needsReconfigure_; }
 	[[nodiscard]] wgpu::TextureFormat format() const noexcept { return format_; }
 	[[nodiscard]] uint32_t width() const noexcept { return width_; }
 	[[nodiscard]] uint32_t height() const noexcept { return height_; }
@@ -58,6 +74,7 @@ private:
 	uint32_t width_ = 0;
 	uint32_t height_ = 0;
 	bool configured_ = false;
+	bool needsReconfigure_ = false;
 };
 
 [[nodiscard]] bool isSrgbFormat(wgpu::TextureFormat format) noexcept;

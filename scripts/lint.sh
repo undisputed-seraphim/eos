@@ -16,8 +16,11 @@ fi
 
 python3 -m py_compile tests/slang_gate/run_gate.py
 python3 -m py_compile scripts/fetch-deps.py
-if [ -f third_party/prebuilt/manifest.cmake ]; then
+if compgen -G "third_party/prebuilt/manifest-*.cmake" >/dev/null; then
   python3 scripts/fetch-deps.py --check >/dev/null
+fi
+if [ "${EOS_TIDY:-0}" = 1 ]; then
+  ./scripts/tidy.sh
 fi
 node --check web/server.mjs
 node --check tests/web/run_triangle.mjs

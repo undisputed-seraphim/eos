@@ -51,12 +51,12 @@ if(EMSCRIPTEN)
     "-sALLOW_MEMORY_GROWTH=1"
     "-sEXIT_RUNTIME=0"
     "-sENVIRONMENT=web"
-    "-sASSERTIONS=0")
+    "-sASSERTIONS=$<IF:$<CONFIG:Debug>,2,0>")
 endif()
 
 if(EOS_BUILD_TESTS)
   add_test(NAME slang_gate COMMAND ${EOS_GATE_COMMAND})
-  set_tests_properties(slang_gate PROPERTIES LABELS "slang")
+  set_tests_properties(slang_gate PROPERTIES LABELS "slang" TIMEOUT 120)
 
   if(TARGET eos_slang_gate)
     set(_gate_backend "${EOS_GOLDEN_BACKEND}")
@@ -71,6 +71,7 @@ if(EOS_BUILD_TESTS)
         -P "${CMAKE_CURRENT_SOURCE_DIR}/run_native_images.cmake")
     set_tests_properties(slang_render_native PROPERTIES
       LABELS "slang;image;native"
+      TIMEOUT 120
       ENVIRONMENT "EOS_LOG_LEVEL=info")
   endif()
 endif()

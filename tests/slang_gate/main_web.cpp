@@ -78,9 +78,7 @@ void tick(void* userdata) {
 		descriptor.label = "slang gate web output";
 		descriptor.size = {256, 256, 1};
 		descriptor.format = wgpu::TextureFormat::RGBA8Unorm;
-		descriptor.usage = static_cast<wgpu::TextureUsage>(
-			static_cast<uint64_t>(wgpu::TextureUsage::RenderAttachment) |
-			static_cast<uint64_t>(wgpu::TextureUsage::CopySrc));
+		descriptor.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc;
 		state->target = state->context.device().CreateTexture(&descriptor);
 		wgpu::TextureView view = state->target.CreateView();
 

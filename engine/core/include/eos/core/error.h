@@ -11,14 +11,14 @@ namespace eos {
 // and tests may throw.
 struct Error {
 	std::string message;
-	std::string_view code{"eos"};
+	std::string code{"eos"};
 };
 
 template <class T>
 using Result = std::expected<T, Error>;
 
 [[nodiscard]] inline std::unexpected<Error> makeError(std::string message, std::string_view code = "eos") {
-	return std::unexpected(Error{std::move(message), code});
+	return std::unexpected(Error{std::move(message), std::string(code)});
 }
 
 } // namespace eos

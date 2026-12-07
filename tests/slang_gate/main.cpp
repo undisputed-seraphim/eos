@@ -102,9 +102,7 @@ int main(int argc, char** argv) {
 	targetDescriptor.label = "slang gate output";
 	targetDescriptor.size = {options.width, options.height, 1};
 	targetDescriptor.format = wgpu::TextureFormat::RGBA8Unorm;
-	targetDescriptor.usage = static_cast<wgpu::TextureUsage>(
-		static_cast<uint64_t>(wgpu::TextureUsage::RenderAttachment) |
-		static_cast<uint64_t>(wgpu::TextureUsage::CopySrc));
+	targetDescriptor.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc;
 	wgpu::Texture target = context.device().CreateTexture(&targetDescriptor);
 	wgpu::TextureView view = target.CreateView();
 
