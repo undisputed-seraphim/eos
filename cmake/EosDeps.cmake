@@ -78,6 +78,10 @@ else()
   endif()
   target_link_libraries(eos_boost INTERFACE Boost::headers)
 endif()
+
+target_compile_definitions(eos_boost INTERFACE
+  BOOST_CONTAINER_NO_LIB
+  BOOST_JSON_NO_LIB)
 add_library(eos::boost ALIAS eos_boost)
 
 if(EMSCRIPTEN)

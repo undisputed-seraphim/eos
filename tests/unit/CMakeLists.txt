@@ -10,7 +10,7 @@ add_executable(eos_unit_tests
   assets_test.cpp
   scene_test.cpp)
 
-target_compile_features(eos_unit_tests PRIVATE cxx_std_23)
+eos_target_defaults(eos_unit_tests)
 target_link_libraries(eos_unit_tests PRIVATE
   eos::core
   eos::gpu
@@ -20,16 +20,10 @@ target_link_libraries(eos_unit_tests PRIVATE
 target_compile_definitions(eos_unit_tests PRIVATE
   EOS_ASSET_DIR="${CMAKE_SOURCE_DIR}/tests/assets")
 
-if(MSVC)
-  target_compile_options(eos_unit_tests PRIVATE /W4)
-else()
+if(NOT MSVC)
   # Boost.Test's registration macros use __COUNTER__, which clang reports as a
   # C2y extension under -Wpedantic.
-  target_compile_options(eos_unit_tests PRIVATE
-    -Wall -Wextra -Wpedantic -Wshadow -Wno-c2y-extensions)
-  if(EOS_WERROR)
-    target_compile_options(eos_unit_tests PRIVATE -Werror)
-  endif()
+  target_compile_options(eos_unit_tests PRIVATE -Wno-c2y-extensions)
 endif()
 
 add_test(NAME eos_unit_tests COMMAND eos_unit_tests)
