@@ -325,9 +325,11 @@ private:
 		}
 		if (material.baseColorTexture < asset->textures.size()) {
 			const eos::assets::Texture& texture = asset->textures[material.baseColorTexture];
-			if (auto result =
-					renderer_.setBaseColorTexture(texture.rgba8.data(), texture.width, texture.height, texture.srgb);
-				!result) {
+			std::vector<eos::samples::TextureLevelView> levels;
+			levels.reserve(texture.levels.size());
+			for (const eos::assets::TextureLevel& level : texture.levels)
+				levels.push_back({level.rgba8.data(), level.width, level.height});
+			if (auto result = renderer_.setBaseColorTexture(levels, texture.srgb); !result) {
 				std::fprintf(stderr, "texture setup failed: %s\n", result.error().message.c_str());
 				return false;
 			}

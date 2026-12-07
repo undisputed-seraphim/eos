@@ -1,5 +1,7 @@
 #include <boost/test/unit_test.hpp>
 
+#include <cmath>
+
 #include "eos/render/scene.h"
 
 namespace {
@@ -10,6 +12,19 @@ BOOST_AUTO_TEST_CASE(camera_exposure) {
 	eos::render::Camera camera;
 	camera.ev100 = 15.0f;
 	BOOST_CHECK_CLOSE(camera.exposure(), 1.0f / (1.2f * 32768.0f), 0.01);
+}
+
+BOOST_AUTO_TEST_CASE(camera_photographic_exposure) {
+	eos::render::Camera camera;
+	camera.setExposure(2.0f, 1.0f / 125.0f, 100.0f);
+	BOOST_CHECK_CLOSE(camera.ev100, std::log2(500.0f), 0.1);
+
+	camera.setExposure(2.0f, 1.0f / 125.0f, 200.0f);
+	BOOST_CHECK_CLOSE(camera.ev100, std::log2(250.0f), 0.1);
+
+	// Direct EV assignment remains the override path.
+	camera.ev100 = 14.0f;
+	BOOST_CHECK_CLOSE(camera.exposure(), 1.0f / (1.2f * std::exp2(14.0f)), 0.01);
 }
 
 BOOST_AUTO_TEST_CASE(camera_projects_forward) {

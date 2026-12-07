@@ -1,5 +1,8 @@
 #include <boost/test/unit_test.hpp>
 
+#include <string>
+#include <string_view>
+
 #include "eos/core/math.h"
 #include "eos/material/package.h"
 
@@ -53,6 +56,22 @@ BOOST_AUTO_TEST_CASE(parses_library) {
 	BOOST_CHECK_EQUAL(material->parameters[0].size, 16u);
 	BOOST_CHECK(material->findVariant(0) != nullptr);
 	BOOST_CHECK(material->findVariant(1) == nullptr);
+}
+
+BOOST_AUTO_TEST_CASE(format_version_major) {
+	const auto withVersion = [](std::string_view version) {
+		return std::string("{\"formatVersion\":\"") + std::string(version) + "\",\"materials\":[]}";
+	};
+
+	BOOST_CHECK(eos::material::Library::fromJson(withVersion("1.0.0")));
+	BOOST_CHECK(eos::material::Library::fromJson(withVersion("1.4.2")));
+	BOOST_CHECK(eos::material::Library::fromJson(withVersion("1.0.0-rc.1")));
+	BOOST_CHECK(!eos::material::Library::fromJson(withVersion("2.0.0")));
+	BOOST_CHECK(!eos::material::Library::fromJson(withVersion("10.0.0")));
+	BOOST_CHECK(!eos::material::Library::fromJson(withVersion("1")));
+	BOOST_CHECK(!eos::material::Library::fromJson(withVersion("1.0")));
+	BOOST_CHECK(!eos::material::Library::fromJson(withVersion("1abc")));
+	BOOST_CHECK(!eos::material::Library::fromJson(withVersion("1.0.0.0")));
 }
 
 BOOST_AUTO_TEST_CASE(parameter_block) {

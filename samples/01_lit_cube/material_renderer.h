@@ -45,6 +45,14 @@ struct ObjectData {
 
 static_assert(sizeof(ObjectData) == 144);
 
+// One mip level for texture upload. The caller keeps the data alive for the
+// duration of setBaseColorTexture().
+struct TextureLevelView {
+	const uint8_t* data = nullptr;
+	uint32_t width = 0;
+	uint32_t height = 0;
+};
+
 // Unit cube with per-face normals and UVs.
 [[nodiscard]] MeshData makeCubeMesh();
 
@@ -73,6 +81,7 @@ public:
 	// pipeline. The material bindings are expected to stay compatible.
 	Result<void> reloadMaterial(std::string_view json);
 	Result<void> reloadMaterialFromFile(const std::string& path);
+	Result<void> setBaseColorTexture(std::span<const TextureLevelView> levels, bool srgb);
 	Result<void> setBaseColorTexture(const uint8_t* rgba8, uint32_t width, uint32_t height, bool srgb);
 	Result<void> setBaseColor(const eos::math::Vec4f& color);
 	// Releases GPU resources. Call before destroying the Context/device.

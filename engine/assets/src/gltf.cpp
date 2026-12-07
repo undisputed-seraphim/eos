@@ -157,12 +157,15 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 		if (pixels == nullptr)
 			return makeError("image decode failed " + std::to_string(index), "eos.assets");
 
-		Texture texture;
-		texture.width = static_cast<uint32_t>(width);
-		texture.height = static_cast<uint32_t>(height);
-		texture.srgb = srgbImages[static_cast<size_t>(index)];
-		texture.rgba8.assign(pixels, pixels + static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
+		TextureLevel level0;
+		level0.width = static_cast<uint32_t>(width);
+		level0.height = static_cast<uint32_t>(height);
+		level0.rgba8.assign(pixels, pixels + static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
 		stbi_image_free(pixels);
+
+		Texture texture;
+		texture.srgb = srgbImages[static_cast<size_t>(index)];
+		texture.levels = buildMipChain(std::move(level0));
 		imageToTexture[static_cast<size_t>(index)] = static_cast<uint32_t>(asset.textures.size());
 		asset.textures.push_back(std::move(texture));
 	}

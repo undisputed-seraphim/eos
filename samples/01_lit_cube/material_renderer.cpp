@@ -416,15 +416,26 @@ Result<void> MaterialRenderer::setRenderItems(std::span<const eos::render::Rende
 	return {};
 }
 
-Result<void> MaterialRenderer::setBaseColorTexture(const uint8_t* rgba8, uint32_t width, uint32_t height, bool srgb) {
+Result<void> MaterialRenderer::setBaseColorTexture(std::span<const TextureLevelView> levels, bool srgb) {
 	if (!device_)
 		return makeError("renderer is not initialized", "eos.samples.material");
-	if (rgba8 == nullptr || width == 0 || height == 0)
+	if (levels.empty() || levels.front().data == nullptr || levels.front().width == 0 || levels.front().height == 0)
 		return makeError("invalid base color texture", "eos.samples.material");
+
+	const uint32_t width = levels.front().width;
+	const uint32_t height = levels.front().height;
+	for (uint32_t index = 0; index < levels.size(); ++index) {
+		const TextureLevelView& level = levels[index];
+		const uint32_t expectedWidth = std::max(1u, width >> index);
+		const uint32_t expectedHeight = std::max(1u, height >> index);
+		if (level.data == nullptr || level.width != expectedWidth || level.height != expectedHeight)
+			return makeError("invalid base color mip chain", "eos.samples.material");
+	}
 
 	wgpu::TextureDescriptor descriptor{};
 	descriptor.label = "base color";
 	descriptor.size = {width, height, 1};
+	descriptor.mipLevelCount = static_cast<uint32_t>(levels.size());
 	descriptor.format = srgb ? wgpu::TextureFormat::RGBA8UnormSrgb : wgpu::TextureFormat::RGBA8Unorm;
 	descriptor.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst;
 	baseColorTexture_ = device_.CreateTexture(&descriptor);
@@ -432,19 +443,28 @@ Result<void> MaterialRenderer::setBaseColorTexture(const uint8_t* rgba8, uint32_
 		return makeError("failed to create base color texture", "eos.samples.material");
 	baseColorView_ = baseColorTexture_.CreateView();
 
-	wgpu::TexelCopyTextureInfo destination{};
-	destination.texture = baseColorTexture_;
-	destination.mipLevel = 0;
-	destination.origin = {0, 0, 0};
-	destination.aspect = wgpu::TextureAspect::All;
-	wgpu::TexelCopyBufferLayout layout{};
-	layout.offset = 0;
-	layout.bytesPerRow = width * 4;
-	layout.rowsPerImage = height;
-	wgpu::Extent3D writeSize{width, height, 1};
-	queue_.WriteTexture(&destination, rgba8, static_cast<size_t>(width) * height * 4, &layout, &writeSize);
+	for (uint32_t index = 0; index < levels.size(); ++index) {
+		const TextureLevelView& level = levels[index];
+		wgpu::TexelCopyTextureInfo destination{};
+		destination.texture = baseColorTexture_;
+		destination.mipLevel = index;
+		destination.origin = {0, 0, 0};
+		destination.aspect = wgpu::TextureAspect::All;
+		wgpu::TexelCopyBufferLayout layout{};
+		layout.offset = 0;
+		layout.bytesPerRow = level.width * 4;
+		layout.rowsPerImage = level.height;
+		wgpu::Extent3D writeSize{level.width, level.height, 1};
+		queue_.WriteTexture(
+			&destination, level.data, static_cast<size_t>(level.width) * level.height * 4, &layout, &writeSize);
+	}
 
 	return createMaterialBindGroup();
+}
+
+Result<void> MaterialRenderer::setBaseColorTexture(const uint8_t* rgba8, uint32_t width, uint32_t height, bool srgb) {
+	const TextureLevelView level{rgba8, width, height};
+	return setBaseColorTexture(std::span<const TextureLevelView>(&level, 1), srgb);
 }
 
 Result<void> MaterialRenderer::setBaseColor(const eos::math::Vec4f& color) {

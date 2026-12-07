@@ -5,6 +5,7 @@
 #include <string_view>
 #include <vector>
 
+#include "eos/assets/texture.h"
 #include "eos/core/error.h"
 #include "eos/core/math.h"
 
@@ -20,13 +21,6 @@ struct Mesh {
 	std::vector<MeshVertex> vertices;
 	std::vector<uint32_t> indices;
 	eos::math::AABB bounds = eos::math::AABB::empty();
-};
-
-struct Texture {
-	uint32_t width = 0;
-	uint32_t height = 0;
-	bool srgb = false;
-	std::vector<uint8_t> rgba8;
 };
 
 struct Material {

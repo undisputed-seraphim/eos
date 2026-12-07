@@ -22,6 +22,15 @@ struct Camera {
 	float nearPlane = 0.1f;
 	float ev100 = 15.0f;
 
+	// Filament-style photographic exposure: EV100 = log2(N^2 / t * 100 / S).
+	// Assigning ev100 directly remains the override path.
+	void setExposure(float fNumber, float shutterTime, float iso) noexcept {
+		const float aperture = fNumber > 0.0f ? fNumber : 1.0f;
+		const float shutter = shutterTime > 0.0f ? shutterTime : 1.0f;
+		const float sensitivity = iso > 0.0f ? iso : 100.0f;
+		ev100 = std::log2((aperture * aperture) / shutter * (100.0f / sensitivity));
+	}
+
 	[[nodiscard]] float exposure() const noexcept { return 1.0f / (1.2f * std::exp2(ev100)); }
 	[[nodiscard]] eos::math::Mat4f view() const noexcept { return eos::math::lookAt(position, target, up); }
 	[[nodiscard]] eos::math::Mat4f projection(float aspect) const noexcept {

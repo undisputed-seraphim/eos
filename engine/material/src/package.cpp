@@ -48,6 +48,33 @@ namespace {
 	return &value->as_object();
 }
 
+[[nodiscard]] bool parseFormatMajor(std::string_view version, uint32_t& major) noexcept {
+	uint32_t components[3]{};
+	size_t index = 0;
+	for (int part = 0; part < 3; ++part) {
+		if (index >= version.size() || version[index] < '0' || version[index] > '9')
+			return false;
+		uint64_t value = 0;
+		while (index < version.size() && version[index] >= '0' && version[index] <= '9') {
+			value = value * 10 + static_cast<uint64_t>(version[index] - '0');
+			if (value > UINT32_MAX)
+				return false;
+			++index;
+		}
+		components[part] = static_cast<uint32_t>(value);
+		if (part < 2) {
+			if (index >= version.size() || version[index] != '.')
+				return false;
+			++index;
+		}
+	}
+	// Allow an optional pre-release/build suffix, but no other trailing text.
+	if (index < version.size() && version[index] != '-' && version[index] != '+')
+		return false;
+	major = components[0];
+	return true;
+}
+
 [[nodiscard]] BindingKind parseBindingKind(std::string_view text) {
 	if (text == "texture")
 		return BindingKind::Texture;
@@ -79,7 +106,8 @@ Result<Library> Library::fromJson(std::string_view json) {
 
 	const boost::json::object& root = document.as_object();
 	const std::string version = getString(root, "formatVersion");
-	if (version.empty() || version.front() != '1')
+	uint32_t major = 0;
+	if (!parseFormatMajor(version, major) || major != 1)
 		return makeError("unsupported material formatVersion: " + version, "eos.material");
 
 	const boost::json::array* materials = getArray(root, "materials");

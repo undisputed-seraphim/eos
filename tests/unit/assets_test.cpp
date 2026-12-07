@@ -2,8 +2,11 @@
 
 #include <fstream>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "eos/assets/gltf.h"
+#include "eos/assets/texture.h"
 
 namespace {
 
@@ -32,6 +35,41 @@ BOOST_AUTO_TEST_CASE(load_damaged_helmet) {
 	if (asset->materials[0].baseColorTexture < asset->textures.size())
 		BOOST_CHECK(asset->textures[asset->materials[0].baseColorTexture].srgb);
 	BOOST_CHECK_EQUAL(asset->nodes[0].mesh, 0u);
+
+	BOOST_REQUIRE(!asset->textures.empty());
+	BOOST_CHECK_GT(asset->textures[0].levels.size(), 1u);
+	BOOST_CHECK_EQUAL(asset->textures[0].width(), asset->textures[0].levels[0].width);
+	BOOST_CHECK_EQUAL(asset->textures[0].height(), asset->textures[0].levels[0].height);
+}
+
+BOOST_AUTO_TEST_CASE(mip_chain_dimensions) {
+	eos::assets::TextureLevel level0;
+	level0.width = 4;
+	level0.height = 4;
+	level0.rgba8.assign(4 * 4 * 4, 128);
+
+	const std::vector<eos::assets::TextureLevel> levels = eos::assets::buildMipChain(std::move(level0));
+	BOOST_REQUIRE_EQUAL(levels.size(), 3u);
+	BOOST_CHECK_EQUAL(levels[0].width, 4u);
+	BOOST_CHECK_EQUAL(levels[1].width, 2u);
+	BOOST_CHECK_EQUAL(levels[2].width, 1u);
+	BOOST_REQUIRE_EQUAL(levels[2].rgba8.size(), 4u);
+	for (const uint8_t value : levels[2].rgba8)
+		BOOST_CHECK_EQUAL(value, 128u);
+}
+
+BOOST_AUTO_TEST_CASE(mip_chain_odd_dimensions) {
+	eos::assets::TextureLevel level0;
+	level0.width = 3;
+	level0.height = 5;
+	level0.rgba8.assign(3 * 5 * 4, 255);
+
+	const std::vector<eos::assets::TextureLevel> levels = eos::assets::buildMipChain(std::move(level0));
+	BOOST_REQUIRE_EQUAL(levels.size(), 3u);
+	BOOST_CHECK_EQUAL(levels[1].width, 1u);
+	BOOST_CHECK_EQUAL(levels[1].height, 2u);
+	BOOST_CHECK_EQUAL(levels[2].width, 1u);
+	BOOST_CHECK_EQUAL(levels[2].height, 1u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
