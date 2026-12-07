@@ -98,8 +98,14 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "material setup failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
-	renderer.setObjectTransform(eos::math::rotationMatrix(eos::math::fromEuler(0.55f, 0.25f, 0.0f)));
-	renderer.setCamera({1.9f, 1.3f, 2.4f}, {0.0f, 0.0f, 0.0f}, eos::math::radians(60.0f), 14.0f);
+	eos::render::Scene scene;
+	eos::samples::configureCubeScene(scene);
+	renderer.setCamera(scene.camera);
+	renderer.setLight(scene.light);
+	if (auto result = renderer.setRenderItems(scene.buildRenderItems()); !result) {
+		std::fprintf(stderr, "render item setup failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
 	if (auto result = renderer.prepare(wgpu::TextureFormat::RGBA8Unorm); !result) {
 		std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
 		return 1;

@@ -8,7 +8,8 @@ add_executable(eos_unit_tests
   frame_graph_test.cpp
   material_test.cpp
   assets_test.cpp
-  scene_test.cpp)
+  scene_test.cpp
+  render_scene_test.cpp)
 
 eos_target_defaults(eos_unit_tests)
 target_link_libraries(eos_unit_tests PRIVATE

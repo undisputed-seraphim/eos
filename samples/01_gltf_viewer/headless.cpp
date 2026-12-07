@@ -162,8 +162,6 @@ int main(int argc, char** argv) {
 		}
 	}
 
-	renderer.setObjectTransform(node.transform);
-
 	eos::render::Camera camera;
 	camera.position = asset->bounds.center();
 	const eos::math::Vec3f extents = asset->bounds.extents();
@@ -173,13 +171,28 @@ int main(int argc, char** argv) {
 	camera.position += eos::math::normalize(eos::math::Vec3f{0.6f, 0.35f, 1.0f}) * distance;
 	camera.target = asset->bounds.center();
 	camera.ev100 = options.ev100;
-	renderer.setCamera(camera.position, camera.target, camera.fovYRadians, camera.ev100);
 
 	eos::render::DirectionalLight light;
 	light.direction = {0.4f, 0.8f, 0.6f};
 	light.color = {1.0f, 0.96f, 0.9f};
 	light.illuminance = 100000.0f;
-	renderer.setLight(light.direction, light.color, light.illuminance);
+
+	eos::render::Scene scene;
+	scene.camera = camera;
+	scene.light = light;
+	for (const eos::assets::RenderNode& candidate : asset->nodes) {
+		if (candidate.mesh != node.mesh || candidate.material != node.material)
+			continue;
+		const eos::render::Entity entity = scene.create();
+		scene.transforms().setLocal(entity, candidate.transform);
+		scene.renderables().add(entity, {.mesh = 0, .material = 0});
+	}
+	renderer.setCamera(scene.camera);
+	renderer.setLight(scene.light);
+	if (auto result = renderer.setRenderItems(scene.buildRenderItems()); !result) {
+		std::fprintf(stderr, "render item setup failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
 
 	if (auto result = renderer.prepare(wgpu::TextureFormat::RGBA8Unorm); !result) {
 		std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());

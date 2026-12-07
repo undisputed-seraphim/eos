@@ -2,9 +2,14 @@
 
 #include <cmath>
 #include <cstdint>
+#include <span>
 #include <vector>
 
+#include "eos/core/handle.h"
 #include "eos/core/math.h"
+#include "eos/render/entity.h"
+#include "eos/render/renderable.h"
+#include "eos/render/transform.h"
 
 namespace eos::render {
 
@@ -31,17 +36,46 @@ struct DirectionalLight {
 	float illuminance = 100000.0f;
 };
 
-struct Renderable {
-	eos::math::Mat4f transform = eos::math::Mat4f::identity();
-	uint32_t mesh = 0;
-	uint32_t material = UINT32_MAX;
-};
+// A set of entities plus the environment. The managers hold the components;
+// Scene only coordinates lifetime and builds the sorted draw list.
+class Scene {
+public:
+	[[nodiscard]] Entity create() { return entities_.create(); }
 
-struct Scene {
+	void destroy(Entity entity) noexcept {
+		transforms_.remove(entity);
+		renderables_.remove(entity);
+		entities_.destroy(entity);
+	}
+
+	void clear() noexcept {
+		entities_.clear();
+		transforms_.clear();
+		renderables_.clear();
+		items_.clear();
+	}
+
+	[[nodiscard]] EntityManager& entities() noexcept { return entities_; }
+	[[nodiscard]] const EntityManager& entities() const noexcept { return entities_; }
+	[[nodiscard]] TransformManager& transforms() noexcept { return transforms_; }
+	[[nodiscard]] const TransformManager& transforms() const noexcept { return transforms_; }
+	[[nodiscard]] RenderableManager& renderables() noexcept { return renderables_; }
+	[[nodiscard]] const RenderableManager& renderables() const noexcept { return renderables_; }
+
+	// Updates world transforms and returns the visible draw list sorted by
+	// sort key. The span stays valid until the next call.
+	[[nodiscard]] std::span<const RenderItem> buildRenderItems();
+	[[nodiscard]] std::span<const RenderItem> renderItems() const noexcept { return items_; }
+
 	Camera camera;
 	DirectionalLight light;
-	std::vector<Renderable> renderables;
 	eos::math::AABB bounds = eos::math::AABB::empty();
+
+private:
+	EntityManager entities_;
+	TransformManager transforms_;
+	RenderableManager renderables_;
+	std::vector<RenderItem> items_;
 };
 
 } // namespace eos::render

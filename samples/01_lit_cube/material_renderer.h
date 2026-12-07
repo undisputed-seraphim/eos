@@ -17,6 +17,7 @@
 #include "eos/gpu/upload_ring.h"
 #include "eos/material/package.h"
 #include "eos/render/frame_graph.h"
+#include "eos/render/scene.h"
 
 namespace eos::samples {
 
@@ -31,11 +32,27 @@ struct MeshData {
 	std::vector<uint32_t> indices;
 };
 
+// Group-3 storage layout, one entry per render item. Kept in the header so the
+// renderer can reuse the upload buffer between frames.
+struct ObjectData {
+	eos::math::Mat4f model;
+	eos::math::Mat4f normalMatrix;
+	uint32_t id = 1;
+	uint32_t pad0 = 0;
+	uint32_t pad1 = 0;
+	uint32_t pad2 = 0;
+};
+
+static_assert(sizeof(ObjectData) == 144);
+
 // Unit cube with per-face normals and UVs.
 [[nodiscard]] MeshData makeCubeMesh();
 
 // 16x16 grayscale checker, RGBA8. Useful for the material smoke test.
 [[nodiscard]] std::vector<uint8_t> makeCheckerTexture();
+
+// Builds the lit-cube demo scene (fixed camera/light, one rotated cube).
+void configureCubeScene(eos::render::Scene& scene);
 
 // M1 material renderer: reflection-driven material bind group, depth/normal/ID
 // prepass, 4x MSAA forward rendering and an explicit output transform.
@@ -60,7 +77,9 @@ public:
 	Result<void> setBaseColor(const eos::math::Vec4f& color);
 	// Releases GPU resources. Call before destroying the Context/device.
 	void shutdown();
-	void setObjectTransform(const eos::math::Mat4f& transform) { objectTransform_ = transform; }
+	// Replaces the instanced draw list. Items are sorted by RenderItem::sortKey
+	// before upload; the group-3 buffer grows as needed.
+	Result<void> setRenderItems(std::span<const eos::render::RenderItem> items);
 	void
 	setCamera(const eos::math::Vec3f& eye, const eos::math::Vec3f& target, float fovYRadians, float ev100 = 15.0f) {
 		cameraEye_ = eye;
@@ -68,10 +87,16 @@ public:
 		cameraFovY_ = fovYRadians;
 		cameraEv100_ = ev100;
 	}
+	void setCamera(const eos::render::Camera& camera) {
+		setCamera(camera.position, camera.target, camera.fovYRadians, camera.ev100);
+	}
 	void setLight(const eos::math::Vec3f& direction, const eos::math::Vec3f& color, float illuminance) {
 		lightDirection_ = direction;
 		lightColor_ = color;
 		lightIlluminance_ = illuminance;
+	}
+	void setLight(const eos::render::DirectionalLight& light) {
+		setLight(light.direction, light.color, light.illuminance);
 	}
 
 	Result<void>
@@ -85,6 +110,7 @@ private:
 	Result<void> requestMaterialPipelines();
 	Result<void> requestOutputPipeline(wgpu::TextureFormat targetFormat);
 	Result<void> createMaterialBindGroup();
+	Result<void> createObjectBindGroup();
 	Result<void> ensureHdrBindGroup(const wgpu::TextureView& view);
 	Result<void> updateFrameData(uint32_t width, uint32_t height);
 	void renderPrepass(
@@ -169,8 +195,11 @@ private:
 	std::vector<wgpu::TextureFormat> requestedOutputFormats_;
 	bool materialPipelinesRequested_ = false;
 	uint32_t indexCount_ = 0;
+	uint32_t instanceCount_ = 0;
+	uint32_t objectCapacity_ = 0;
+	std::vector<eos::render::RenderItem> renderItems_;
+	std::vector<ObjectData> objectData_;
 
-	eos::math::Mat4f objectTransform_ = eos::math::Mat4f::identity();
 	eos::math::Vec3f cameraEye_{2.0f, 1.4f, 2.6f};
 	eos::math::Vec3f cameraTarget_{0.0f, 0.0f, 0.0f};
 	float cameraFovY_ = eos::math::radians(60.0f);

@@ -339,8 +339,6 @@ private:
 			}
 		}
 
-		renderer_.setObjectTransform(node.transform);
-
 		eos::render::Camera camera;
 		camera.position = asset->bounds.center();
 		const eos::math::Vec3f extents = asset->bounds.extents();
@@ -350,13 +348,31 @@ private:
 		camera.position += eos::math::normalize(eos::math::Vec3f{0.6f, 0.35f, 1.0f}) * distance;
 		camera.target = asset->bounds.center();
 		camera.ev100 = 14.0f;
-		renderer_.setCamera(camera.position, camera.target, camera.fovYRadians, camera.ev100);
 
 		eos::render::DirectionalLight light;
 		light.direction = {0.4f, 0.8f, 0.6f};
 		light.color = {1.0f, 0.96f, 0.9f};
 		light.illuminance = 100000.0f;
-		renderer_.setLight(light.direction, light.color, light.illuminance);
+
+		eos::render::Scene scene;
+		scene.camera = camera;
+		scene.light = light;
+		// The uploaded mesh/material belongs to the first node; instance every
+		// node that shares them so the manager path is exercised.
+		for (const eos::assets::RenderNode& candidate : asset->nodes) {
+			if (candidate.mesh != node.mesh || candidate.material != node.material)
+				continue;
+			const eos::render::Entity entity = scene.create();
+			scene.transforms().setLocal(entity, candidate.transform);
+			scene.renderables().add(entity, {.mesh = 0, .material = 0});
+		}
+		scene_ = std::move(scene);
+		renderer_.setCamera(scene_.camera);
+		renderer_.setLight(scene_.light);
+		if (auto result = renderer_.setRenderItems(scene_.buildRenderItems()); !result) {
+			std::fprintf(stderr, "render item setup failed: %s\n", result.error().message.c_str());
+			return false;
+		}
 		return true;
 	}
 
@@ -458,6 +474,7 @@ private:
 	eos::gpu::Context context_;
 	std::optional<eos::gpu::Surface> surface_;
 	eos::samples::MaterialRenderer renderer_;
+	eos::render::Scene scene_;
 	wgpu::Texture captureTexture_;
 	wgpu::TextureView captureView_;
 	uint32_t width_ = 0;

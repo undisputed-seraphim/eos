@@ -66,15 +66,6 @@ struct ViewParams {
 	eos::math::Vec4f cameraPosExposure;
 };
 
-struct ObjectData {
-	eos::math::Mat4f model;
-	eos::math::Mat4f normalMatrix;
-	uint32_t id = 1;
-	uint32_t pad0 = 0;
-	uint32_t pad1 = 0;
-	uint32_t pad2 = 0;
-};
-
 struct OutputParams {
 	float exposure = 0.0f;
 	uint32_t tonemap = 1;
@@ -83,7 +74,6 @@ struct OutputParams {
 };
 
 static_assert(sizeof(ViewParams) == 112);
-static_assert(sizeof(ObjectData) == 144);
 static_assert(sizeof(OutputParams) == 16);
 static_assert(offsetof(ViewParams, lightDirIntensity) == 64);
 static_assert(offsetof(ViewParams, lightColor) == 80);
@@ -113,6 +103,21 @@ std::vector<uint8_t> makeCheckerTexture() {
 		}
 	}
 	return pixels;
+}
+
+void configureCubeScene(eos::render::Scene& scene) {
+	scene.clear();
+	scene.camera.position = {1.9f, 1.3f, 2.4f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.camera.fovYRadians = eos::math::radians(60.0f);
+	scene.camera.ev100 = 14.0f;
+	scene.light.direction = {0.6f, 0.8f, 0.5f};
+	scene.light.color = {1.0f, 0.96f, 0.9f};
+	scene.light.illuminance = 100000.0f;
+
+	const eos::render::Entity cube = scene.create();
+	scene.transforms().setLocal(cube, eos::math::rotationMatrix(eos::math::fromEuler(0.55f, 0.25f, 0.0f)));
+	scene.renderables().add(cube, {.mesh = 0, .material = 0});
 }
 
 Result<void> MaterialRenderer::initialize(const gpu::Context& context) {
@@ -275,8 +280,11 @@ Result<void> MaterialRenderer::initialize(const gpu::Context& context) {
 		return makeError(materialBuffer.error().message, materialBuffer.error().code);
 	materialBuffer_ = *materialBuffer;
 
-	auto objectBuffer =
-		createBuffer(sizeof(ObjectData), wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst, "objects");
+	objectCapacity_ = 1;
+	auto objectBuffer = createBuffer(
+		static_cast<uint64_t>(objectCapacity_) * sizeof(ObjectData),
+		wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst,
+		"objects");
 	if (!objectBuffer)
 		return makeError(objectBuffer.error().message, objectBuffer.error().code);
 	objectBuffer_ = *objectBuffer;
@@ -325,18 +333,8 @@ Result<void> MaterialRenderer::initialize(const gpu::Context& context) {
 		descriptor.entries = &entry;
 		viewBindGroup_ = device_.CreateBindGroup(&descriptor);
 	}
-	{
-		wgpu::BindGroupEntry entry{};
-		entry.binding = 0;
-		entry.buffer = objectBuffer_;
-		entry.size = sizeof(ObjectData);
-		wgpu::BindGroupDescriptor descriptor{};
-		descriptor.label = "object bind group";
-		descriptor.layout = objectLayout_;
-		descriptor.entryCount = 1;
-		descriptor.entries = &entry;
-		objectBindGroup_ = device_.CreateBindGroup(&descriptor);
-	}
+	if (auto result = createObjectBindGroup(); !result)
+		return result;
 	{
 		wgpu::BindGroupEntry entry{};
 		entry.binding = 0;
@@ -387,6 +385,34 @@ Result<void> MaterialRenderer::setMesh(std::span<const MeshVertex> vertices, std
 
 	indexCount_ = static_cast<uint32_t>(indices.size());
 	EOS_LOG_INFO(kLogger, "mesh: {} vertices, {} indices", vertices.size(), indices.size());
+	return {};
+}
+
+Result<void> MaterialRenderer::setRenderItems(std::span<const eos::render::RenderItem> items) {
+	if (!device_)
+		return makeError("renderer is not initialized", "eos.samples.material");
+
+	renderItems_.assign(items.begin(), items.end());
+	std::stable_sort(
+		renderItems_.begin(), renderItems_.end(), [](const auto& a, const auto& b) { return a.sortKey < b.sortKey; });
+	instanceCount_ = static_cast<uint32_t>(renderItems_.size());
+
+	const uint32_t required = std::max(1u, instanceCount_);
+	if (required > objectCapacity_) {
+		const uint32_t capacity = std::max(required, objectCapacity_ * 2);
+		wgpu::BufferDescriptor descriptor{};
+		descriptor.label = "objects";
+		descriptor.size = static_cast<uint64_t>(capacity) * sizeof(ObjectData);
+		descriptor.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst;
+		objectBuffer_ = device_.CreateBuffer(&descriptor);
+		if (!objectBuffer_)
+			return makeError("failed to grow the object buffer", "eos.samples.material");
+		objectCapacity_ = capacity;
+		if (auto result = createObjectBindGroup(); !result)
+			return result;
+	}
+
+	EOS_LOG_DEBUG(kLogger, "render items: {}", instanceCount_);
 	return {};
 }
 
@@ -449,6 +475,24 @@ Result<void> MaterialRenderer::createMaterialBindGroup() {
 	materialBindGroup_ = device_.CreateBindGroup(&descriptor);
 	if (!materialBindGroup_)
 		return makeError("failed to create material bind group", "eos.samples.material");
+	return {};
+}
+
+Result<void> MaterialRenderer::createObjectBindGroup() {
+	if (!objectBuffer_)
+		return makeError("object buffer is not ready", "eos.samples.material");
+	wgpu::BindGroupEntry entry{};
+	entry.binding = 0;
+	entry.buffer = objectBuffer_;
+	entry.size = wgpu::kWholeSize;
+	wgpu::BindGroupDescriptor descriptor{};
+	descriptor.label = "object bind group";
+	descriptor.layout = objectLayout_;
+	descriptor.entryCount = 1;
+	descriptor.entries = &entry;
+	objectBindGroup_ = device_.CreateBindGroup(&descriptor);
+	if (!objectBindGroup_)
+		return makeError("failed to create object bind group", "eos.samples.material");
 	return {};
 }
 
@@ -564,6 +608,10 @@ void MaterialRenderer::shutdown() {
 	requestedOutputFormats_.clear();
 	materialPipelinesRequested_ = false;
 	indexCount_ = 0;
+	instanceCount_ = 0;
+	objectCapacity_ = 0;
+	renderItems_.clear();
+	objectData_.clear();
 	stats_.reset();
 	upload_ = {};
 	queue_ = nullptr;
@@ -712,12 +760,20 @@ Result<void> MaterialRenderer::updateFrameData(uint32_t width, uint32_t height) 
 	if (auto result = upload_.write(viewBuffer_, 0, &view, sizeof(view)); !result)
 		return result;
 
-	ObjectData object{};
-	object.model = objectTransform_;
-	object.normalMatrix = eos::math::normalMatrix4(objectTransform_);
-	object.id = 1;
-	if (auto result = upload_.write(objectBuffer_, 0, &object, sizeof(object)); !result)
-		return result;
+	objectData_.resize(instanceCount_);
+	for (uint32_t index = 0; index < instanceCount_; ++index) {
+		const eos::render::RenderItem& item = renderItems_[index];
+		ObjectData& object = objectData_[index];
+		object.model = item.transform;
+		object.normalMatrix = eos::math::normalMatrix4(item.transform);
+		object.id = item.objectId;
+	}
+	if (instanceCount_ != 0) {
+		if (auto result = upload_.write(
+				objectBuffer_, 0, objectData_.data(), static_cast<size_t>(instanceCount_) * sizeof(ObjectData));
+			!result)
+			return result;
+	}
 
 	OutputParams output{};
 	output.exposure = exposure;
@@ -765,6 +821,8 @@ Result<void> MaterialRenderer::render(
 		return makeError("render target has zero size", "eos.samples.lit_cube");
 	if (indexCount_ == 0)
 		return makeError("mesh is not set", "eos.samples.lit_cube");
+	if (instanceCount_ == 0)
+		return makeError("no render items", "eos.samples.lit_cube");
 	if (!materialBindGroup_)
 		return makeError("material texture is not set", "eos.samples.lit_cube");
 	if (auto result = prepare(targetFormat); !result)
@@ -902,11 +960,12 @@ void MaterialRenderer::renderPrepass(
 	pass.SetBindGroup(3, objectBindGroup_);
 	pass.SetVertexBuffer(0, vertexBuffer_);
 	pass.SetIndexBuffer(indexBuffer_, wgpu::IndexFormat::Uint32);
-	pass.DrawIndexed(indexCount_);
+	pass.DrawIndexed(indexCount_, instanceCount_);
 	pass.End();
 
 	++stats_.passes;
 	++stats_.draws;
+	stats_.instances += instanceCount_;
 	stats_.bindGroups += 2;
 	++stats_.pipelineBinds;
 }
@@ -943,11 +1002,12 @@ void MaterialRenderer::renderForward(
 	pass.SetBindGroup(3, objectBindGroup_);
 	pass.SetVertexBuffer(0, vertexBuffer_);
 	pass.SetIndexBuffer(indexBuffer_, wgpu::IndexFormat::Uint32);
-	pass.DrawIndexed(indexCount_);
+	pass.DrawIndexed(indexCount_, instanceCount_);
 	pass.End();
 
 	++stats_.passes;
 	++stats_.draws;
+	stats_.instances += instanceCount_;
 	stats_.bindGroups += 3;
 	++stats_.pipelineBinds;
 }

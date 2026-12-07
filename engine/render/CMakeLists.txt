@@ -1,5 +1,9 @@
 add_library(eos_render STATIC
-  src/frame_graph.cpp)
+  src/entity.cpp
+  src/frame_graph.cpp
+  src/renderable.cpp
+  src/scene.cpp
+  src/transform.cpp)
 
 eos_target_defaults(eos_render)
 target_include_directories(eos_render PUBLIC include)

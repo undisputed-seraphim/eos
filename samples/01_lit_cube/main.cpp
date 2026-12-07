@@ -160,8 +160,13 @@ public:
 				std::fprintf(stderr, "material setup failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;
 			}
-			renderer_.setObjectTransform(eos::math::rotationMatrix(eos::math::fromEuler(0.55f, 0.25f, 0.0f)));
-			renderer_.setCamera({1.9f, 1.3f, 2.4f}, {0.0f, 0.0f, 0.0f}, eos::math::radians(60.0f), 14.0f);
+			eos::samples::configureCubeScene(scene_);
+			renderer_.setCamera(scene_.camera);
+			renderer_.setLight(scene_.light);
+			if (auto result = renderer_.setRenderItems(scene_.buildRenderItems()); !result) {
+				std::fprintf(stderr, "render item setup failed: %s\n", result.error().message.c_str());
+				return SDL_APP_FAILURE;
+			}
 		}
 
 #if defined(EOS_MATERIAL_JSON) && !defined(__EMSCRIPTEN__)
@@ -394,6 +399,7 @@ private:
 	eos::gpu::Context context_;
 	std::optional<eos::gpu::Surface> surface_;
 	eos::samples::MaterialRenderer renderer_;
+	eos::render::Scene scene_;
 	wgpu::Texture captureTexture_;
 	wgpu::TextureView captureView_;
 	uint32_t width_ = 0;
