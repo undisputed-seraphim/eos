@@ -23,7 +23,10 @@ target_compile_definitions(eos_unit_tests PRIVATE
 if(MSVC)
   target_compile_options(eos_unit_tests PRIVATE /W4)
 else()
-  target_compile_options(eos_unit_tests PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
+  # Boost.Test's registration macros use __COUNTER__, which clang reports as a
+  # C2y extension under -Wpedantic.
+  target_compile_options(eos_unit_tests PRIVATE
+    -Wall -Wextra -Wpedantic -Wshadow -Wno-c2y-extensions)
   if(EOS_WERROR)
     target_compile_options(eos_unit_tests PRIVATE -Werror)
   endif()
