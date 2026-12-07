@@ -67,12 +67,13 @@ struct Quat {
 		cosTheta = -cosTheta;
 	}
 	if (cosTheta > 0.9995f) {
-		return normalize(Quat{
-			a.x + (b.x - a.x) * t,
-			a.y + (b.y - a.y) * t,
-			a.z + (b.z - a.z) * t,
-			a.w + (b.w - a.w) * t,
-		});
+		return normalize(
+			Quat{
+				a.x + (b.x - a.x) * t,
+				a.y + (b.y - a.y) * t,
+				a.z + (b.z - a.z) * t,
+				a.w + (b.w - a.w) * t,
+			});
 	}
 	const float theta = std::acos(clamp(cosTheta, -1.0f, 1.0f));
 	const float sinTheta = std::sin(theta);
