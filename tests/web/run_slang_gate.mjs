@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  chromeArgs,
   findChrome,
   missingPrerequisite,
   runImgDiff,
@@ -68,7 +69,7 @@ async function main() {
     browser = await chromium.launch({
       executablePath: chrome,
       headless: true,
-      args: ['--no-sandbox', '--disable-gpu-sandbox', '--enable-unsafe-webgpu'],
+      args: chromeArgs,
     });
 
     const relative = path.relative(args.root, args.app).split(path.sep).join('/');

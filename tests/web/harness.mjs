@@ -6,6 +6,16 @@ import { fileURLToPath } from 'node:url';
 
 export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
+// Shared launch flags: CI runners have no GPU, so WebGPU runs on Chrome's
+// SwiftShader fallback there.
+export const chromeArgs = [
+  '--no-sandbox',
+  '--disable-gpu-sandbox',
+  '--disable-dev-shm-usage',
+  '--enable-unsafe-webgpu',
+  '--enable-unsafe-swiftshader',
+];
+
 export function findChrome() {
   if (process.env.EOS_CHROME_EXECUTABLE) return process.env.EOS_CHROME_EXECUTABLE;
   const cache = path.join(process.env.HOME ?? '', '.cache/ms-playwright');

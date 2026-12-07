@@ -113,9 +113,16 @@ endif()
 
 # Native tests default to lavapipe, the Mesa software Vulkan driver. A real GPU
 # or another ICD can be selected with -DEOS_TEST_ICD=...
-if(UNIX AND NOT APPLE AND NOT EOS_TEST_ICD AND EXISTS "/usr/share/vulkan/icd.d/lvp_icd.json")
-  set(EOS_TEST_ICD "/usr/share/vulkan/icd.d/lvp_icd.json" CACHE FILEPATH
-      "Vulkan ICD for native image tests (lavapipe by default)")
+# Mesa packages name the manifest lvp_icd.json on some distros and
+# lvp_icd.<arch>.json on others.
+if(UNIX AND NOT APPLE AND NOT EOS_TEST_ICD)
+  file(GLOB _eos_lavapipe_icds "/usr/share/vulkan/icd.d/lvp_icd*.json")
+  if(_eos_lavapipe_icds)
+    list(SORT _eos_lavapipe_icds)
+    list(GET _eos_lavapipe_icds 0 _eos_lavapipe_icd)
+    set(EOS_TEST_ICD "${_eos_lavapipe_icd}" CACHE FILEPATH
+        "Vulkan ICD for native image tests (lavapipe by default)")
+  endif()
 endif()
 
 add_library(eos_dawn INTERFACE)

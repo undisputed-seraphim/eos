@@ -1,5 +1,7 @@
 # eos
 
+[![CI](https://github.com/undisputed-seraphim/eos/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/undisputed-seraphim/eos/actions/workflows/ci.yml)
+
 eos is a toon-first rendering engine built on WebGPU. It aims for Filament-class
 features with a much smaller codebase: one GPU API everywhere (Dawn natively,
 emdawnwebgpu on the web), user-programmable shading models written in Slang and
@@ -41,6 +43,7 @@ Boost and SDL3 are expected externally, in the dependency prefix
 (`~/.local` by default).
 
 The lock file carries Linux x86_64, Windows x86_64, macOS x86_64/arm64, and
-Dawn iOS assets. Only Linux and WASM are built and tested on this host today.
-`fetch-deps.py` writes one manifest per platform; CMake selects the host manifest
-by default (`-DEOS_PREBUILT_PLATFORM=ios-aarch64` for a cross build).
+Dawn iOS assets. Linux and WASM are built and tested locally; CI also builds
+Windows with MSVC. `fetch-deps.py` writes one manifest per platform; CMake
+selects the host manifest by default (`-DEOS_PREBUILT_PLATFORM=ios-aarch64` for
+a cross build).

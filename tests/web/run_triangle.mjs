@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  chromeArgs,
   findChrome,
   missingPrerequisite,
   runImgDiff,
@@ -49,7 +50,7 @@ async function main() {
     browser = await chromium.launch({
       executablePath: chrome,
       headless: true,
-      args: ['--no-sandbox', '--disable-gpu-sandbox', '--enable-unsafe-webgpu'],
+      args: chromeArgs,
     });
     const page = await browser.newPage();
     const captureErrors = watchErrors(page, 'chrome');

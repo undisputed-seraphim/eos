@@ -1,0 +1,154 @@
+name: CI
+
+# Only master is gated. Develop is allowed to stay red until it is merged.
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  EMSDK_VERSION: "7.0.3"
+  CLANG_FORMAT_VERSION: "22.1.8"
+  PLAYWRIGHT_VERSION: "1.61.0"
+  VCPKG_TAG: "2026.10.16"
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+
+      - name: Install clang-format
+        run: python -m pip install --disable-pip-version-check "clang-format==${CLANG_FORMAT_VERSION}"
+
+      - name: Lint
+        run: ./scripts/lint.sh
+
+  linux:
+    name: linux (clang-22, lavapipe, wasm)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build libvulkan-dev mesa-vulkan-drivers \
+            libboost-dev libsdl3-dev software-properties-common
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo gpg --dearmor --yes -o /etc/apt/trusted.gpg.d/apt.llvm.org.gpg
+          sudo add-apt-repository -y \
+            "deb http://apt.llvm.org/resolute/ llvm-toolchain-resolute-22 main"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-22
+
+      - name: Cache emsdk
+        uses: actions/cache@v4
+        with:
+          path: ~/emsdk
+          key: emsdk-${{ runner.os }}-${{ env.EMSDK_VERSION }}
+
+      - name: Cache prebuilt dependencies
+        uses: actions/cache@v4
+        with:
+          path: third_party/prebuilt
+          key: prebuilt-${{ runner.os }}-${{ hashFiles('scripts/deps.lock.json') }}
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+
+      - name: Install emsdk
+        run: |
+          if [ ! -x "$HOME/emsdk/emsdk" ]; then
+            git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          fi
+          "$HOME/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$HOME/emsdk/emsdk" activate "$EMSDK_VERSION"
+
+      - name: Fetch prebuilt dependencies
+        run: python3 scripts/fetch-deps.py
+
+      - name: Install web test dependencies
+        run: |
+          (cd tests/web && npm ci)
+          npx --yes "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium
+
+      - name: Build wasm (debug)
+        run: |
+          cmake --preset wasm-debug
+          cmake --build --preset wasm-debug
+
+      - name: Build native (debug)
+        run: |
+          cmake --preset linux-debug \
+            -DCMAKE_C_COMPILER=clang-22 \
+            -DCMAKE_CXX_COMPILER=clang++-22 \
+            -DEOS_REQUIRE_WEB_TESTS=ON
+          cmake --build --preset linux-debug
+
+      - name: Test
+        run: ctest --preset linux-debug
+
+  windows:
+    name: windows (MSVC 2026)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Cache prebuilt dependencies
+        uses: actions/cache@v4
+        with:
+          path: third_party/prebuilt
+          key: prebuilt-${{ runner.os }}-${{ hashFiles('scripts/deps.lock.json') }}
+
+      - name: Cache vcpkg
+        uses: actions/cache@v4
+        with:
+          path: C:/vcpkg-ci
+          key: vcpkg-${{ runner.os }}-${{ env.VCPKG_TAG }}
+
+      - name: Fetch prebuilt dependencies
+        run: python scripts/fetch-deps.py
+
+      # Boost and SDL3 are built once by vcpkg and cached. The tag is pinned so
+      # the package versions do not drift between runs.
+      - name: Install vcpkg dependencies
+        shell: pwsh
+        run: |
+          if (-not (Test-Path C:/vcpkg-ci/vcpkg.exe)) {
+            git clone --depth 1 --branch "$env:VCPKG_TAG" https://github.com/microsoft/vcpkg.git C:/vcpkg-ci
+            C:/vcpkg-ci/bootstrap-vcpkg.bat -disableMetrics
+          }
+          C:/vcpkg-ci/vcpkg.exe install boost-headers sdl3 --triplet x64-windows
+          Remove-Item -Recurse -Force C:/vcpkg-ci/buildtrees, C:/vcpkg-ci/packages, C:/vcpkg-ci/downloads -ErrorAction SilentlyContinue
+
+      - name: Configure
+        run: >-
+          cmake --preset windows-release
+          -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg-ci/scripts/buildsystems/vcpkg.cmake
+
+      - name: Build
+        run: cmake --build --preset windows-release
