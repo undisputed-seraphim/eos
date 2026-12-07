@@ -6,6 +6,13 @@
 #include <string_view>
 #include <utility>
 
+// Engine libraries are compiled without exceptions (enforced in CMake); fail
+// loudly if a toolchain or flag change silently re-enables them. Consumers of
+// the public headers do not define EOS_NO_EXCEPTIONS and may throw freely.
+#if defined(EOS_NO_EXCEPTIONS) && (defined(__cpp_exceptions) || defined(_CPPUNWIND))
+#error "Engine code must be built without exceptions"
+#endif
+
 namespace eos::log {
 
 enum class Level : int {

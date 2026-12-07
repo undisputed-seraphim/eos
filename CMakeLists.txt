@@ -2,6 +2,12 @@ cmake_minimum_required(VERSION 3.28)
 
 project(eos VERSION 0.1.0 LANGUAGES C CXX)
 
+if(MSVC)
+  # eos_target_defaults applies /EHsc or /EHs-c- per directory. CMake's default
+  # CXX flags carry /EHsc, so remove it here to avoid /EH overrides (D9025).
+  string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+endif()
+
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 set(CMAKE_CXX_STANDARD 23)
@@ -20,6 +26,19 @@ option(EOS_WERROR "Treat warnings in eos targets as errors" OFF)
 include(EosToolchain)
 include(EosDeps)
 
+# Private: engine libraries (see engine/CMakeLists.txt) are built without C++
+# exceptions. Samples, tools, tests and downstream users keep the default.
+function(_eos_no_exceptions target)
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /EHs-c-)
+    target_compile_definitions(${target} PRIVATE
+      _HAS_EXCEPTIONS=0 EOS_NO_EXCEPTIONS=1)
+  else()
+    target_compile_options(${target} PRIVATE -fno-exceptions)
+    target_compile_definitions(${target} PRIVATE EOS_NO_EXCEPTIONS=1)
+  endif()
+endfunction()
+
 function(eos_target_defaults target)
   target_compile_features(${target} PUBLIC cxx_std_23)
   if(MSVC)
@@ -31,17 +50,17 @@ function(eos_target_defaults target)
       target_compile_options(${target} PRIVATE -Werror)
     endif()
   endif()
-  if(NOT MSVC)
-    target_compile_options(${target} PRIVATE -fno-exceptions)
+  if(EOS_ENGINE_CODE)
+    _eos_no_exceptions(${target})
+  elseif(MSVC)
+    target_compile_options(${target} PRIVATE /EHsc)
   endif()
   set_target_properties(${target} PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN YES)
 endfunction()
 
-add_subdirectory(engine/core)
-add_subdirectory(engine/gpu)
-add_subdirectory(engine/platform/sdl3)
+add_subdirectory(engine)
 add_subdirectory(third_party/stb)
 add_subdirectory(samples/common)
 

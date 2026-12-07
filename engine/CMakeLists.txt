@@ -1,0 +1,8 @@
+# Engine libraries are built without C++ exceptions: engine failures are
+# values (see eos/core/error.h). Downstream code, samples, tools and tests are
+# free to use exceptions.
+set(EOS_ENGINE_CODE ON)
+
+add_subdirectory(core)
+add_subdirectory(gpu)
+add_subdirectory(platform/sdl3)
