@@ -41,6 +41,7 @@ if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
 
   set_tests_properties(lit_cube_native PROPERTIES
     LABELS "image;native"
+    TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")
 endif()
 
@@ -58,6 +59,7 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos-imgdiff)
 
   set_tests_properties(gltf_viewer_native PROPERTIES
     LABELS "image;native"
+    TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")
 
   add_test(NAME gltf_reload_native
@@ -74,6 +76,7 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos-imgdiff)
 
   set_tests_properties(gltf_reload_native PROPERTIES
     LABELS "image;native"
+    TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")
 endif()
 
@@ -123,6 +126,7 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
     set_tests_properties(lit_cube_web PROPERTIES
       LABELS "image;web"
       TIMEOUT 180
+      ENVIRONMENT "${_eos_web_test_env}"
       SKIP_RETURN_CODE 77)
 
     add_test(NAME gltf_viewer_web
@@ -136,6 +140,7 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
     set_tests_properties(gltf_viewer_web PROPERTIES
       LABELS "image;web"
       TIMEOUT 240
+      ENVIRONMENT "${_eos_web_test_env}"
       SKIP_RETURN_CODE 77)
 
     add_test(NAME slang_gate_web

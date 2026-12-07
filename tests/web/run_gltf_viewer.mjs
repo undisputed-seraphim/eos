@@ -1,7 +1,13 @@
 // Headless Chrome golden test for samples/01_gltf_viewer.
 import fs from 'node:fs';
 import path from 'node:path';
-import { findChrome, runImgDiff, skipCode, startServer } from './harness.mjs';
+import {
+  findChrome,
+  missingPrerequisite,
+  runImgDiff,
+  startServer,
+  watchErrors,
+} from './harness.mjs';
 
 function parseArgs() {
   const args = { out: null, updateGolden: false };
@@ -26,21 +32,18 @@ function parseArgs() {
 async function main() {
   const args = parseArgs();
   if (!fs.existsSync(args.app) || !fs.existsSync(args.root)) {
-    console.error(`missing wasm build: ${args.app}`);
-    return skipCode;
+    return missingPrerequisite(`missing wasm build: ${args.app}`);
   }
   const chrome = findChrome();
   if (!chrome) {
-    console.error('no Chrome for Testing build found; set EOS_CHROME_EXECUTABLE');
-    return skipCode;
+    return missingPrerequisite('no Chrome for Testing build found; set EOS_CHROME_EXECUTABLE');
   }
 
   let chromium;
   try {
     ({ chromium } = await import('playwright-core'));
   } catch (error) {
-    console.error(`playwright-core is not installed (${error.message})`);
-    return skipCode;
+    return missingPrerequisite(`playwright-core is not installed (${error.message})`);
   }
 
   const { child, port } = await startServer(args.root);
@@ -52,8 +55,7 @@ async function main() {
       args: ['--no-sandbox', '--disable-gpu-sandbox', '--enable-unsafe-webgpu'],
     });
     const page = await browser.newPage();
-    page.on('console', (message) => console.log(`[chrome] ${message.text()}`));
-    page.on('pageerror', (error) => console.error(`[chrome] ${error.message}`));
+    const captureErrors = watchErrors(page, 'chrome');
 
     const relative = path.relative(args.root, args.app).split(path.sep).join('/');
     await page.goto(`http://127.0.0.1:${port}/${relative}?capture=1`);
@@ -88,6 +90,19 @@ async function main() {
       '--max-delta',
       '2',
     ]);
+
+    // Also exercise the real canvas path: configure, acquire, render, present.
+    const canvasPage = await browser.newPage();
+    const canvasErrors = watchErrors(canvasPage, 'canvas');
+    await canvasPage.goto(`http://127.0.0.1:${port}/${relative}`);
+    await canvasPage.waitForFunction(() => window.eosReady === true, null, {
+      timeout: 120000,
+    });
+    await canvasPage.close();
+    if (captureErrors.length !== 0 || canvasErrors.length !== 0) {
+      console.error('WebGPU/page errors were reported');
+      return 1;
+    }
     return diff;
   } finally {
     if (browser) await browser.close();

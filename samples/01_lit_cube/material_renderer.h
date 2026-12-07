@@ -58,6 +58,8 @@ public:
 	Result<void> reloadMaterialFromFile(const std::string& path);
 	Result<void> setBaseColorTexture(const uint8_t* rgba8, uint32_t width, uint32_t height, bool srgb);
 	Result<void> setBaseColor(const eos::math::Vec4f& color);
+	// Releases GPU resources. Call before destroying the Context/device.
+	void shutdown();
 	void setObjectTransform(const eos::math::Mat4f& transform) { objectTransform_ = transform; }
 	void
 	setCamera(const eos::math::Vec3f& eye, const eos::math::Vec3f& target, float fovYRadians, float ev100 = 15.0f) {

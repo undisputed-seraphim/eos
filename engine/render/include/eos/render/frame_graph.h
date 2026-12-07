@@ -9,11 +9,7 @@
 
 #include <webgpu/webgpu_cpp.h>
 
-#include "eos/gpu/flags.h"
-
 namespace eos::render {
-
-using eos::gpu::operator|;
 
 struct TextureHandle {
 	uint32_t index = UINT32_MAX;

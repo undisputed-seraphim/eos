@@ -11,14 +11,11 @@
 
 #include "eos/core/log.h"
 #include "eos/core/math.h"
-#include "eos/gpu/flags.h"
 #include "lit_default_material.h"
 #include "lit_output_material.h"
 #include "lit_prepass_material.h"
 
 namespace eos::samples {
-
-using eos::gpu::operator|;
 
 namespace {
 
@@ -521,6 +518,56 @@ Result<void> MaterialRenderer::reloadMaterialFromFile(const std::string& path) {
 	std::ostringstream buffer;
 	buffer << file.rdbuf();
 	return reloadMaterial(buffer.str());
+}
+
+void MaterialRenderer::shutdown() {
+	pipelines_.clear();
+	frameGraph_ = eos::render::FrameGraph{};
+	materialBindGroup_ = {};
+	viewBindGroup_ = {};
+	objectBindGroup_ = {};
+	outputParamsBindGroup_ = {};
+	hdrBindGroup_ = {};
+	hdrView_ = {};
+	baseColorView_ = {};
+	baseColorTexture_ = {};
+	baseColorSampler_ = {};
+	hdrSampler_ = {};
+	viewBuffer_ = {};
+	objectBuffer_ = {};
+	materialBuffer_ = {};
+	outputBuffer_ = {};
+	vertexBuffer_ = {};
+	indexBuffer_ = {};
+	materialVertexModules_ = {};
+	materialFragmentModules_ = {};
+	outputVertexModule_ = {};
+	outputFragmentModule_ = {};
+	prepassVertexModule_ = {};
+	prepassFragmentModule_ = {};
+	viewLayout_ = {};
+	emptyLayout_ = {};
+	materialLayout_ = {};
+	objectLayout_ = {};
+	prepassViewLayout_ = {};
+	prepassObjectLayout_ = {};
+	outputGroup0Layout_ = {};
+	outputGroup1Layout_ = {};
+	materialPipelineLayout_ = {};
+	prepassPipelineLayout_ = {};
+	outputPipelineLayout_ = {};
+	materialLibrary_ = {};
+	outputLibrary_ = {};
+	prepassLibrary_ = {};
+	material_ = nullptr;
+	materialName_.clear();
+	requestedOutputFormats_.clear();
+	materialPipelinesRequested_ = false;
+	indexCount_ = 0;
+	stats_.reset();
+	upload_ = {};
+	queue_ = nullptr;
+	device_ = nullptr;
 }
 
 Result<void> MaterialRenderer::prepare(wgpu::TextureFormat targetFormat) {
