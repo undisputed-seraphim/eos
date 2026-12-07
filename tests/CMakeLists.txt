@@ -80,6 +80,11 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos-imgdiff)
     ENVIRONMENT "EOS_LOG_LEVEL=info")
 endif()
 
+# Native-only synthetic scale scene: manager path plus instanced draw stats.
+if(TARGET eos_lit_cube_renderer AND TARGET eos-imgdiff)
+  add_subdirectory(scale_scene)
+endif()
+
 option(EOS_ENABLE_WEB_TESTS "Register the Playwright/Chrome tests against the wasm build" ON)
 option(EOS_REQUIRE_WEB_TESTS "Fail instead of skipping when web test prerequisites are missing" OFF)
 set(EOS_WASM_BUILD_DIR "${CMAKE_SOURCE_DIR}/build/wasm-debug" CACHE PATH

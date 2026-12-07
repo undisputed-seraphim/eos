@@ -1,0 +1,230 @@
+#include <charconv>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+#include <webgpu/webgpu_cpp.h>
+
+#include "capture.h"
+#include "eos/core/log.h"
+#include "eos/core/math.h"
+#include "eos/gpu/context.h"
+#include "eos/render/scene.h"
+#include "material_renderer.h"
+
+namespace {
+
+constexpr const char* kLogger = "eos.tests.scale_scene";
+constexpr uint32_t kGridSize = 8;
+constexpr float kSpacing = 1.25f;
+constexpr float kCubeScale = 0.8f;
+
+struct Options {
+	std::string_view output = "scale_scene.png";
+	uint32_t width = 512;
+	uint32_t height = 512;
+};
+
+bool parseU32(std::string_view text, uint32_t& out) {
+	const auto* begin = text.data();
+	const auto* end = text.data() + text.size();
+	const auto result = std::from_chars(begin, end, out);
+	return result.ec == std::errc{} && result.ptr == end;
+}
+
+bool parseArgs(int argc, char** argv, Options& options) {
+	for (int i = 1; i < argc; ++i) {
+		const std::string_view arg = argv[i];
+		if (arg == "--output" && i + 1 < argc) {
+			options.output = argv[++i];
+		} else if (arg == "--width" && i + 1 < argc) {
+			if (!parseU32(argv[++i], options.width))
+				return false;
+		} else if (arg == "--height" && i + 1 < argc) {
+			if (!parseU32(argv[++i], options.height))
+				return false;
+		} else {
+			std::fprintf(stderr, "unknown argument: %.*s\n", static_cast<int>(arg.size()), arg.data());
+			return false;
+		}
+	}
+	return options.width > 0 && options.height > 0;
+}
+
+// A deterministic grid of cube instances. Object count and depth complexity
+// are what the M2 shadow and clustered-light work needs to exercise.
+void buildScene(eos::render::Scene& scene) {
+	scene.clear();
+	scene.camera.position = {13.0f, 10.0f, 17.0f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.camera.fovYRadians = eos::math::radians(45.0f);
+	scene.camera.ev100 = 14.0f;
+
+	scene.light.direction = {0.6f, 0.8f, 0.5f};
+	scene.light.color = {1.0f, 0.96f, 0.9f};
+	scene.light.illuminance = 100000.0f;
+
+	const float offset = (static_cast<float>(kGridSize) - 1.0f) * kSpacing * 0.5f;
+	const eos::math::Mat4f scale = eos::math::scaleMatrix({kCubeScale, kCubeScale, kCubeScale});
+	for (uint32_t z = 0; z < kGridSize; ++z) {
+		for (uint32_t y = 0; y < kGridSize; ++y) {
+			for (uint32_t x = 0; x < kGridSize; ++x) {
+				const eos::math::Vec3f position{
+					static_cast<float>(x) * kSpacing - offset,
+					static_cast<float>(y) * kSpacing - offset,
+					static_cast<float>(z) * kSpacing - offset,
+				};
+				const eos::render::Entity entity = scene.create();
+				scene.transforms().setLocal(entity, eos::math::translationMatrix(position) * scale);
+				scene.renderables().add(entity, {.mesh = 0, .material = 0});
+			}
+		}
+	}
+}
+
+bool checkStats(const eos::gpu::FrameStats& stats, uint32_t itemCount) {
+	const uint32_t expectedInstances = itemCount * 2; // prepass and forward
+	const bool ok = stats.passes == 3 && stats.draws == 3 && stats.instances == expectedInstances &&
+					stats.bindGroups == 7 && stats.pipelineBinds == 3;
+	if (!ok) {
+		std::fprintf(
+			stderr,
+			"scale stats mismatch: passes=%u draws=%u instances=%u (expected %u) bindGroups=%u "
+			"pipelineBinds=%u\n",
+			stats.passes,
+			stats.draws,
+			stats.instances,
+			expectedInstances,
+			stats.bindGroups,
+			stats.pipelineBinds);
+	}
+	return ok;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+	Options options;
+	if (!parseArgs(argc, argv, options)) {
+		std::fprintf(stderr, "usage: eos_scale_scene_test [--output FILE] [--width N] [--height N]\n");
+		return 2;
+	}
+
+	eos::log::initFromEnvironment();
+
+	wgpu::Instance instance = eos::gpu::Context::createInstance("eos-scale-scene");
+	eos::gpu::Context context;
+	context.begin(instance);
+	context.wait();
+	if (!context.ready()) {
+		std::fprintf(
+			stderr, "gpu context failed: %s\n", context.error() ? context.error()->message.c_str() : "unknown error");
+		return 1;
+	}
+
+	wgpu::TextureDescriptor targetDescriptor{};
+	targetDescriptor.label = "scale scene output";
+	targetDescriptor.size = {options.width, options.height, 1};
+	targetDescriptor.format = wgpu::TextureFormat::RGBA8Unorm;
+	targetDescriptor.usage = static_cast<wgpu::TextureUsage>(
+		static_cast<uint64_t>(wgpu::TextureUsage::RenderAttachment) |
+		static_cast<uint64_t>(wgpu::TextureUsage::CopySrc));
+	wgpu::Texture target = context.device().CreateTexture(&targetDescriptor);
+	wgpu::TextureView view = target.CreateView();
+
+	eos::samples::MaterialRenderer renderer;
+	if (auto result = renderer.initialize(context); !result) {
+		std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	auto cube = eos::samples::makeCubeMesh();
+	if (auto result = renderer.setMesh(cube.vertices, cube.indices); !result) {
+		std::fprintf(stderr, "mesh setup failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	// A flat albedo keeps the scale golden free of checker moire; the lit cube
+	// sample still exercises the procedural checker at close range.
+	const uint8_t white[4] = {255, 255, 255, 255};
+	if (auto result = renderer.setBaseColorTexture(white, 1, 1, true); !result) {
+		std::fprintf(stderr, "texture setup failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	if (auto result = renderer.setBaseColor({1.0f, 0.6f, 0.45f, 1.0f}); !result) {
+		std::fprintf(stderr, "material setup failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+
+	eos::render::Scene scene;
+	buildScene(scene);
+	renderer.setCamera(scene.camera);
+	renderer.setLight(scene.light);
+	if (auto result = renderer.setRenderItems(scene.buildRenderItems()); !result) {
+		std::fprintf(stderr, "render item setup failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	if (auto result = renderer.prepare(wgpu::TextureFormat::RGBA8Unorm); !result) {
+		std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+
+	const auto pipelineDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while (!renderer.ready(wgpu::TextureFormat::RGBA8Unorm) && std::chrono::steady_clock::now() < pipelineDeadline) {
+		context.poll();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	if (!renderer.ready(wgpu::TextureFormat::RGBA8Unorm)) {
+		std::fprintf(stderr, "pipelines did not become ready\n");
+		return 1;
+	}
+
+	if (auto result = renderer.render(view, wgpu::TextureFormat::RGBA8Unorm, options.width, options.height); !result) {
+		std::fprintf(stderr, "render failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	renderer.stats().log(kLogger);
+	if (!checkStats(renderer.stats(), static_cast<uint32_t>(scene.renderables().size())))
+		return 1;
+
+	std::vector<uint8_t> png;
+	bool done = false;
+	eos::samples::captureToPng(
+		context.device(), context.queue(), target, options.width, options.height, [&](std::vector<uint8_t> bytes) {
+			png = std::move(bytes);
+			done = true;
+		});
+
+	const auto captureDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while (!done && std::chrono::steady_clock::now() < captureDeadline) {
+		context.poll();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	if (!done || png.empty()) {
+		std::fprintf(stderr, "readback failed\n");
+		return 1;
+	}
+
+	std::ofstream file(std::string(options.output), std::ios::binary);
+	if (!file) {
+		std::fprintf(stderr, "could not open %.*s\n", static_cast<int>(options.output.size()), options.output.data());
+		return 1;
+	}
+	file.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+	if (!file) {
+		std::fprintf(stderr, "failed to write %.*s\n", static_cast<int>(options.output.size()), options.output.data());
+		return 1;
+	}
+
+	std::printf(
+		"wrote %.*s (%ux%u, %u instances)\n",
+		static_cast<int>(options.output.size()),
+		options.output.data(),
+		options.width,
+		options.height,
+		static_cast<uint32_t>(scene.renderables().size()));
+	return 0;
+}
