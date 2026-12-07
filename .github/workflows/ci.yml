@@ -79,6 +79,12 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
 
+      - name: Cache test assets
+        uses: actions/cache@v4
+        with:
+          path: tests/assets
+          key: assets-${{ runner.os }}-${{ hashFiles('scripts/fetch-assets.py') }}
+
       - name: Install emsdk
         run: |
           if [ ! -x "$HOME/emsdk/emsdk" ]; then
@@ -89,6 +95,9 @@ jobs:
 
       - name: Fetch prebuilt dependencies
         run: python3 scripts/fetch-deps.py
+
+      - name: Fetch test assets
+        run: python3 scripts/fetch-assets.py
 
       - name: Install web test dependencies
         run: |
@@ -142,7 +151,7 @@ jobs:
             git clone --depth 1 --branch "$env:VCPKG_TAG" https://github.com/microsoft/vcpkg.git C:/vcpkg-ci
             C:/vcpkg-ci/bootstrap-vcpkg.bat -disableMetrics
           }
-          C:/vcpkg-ci/vcpkg.exe install boost-headers sdl3 --triplet x64-windows
+          C:/vcpkg-ci/vcpkg.exe install boost-headers sdl3 quill --triplet x64-windows
           Remove-Item -Recurse -Force C:/vcpkg-ci/buildtrees, C:/vcpkg-ci/packages, C:/vcpkg-ci/downloads -ErrorAction SilentlyContinue
 
       - name: Configure
