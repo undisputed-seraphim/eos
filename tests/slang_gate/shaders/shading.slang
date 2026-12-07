@@ -9,7 +9,7 @@
 struct eosMaterial { int version; int featureLevel; };
 
 [__AttributeUsage(_AttributeTargets.Struct)]
-struct eosPass { int queue; int stencil; };
+struct eosPass { int queue; int stencil; string pass; };
 
 interface IShadingModel {
     associatedtype Surface;
@@ -46,7 +46,7 @@ struct LightSample {
     float pad0;
 };
 
-[eosPass(2000, 4)]
+[eosPass(2000, 4, "opaque")]
 struct Params {
     float4x4 viewProj;
     LightSample key;
@@ -106,4 +106,35 @@ float4 fsMain(VertexOut input) : SV_Target {
     float3 lit = shade(model, n) * params.key.color * params.key.intensity;
     float3 c = (lit + tex.rgb * params.baseColor.rgb) * kGain;
     return float4(linearToSrgb(c), 1.0);
+}
+
+
+// Second generic entry point, specialized through slangc's -specialize path.
+// This exercises the mechanism the material compiler will use for variants,
+// separate from the EOS_MODEL preprocessor selection above.
+interface IScalarModel {
+    float3 apply(float3 n);
+};
+
+struct SpecCel : IScalarModel {
+    float3 apply(float3 n) {
+        return floor(saturate(n.x) * 3.0) * 0.3333;
+    }
+};
+
+struct SpecPbr : IScalarModel {
+    float3 apply(float3 n) {
+        return saturate(n.x);
+    }
+};
+
+float3 shadeScalar<T : IScalarModel>(T model, float3 n) {
+    return model.apply(n);
+}
+
+[shader("fragment")]
+float4 fsSpecialized<T : IScalarModel>(VertexOut input) : SV_Target {
+    T model;
+    float3 c = shadeScalar(model, float3(input.uv, 1.0));
+    return float4(c, 1.0);
 }

@@ -56,4 +56,26 @@ export function runImgDiff(imgdiff, actual, golden, extra = []) {
   return proc.status ?? 1;
 }
 
+export function watchErrors(page, label) {
+  const errors = [];
+  page.on('pageerror', (error) => {
+    errors.push(error.message);
+    console.error(`[${label}] ${error.message}`);
+  });
+  page.on('console', (message) => {
+    const text = message.text();
+    console.log(`[${label}] ${text}`);
+    if (text.startsWith('[E]')) {
+      errors.push(text);
+    } else if (
+      message.type() === 'error' &&
+      !text.startsWith('[') &&
+      !text.includes('Failed to load resource')
+    ) {
+      errors.push(text);
+    }
+  });
+  return errors;
+}
+
 export const skipCode = 77;

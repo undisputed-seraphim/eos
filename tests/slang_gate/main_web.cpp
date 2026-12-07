@@ -16,6 +16,11 @@ EM_JS(int, eos_variant, (), {
   return value === '1' ? 1 : 0;
 });
 
+EM_JS(double, eos_gain, (), {
+  const value = parseFloat(new URLSearchParams(location.search).get('gain'));
+  return Number.isFinite(value) ? value : 1.0;
+});
+
 EM_JS(void, eos_publish_capture, (const unsigned char* data, int size), {
   let binary = "";
   const chunk = 0x8000;
@@ -41,6 +46,7 @@ struct State {
 	eos::slang_gate::GateRenderer renderer;
 	wgpu::Texture target;
 	uint32_t variant = 0;
+	float gain = 1.0f;
 	bool started = false;
 	bool done = false;
 };
@@ -78,7 +84,8 @@ void tick(void* userdata) {
 		state->target = state->context.device().CreateTexture(&descriptor);
 		wgpu::TextureView view = state->target.CreateView();
 
-		if (auto result = state->renderer.render(state->variant, view, wgpu::TextureFormat::RGBA8Unorm, 256, 256);
+		if (auto result =
+				state->renderer.render(state->variant, view, wgpu::TextureFormat::RGBA8Unorm, 256, 256, state->gain);
 			!result) {
 			eos_publish_error(result.error().message.c_str());
 			emscripten_cancel_main_loop();
@@ -92,7 +99,9 @@ void tick(void* userdata) {
 			256,
 			256,
 			[state](std::vector<uint8_t> png) {
-				if (png.empty()) {
+				if (state->context.errorCount() != 0) {
+					eos_publish_error("WebGPU reported validation/device errors");
+				} else if (png.empty()) {
 					eos_publish_error("readback returned no pixels");
 				} else {
 					eos_publish_capture(png.data(), static_cast<int>(png.size()));
@@ -114,6 +123,7 @@ int main() {
 
 	static State state;
 	state.variant = static_cast<uint32_t>(eos_variant());
+	state.gain = static_cast<float>(eos_gain());
 	state.instance = eos::gpu::Context::createInstance("eos-slang-gate-web");
 	state.context.begin(state.instance);
 	emscripten_set_main_loop_arg(&tick, &state, 0, false);

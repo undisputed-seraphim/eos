@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <optional>
 #include <string_view>
 
@@ -32,10 +34,13 @@ public:
 		// (D3D12 on Windows, Vulkan on Linux). The Windows build defaults to
 		// Vulkan; EOS_GPU_BACKEND overrides it at runtime. Ignored on the web.
 		wgpu::BackendType backend = wgpu::BackendType::Undefined;
+		// Adapter selection can be constrained to a surface so hybrid/multi-GPU
+		// systems pick a device that can actually present to it.
+		wgpu::Surface compatibleSurface = nullptr;
 	};
 
 	Context() = default;
-	~Context() = default;
+	~Context();
 	Context(const Context&) = delete;
 	Context& operator=(const Context&) = delete;
 
@@ -44,6 +49,11 @@ public:
 
 	void begin(const wgpu::Instance& instance, const Options& options);
 	void begin(const wgpu::Instance& instance) { begin(instance, Options{}); }
+
+	// Releases the device, queue and adapter. Call after renderers and surfaces
+	// have been destroyed; the app object should still be alive so callbacks can
+	// safely observe device destruction.
+	void reset();
 
 	// Native only: pump Dawn callbacks. Safe to call on the web (no-op).
 	void poll();
@@ -60,6 +70,7 @@ public:
 	[[nodiscard]] const wgpu::Device& device() const noexcept { return device_; }
 	[[nodiscard]] const wgpu::Queue& queue() const noexcept { return queue_; }
 	[[nodiscard]] const Capabilities& capabilities() const noexcept { return capabilities_; }
+	[[nodiscard]] uint32_t errorCount() const noexcept { return errorCount_.load(std::memory_order_relaxed); }
 
 private:
 	void requestAdapter();
@@ -84,6 +95,7 @@ private:
 	Capabilities capabilities_;
 	ContextState state_ = ContextState::Idle;
 	std::optional<Error> error_;
+	std::atomic<uint32_t> errorCount_{0};
 };
 
 } // namespace eos::gpu

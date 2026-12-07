@@ -15,6 +15,23 @@ if(NOT EOS_DAWN_ROOT)
   set(EOS_DAWN_ROOT "${EOS_PREBUILT_ROOT}/${EOS_DAWN_REL}")
 endif()
 
+if(NOT EOS_TINT_EXECUTABLE)
+  if(WIN32)
+    set(_eos_tint_default "${EOS_DAWN_ROOT}/bin/tint.exe")
+  else()
+    set(_eos_tint_default "${EOS_DAWN_ROOT}/bin/tint")
+  endif()
+  set(EOS_TINT_EXECUTABLE "${_eos_tint_default}" CACHE FILEPATH
+      "Tint executable from the prebuilt Dawn package")
+endif()
+if(NOT EXISTS "${EOS_TINT_EXECUTABLE}")
+  message(FATAL_ERROR
+    "tint was not found.\n"
+    "  expected: ${EOS_TINT_EXECUTABLE}\n"
+    "  set -DEOS_TINT_EXECUTABLE to a host tint (required for iOS cross builds)\n"
+    "  or run: python3 scripts/fetch-deps.py")
+endif()
+
 if(EMSCRIPTEN)
   if(NOT EOS_EMDAWNWEBGPU_REL)
     message(FATAL_ERROR
@@ -43,23 +60,6 @@ if(EMSCRIPTEN)
     "--use-port=${EOS_EMDAWNWEBGPU_ROOT}/emdawnwebgpu.port.py")
   add_library(eos::dawn ALIAS eos_dawn)
   return()
-endif()
-
-if(NOT EOS_TINT_EXECUTABLE)
-  if(WIN32)
-    set(_eos_tint_default "${EOS_DAWN_ROOT}/bin/tint.exe")
-  else()
-    set(_eos_tint_default "${EOS_DAWN_ROOT}/bin/tint")
-  endif()
-  set(EOS_TINT_EXECUTABLE "${_eos_tint_default}" CACHE FILEPATH
-      "Tint executable from the prebuilt Dawn package")
-endif()
-if(NOT EXISTS "${EOS_TINT_EXECUTABLE}")
-  message(FATAL_ERROR
-    "tint was not found.\n"
-    "  expected: ${EOS_TINT_EXECUTABLE}\n"
-    "  set -DEOS_TINT_EXECUTABLE to a host tint (required for iOS cross builds)\n"
-    "  or run: python3 scripts/fetch-deps.py")
 endif()
 
 if(EOS_DAWN_HEADERS_REL)

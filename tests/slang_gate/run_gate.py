@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
 from textwrap import dedent
@@ -45,6 +44,52 @@ def find_parameter(reflection: dict, name: str) -> dict:
     raise GateError(f"reflection is missing parameter {name!r}")
 
 
+def used_bindings(reflection: dict) -> dict[str, bool]:
+    entry = reflection["entryPoints"][0]
+    return {
+        binding["name"]: bool(binding.get("binding", {}).get("used"))
+        for binding in entry.get("bindings", [])
+    }
+
+
+def check_stage_usage(vertex_reflection: dict, fragment_reflection: dict) -> None:
+    vertex = used_bindings(vertex_reflection)
+    fragment = used_bindings(fragment_reflection)
+    require(vertex.get("params") is True, "params is not used in the vertex stage")
+    require(fragment.get("params") is True, "params is not used in the fragment stage")
+    require(vertex.get("albedoTex") is not True, "albedoTex is used in the vertex stage")
+    require(vertex.get("albedoSampler") is not True, "albedoSampler is used in the vertex stage")
+    require(fragment.get("albedoTex") is True, "albedoTex is not used in the fragment stage")
+    require(fragment.get("albedoSampler") is True, "albedoSampler is not used in the fragment stage")
+    require(fragment.get("kGain") is True, "kGain is not used in the fragment stage")
+
+
+def compile_specialized(
+    slangc: str, tint: str, shader: str, out_dir: str, type_name: str
+) -> str:
+    path = os.path.join(out_dir, f"fsSpecialized_{type_name}.wgsl")
+    run(
+        [
+            slangc,
+            shader,
+            "-target",
+            "wgsl",
+            "-entry",
+            "fsSpecialized",
+            "-stage",
+            "fragment",
+            "-specialize",
+            type_name,
+            "-DEOS_MODEL=0",
+            "-o",
+            path,
+        ]
+    )
+    run([tint, path])
+    with open(path, "r", encoding="utf-8") as handle:
+        return handle.read()
+
+
 def field_by_name(fields: list[dict], name: str) -> dict:
     for field in fields:
         if field.get("name") == name:
@@ -57,7 +102,6 @@ def compile_entry(
 ) -> tuple[str, dict, str]:
     stem = f"{entry}_{model}"
     wgsl_path = os.path.join(out_dir, f"{stem}.wgsl")
-    raw_path = os.path.join(out_dir, f"{stem}.raw.wgsl")
     reflection_path = os.path.join(out_dir, f"{stem}.json")
     run(
         [
@@ -76,24 +120,13 @@ def compile_entry(
             f"-DEOS_MODEL={model}",
         ]
     )
-    with open(wgsl_path, "r", encoding="utf-8") as handle:
-        raw = handle.read()
-    with open(raw_path, "w", encoding="utf-8") as handle:
-        handle.write(raw)
-
-    # Slang emits `@id(N)` on overrides for Vulkan specialization constants.
-    # Dawn (and therefore Chrome) does not resolve pipeline constants by name
-    # when @id is present, so strip the attribute for the WGSL path. This is an
-    # M0.9 finding, not a workaround we expect to keep forever.
-    sanitized = re.sub(r"@id\(\d+\)\s+", "", raw)
-    with open(wgsl_path, "w", encoding="utf-8") as handle:
-        handle.write(sanitized)
-
     # Tint is the same validator/front-end Chrome uses.
     run([tint, wgsl_path])
     with open(reflection_path, "r", encoding="utf-8") as handle:
         reflection = json.load(handle)
-    return sanitized, reflection, raw
+    with open(wgsl_path, "r", encoding="utf-8") as handle:
+        wgsl = handle.read()
+    return wgsl, reflection
 
 
 def attribute(owner: dict, name: str) -> list | None:
@@ -119,7 +152,7 @@ def extract_layout(fragment_reflection: dict) -> dict:
 
     params_type = params["type"]["elementType"]
     require(
-        attribute(params_type, "eosPass") == [2000, 4],
+        attribute(params_type, "eosPass") == [2000, 4, "opaque"],
         "eosPass user attribute did not survive on the Params struct",
     )
 
@@ -256,12 +289,13 @@ def main() -> int:
         layout = None
 
         for model in (0, 1):
-            vs_wgsl, _, _ = compile_entry(
+            vs_wgsl, vs_reflection = compile_entry(
                 args.slangc, args.tint, args.shader, args.out, "vsMain", "vertex", model
             )
-            fs_wgsl, fs_reflection, fs_raw = compile_entry(
+            fs_wgsl, fs_reflection = compile_entry(
                 args.slangc, args.tint, args.shader, args.out, "fsMain", "fragment", model
             )
+            check_stage_usage(vs_reflection, fs_reflection)
             vertex_wgsl.append(vs_wgsl)
             fragment_wgsl.append(fs_wgsl)
 
@@ -278,17 +312,24 @@ def main() -> int:
                 f"variant {model} fragment lost its texture/sampler bindings",
             )
             require(
-                "@id(0) override" in fs_raw,
-                f"variant {model} did not emit an @id override constant",
-            )
-            require(
-                "override kGain_0" in fs_wgsl,
-                f"variant {model} lost its override after @id stripping",
+                "@id(0) override kGain_0" in fs_wgsl,
+                f"variant {model} did not emit the expected @id override constant",
             )
 
         require(
             fragment_wgsl[0] != fragment_wgsl[1],
             "the two models produced identical fragment code",
+        )
+
+        specialized_cel = compile_specialized(
+            args.slangc, args.tint, args.shader, args.out, "SpecCel"
+        )
+        specialized_pbr = compile_specialized(
+            args.slangc, args.tint, args.shader, args.out, "SpecPbr"
+        )
+        require(
+            specialized_cel != specialized_pbr,
+            "Slang -specialize produced identical WGSL for both models",
         )
 
         header_path = os.path.join(args.out, "slang_gate_generated.h")
@@ -298,11 +339,9 @@ def main() -> int:
             "layout": layout,
             "checks": "passed",
             "variants": 2,
-            "override_id_stripped": True,
-            "note": (
-                "Slang emits @id(0); Dawn/Chrome key overrides by name, "
-                "so @id is stripped for WGSL."
-            ),
+            "specialized_variants": 2,
+            "override_key": "0",
+            "note": "Overrides with @id(N) are keyed by the decimal id in WebGPU.",
         }
         with open(os.path.join(args.out, "report.json"), "w", encoding="utf-8") as handle:
             json.dump(report, handle, indent=2)
@@ -313,8 +352,7 @@ def main() -> int:
         print(
             "slang gate: PASS "
             f"(group {layout['bind_group']}, params {layout['params_size']} bytes, "
-            "2 models, attributes + override + reflection verified; "
-            "note: Slang @id(0) stripped for WGSL)"
+            "2 models, stage visibility, specialization, attributes + override verified)"
         )
         return 0
     except GateError as error:

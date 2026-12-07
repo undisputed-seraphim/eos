@@ -1,7 +1,9 @@
 #include <charconv>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -19,6 +21,7 @@ struct Options {
 	uint32_t variant = 0;
 	uint32_t width = 256;
 	uint32_t height = 256;
+	float gain = 1.0f;
 	std::string_view output = "slang_gate.png";
 };
 
@@ -27,6 +30,17 @@ bool parseU32(std::string_view text, uint32_t& out) {
 	const auto* end = text.data() + text.size();
 	const auto result = std::from_chars(begin, end, out);
 	return result.ec == std::errc{} && result.ptr == end;
+}
+
+bool parseFloat(std::string_view text, float& out) {
+	std::string copy(text);
+	char* end = nullptr;
+	const float value = std::strtof(copy.c_str(), &end);
+	if (end == copy.c_str() || *end != '\0') {
+		return false;
+	}
+	out = value;
+	return true;
 }
 
 bool parseArgs(int argc, char** argv, Options& options) {
@@ -43,6 +57,10 @@ bool parseArgs(int argc, char** argv, Options& options) {
 				return false;
 		} else if (arg == "--output" && i + 1 < argc) {
 			options.output = argv[++i];
+		} else if (arg == "--gain" && i + 1 < argc) {
+			if (!parseFloat(argv[++i], options.gain)) {
+				return false;
+			}
 		} else {
 			return false;
 		}
@@ -57,7 +75,7 @@ int main(int argc, char** argv) {
 	if (!parseArgs(argc, argv, options)) {
 		std::fprintf(
 			stderr,
-			"usage: eos_slang_gate [--variant 0|1] [--output FILE] "
+			"usage: eos_slang_gate [--variant 0|1] [--gain G] [--output FILE] "
 			"[--width N] [--height N]\n");
 		return 2;
 	}
@@ -90,8 +108,8 @@ int main(int argc, char** argv) {
 	wgpu::Texture target = context.device().CreateTexture(&targetDescriptor);
 	wgpu::TextureView view = target.CreateView();
 
-	if (auto result =
-			renderer.render(options.variant, view, wgpu::TextureFormat::RGBA8Unorm, options.width, options.height);
+	if (auto result = renderer.render(
+			options.variant, view, wgpu::TextureFormat::RGBA8Unorm, options.width, options.height, options.gain);
 		!result) {
 		std::fprintf(stderr, "gate render failed: %s\n", result.error().message.c_str());
 		return 1;
@@ -114,6 +132,10 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "readback failed\n");
 		return 1;
 	}
+	if (context.errorCount() != 0) {
+		std::fprintf(stderr, "WebGPU reported %u error(s)\n", context.errorCount());
+		return 1;
+	}
 
 	std::ofstream file{std::string(options.output), std::ios::binary};
 	if (!file) {
@@ -127,10 +149,11 @@ int main(int argc, char** argv) {
 	}
 
 	std::printf(
-		"wrote %.*s (variant %u, %ux%u)\n",
+		"wrote %.*s (variant %u, gain %.3f, %ux%u)\n",
 		static_cast<int>(options.output.size()),
 		options.output.data(),
 		options.variant,
+		static_cast<double>(options.gain),
 		options.width,
 		options.height);
 	return 0;

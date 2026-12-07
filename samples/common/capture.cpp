@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "eos/core/log.h"
+#include "eos/gpu/callback.h"
 #include "stb_image_write.h"
 
 namespace eos::samples {
@@ -62,7 +63,7 @@ void captureToPng(
 		wgpu::MapMode::Read,
 		0,
 		bufferSize,
-		wgpu::CallbackMode::AllowSpontaneous,
+		eos::gpu::callbackMode(),
 		[buffer, done = std::move(done), width, height, alignedBytesPerRow](
 			wgpu::MapAsyncStatus status, wgpu::StringView) {
 			if (status != wgpu::MapAsyncStatus::Success) {

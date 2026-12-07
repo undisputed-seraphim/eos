@@ -24,6 +24,10 @@ const mime = new Map([
 const server = http.createServer((request, response) => {
   const url = new URL(request.url ?? '/', 'http://localhost');
   const relative = decodeURIComponent(url.pathname);
+  if (relative === '/favicon.ico') {
+    response.writeHead(204).end();
+    return;
+  }
   const file = path.resolve(root, '.' + relative);
   if (!file.startsWith(root + path.sep) && file !== root) {
     response.writeHead(403).end('forbidden');

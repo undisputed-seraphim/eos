@@ -106,6 +106,10 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "readback failed\n");
 		return 1;
 	}
+	if (context.errorCount() != 0) {
+		std::fprintf(stderr, "WebGPU reported %u error(s)\n", context.errorCount());
+		return 1;
+	}
 
 	std::ofstream file(std::string(options.output), std::ios::binary);
 	if (!file) {

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "eos/core/log.h"
+#include "eos/gpu/callback.h"
 
 #ifndef __EMSCRIPTEN__
 #include <dawn/native/DawnNative.h>
@@ -66,6 +67,7 @@ constexpr const char* kLogger = "eos.gpu";
 	return "default";
 }
 
+#if defined(_WIN32)
 [[nodiscard]] wgpu::BackendType parseBackendName(std::string_view name) noexcept {
 	if (name == "vulkan" || name == "vk") {
 		return wgpu::BackendType::Vulkan;
@@ -90,6 +92,8 @@ constexpr const char* kLogger = "eos.gpu";
 	}
 	return wgpu::BackendType::Undefined;
 }
+
+#endif
 
 // The prebuilt Dawn package is linked on Windows with both D3D12 and Vulkan.
 // Prefer Vulkan by default: Tint emits SPIR-V directly, so no runtime HLSL
@@ -307,6 +311,24 @@ void Context::begin(const wgpu::Instance& instance, const Options& options) {
 	requestAdapter();
 }
 
+Context::~Context() { reset(); }
+
+void Context::reset() {
+	// The queue must go before the device, and external device holders
+	// (renderers, surface configurations) must be released by the caller first.
+	queue_ = nullptr;
+	device_ = nullptr;
+	adapter_ = nullptr;
+	instance_ = nullptr;
+	capabilities_ = {};
+	state_ = ContextState::Idle;
+	error_.reset();
+	errorCount_.store(0, std::memory_order_relaxed);
+	options_ = {};
+	requestedBackend_ = wgpu::BackendType::Undefined;
+	fallbackAttempted_ = false;
+}
+
 void Context::requestAdapter() {
 	wgpu::RequestAdapterOptions request{};
 	request.powerPreference = options_.powerPreference;
@@ -314,6 +336,7 @@ void Context::requestAdapter() {
 	// The engine targets WebGPU Core, not Compatibility mode. On Vulkan this
 	// means Vulkan 1.1-class hardware; older adapters are not accepted.
 	request.featureLevel = wgpu::FeatureLevel::Core;
+	request.compatibleSurface = options_.compatibleSurface;
 
 	EOS_LOG_DEBUG(kLogger, "requesting {} adapter", backendName(requestedBackend_));
 #if !defined(__EMSCRIPTEN__)
@@ -322,7 +345,7 @@ void Context::requestAdapter() {
 
 	instance_.RequestAdapter(
 		&request,
-		wgpu::CallbackMode::AllowSpontaneous,
+		callbackMode(),
 		[this](wgpu::RequestAdapterStatus status, wgpu::Adapter adapter, wgpu::StringView message) {
 			onAdapterReady(status, std::move(adapter), message);
 		});
@@ -352,6 +375,10 @@ void Context::onAdapterReady(wgpu::RequestAdapterStatus status, wgpu::Adapter ad
 		fail("requestAdapter", viewOf(message));
 		return;
 	}
+	if (!Capabilities::adapterMeetsCoreFloor(adapter)) {
+		fail("adapter", "does not meet the WebGPU Core minimum limits (Vulkan 1.1+ required)");
+		return;
+	}
 	adapter_ = std::move(adapter);
 	state_ = ContextState::RequestingDevice;
 
@@ -367,11 +394,11 @@ void Context::requestDevice() {
 	wgpu::DeviceDescriptor descriptor{};
 	descriptor.label = "eos device";
 	descriptor.SetUncapturedErrorCallback(&Context::onUncapturedError, this);
-	descriptor.SetDeviceLostCallback(wgpu::CallbackMode::AllowSpontaneous, &Context::onDeviceLost, this);
+	descriptor.SetDeviceLostCallback(callbackMode(), &Context::onDeviceLost, this);
 
 	adapter_.RequestDevice(
 		&descriptor,
-		wgpu::CallbackMode::AllowSpontaneous,
+		callbackMode(),
 		[this](wgpu::RequestDeviceStatus status, wgpu::Device device, wgpu::StringView message) {
 			onDeviceReady(status, std::move(device), message);
 		});
@@ -384,7 +411,7 @@ void Context::onDeviceReady(wgpu::RequestDeviceStatus status, wgpu::Device devic
 	}
 	device_ = std::move(device);
 	queue_ = device_.GetQueue();
-	capabilities_ = Capabilities::query(adapter_);
+	capabilities_ = Capabilities::query(device_);
 	capabilities_.log(kLogger);
 
 	if (!capabilities_.coreLimits) {
@@ -425,6 +452,9 @@ void Context::fail(std::string_view what, std::string_view detail) {
 
 void Context::onUncapturedError(const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView message, Context* self) {
 	const std::string_view text = viewOf(message);
+	if (self) {
+		self->errorCount_.fetch_add(1, std::memory_order_relaxed);
+	}
 	if (type == wgpu::ErrorType::Validation) {
 		EOS_LOG_ERROR("eos.gpu.validation", "{}", text);
 	} else if (type == wgpu::ErrorType::OutOfMemory) {
@@ -449,6 +479,7 @@ void Context::onDeviceLost(
 	}
 	EOS_LOG_ERROR(kLogger, "device lost: {}", text);
 	if (self) {
+		self->errorCount_.fetch_add(1, std::memory_order_relaxed);
 		self->fail("device lost", text);
 	}
 }

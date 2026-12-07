@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstring>
+#include <string>
 #include <string_view>
 
 #include "eos/core/log.h"
@@ -196,14 +197,17 @@ Result<void> GateRenderer::initialize(const gpu::Context& context) {
 	return {};
 }
 
-Result<void> GateRenderer::ensurePipelines(wgpu::TextureFormat format) {
-	if (pipelineFormat_ == format && pipelines_[0]) {
+Result<void> GateRenderer::ensurePipelines(wgpu::TextureFormat format, float gainValue) {
+	if (pipelineFormat_ == format && pipelineGain_ == gainValue && pipelines_[0]) {
 		return {};
 	}
 
+	// Slang emits `@id(0) override kGain_0`; WebGPU keys an override with @id
+	// by its decimal id, not by the mangled WGSL name.
+	const std::string gainKey = std::to_string(kGainOverrideId);
 	wgpu::ConstantEntry gain{};
-	gain.key = "kGain_0";
-	gain.value = 1.0;
+	gain.key = std::string_view(gainKey);
+	gain.value = gainValue;
 
 	for (uint32_t variant = 0; variant < 2; ++variant) {
 		wgpu::ColorTargetState target{};
@@ -231,6 +235,7 @@ Result<void> GateRenderer::ensurePipelines(wgpu::TextureFormat format) {
 		pipelines_[variant] = device_.CreateRenderPipeline(&descriptor);
 	}
 	pipelineFormat_ = format;
+	pipelineGain_ = gainValue;
 	return {};
 }
 
@@ -239,7 +244,8 @@ Result<void> GateRenderer::render(
 	const wgpu::TextureView& target,
 	wgpu::TextureFormat format,
 	uint32_t width,
-	uint32_t height) {
+	uint32_t height,
+	float gain) {
 	(void)width;
 	(void)height;
 	if (!device_ || !target) {
@@ -248,7 +254,7 @@ Result<void> GateRenderer::render(
 	if (variant > 1) {
 		return makeError("gate variant must be 0 or 1", "eos.slang_gate");
 	}
-	if (auto result = ensurePipelines(format); !result) {
+	if (auto result = ensurePipelines(format, gain); !result) {
 		return result;
 	}
 

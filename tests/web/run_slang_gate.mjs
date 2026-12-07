@@ -1,7 +1,7 @@
-// Headless Chrome test for the M0.9 Slang gate shader.
+// Headless Chrome test for the Slang gate shader.
 import fs from 'node:fs';
 import path from 'node:path';
-import { findChrome, runImgDiff, skipCode, startServer } from './harness.mjs';
+import { findChrome, runImgDiff, skipCode, startServer, watchErrors } from './harness.mjs';
 
 function parseArgs() {
   const args = { backend: 'chrome' };
@@ -19,6 +19,22 @@ function parseArgs() {
     throw new Error('usage: run_slang_gate.mjs --app FILE --root DIR --imgdiff FILE --golden-dir DIR --out-dir DIR');
   }
   return args;
+}
+
+async function capturePage(browser, port, relative, query, label) {
+  const page = await browser.newPage();
+  const errors = watchErrors(page, label);
+  try {
+    await page.goto(`http://127.0.0.1:${port}/${relative}${query}`);
+    await page.waitForFunction(() => window.eosCaptureDone === true, null, {
+      timeout: 120000,
+    });
+    const pageError = await page.evaluate(() => window.eosCaptureError ?? null);
+    const base64 = await page.evaluate(() => window.eosCapture ?? null);
+    return { pageError, base64, errors };
+  } finally {
+    await page.close();
+  }
 }
 
 async function main() {
@@ -54,35 +70,40 @@ async function main() {
 
     const relative = path.relative(args.root, args.app).split(path.sep).join('/');
     for (const variant of [0, 1]) {
-      const page = await browser.newPage();
-      page.on('console', (message) => console.log(`[chrome:v${variant}] ${message.text()}`));
-      page.on('pageerror', (error) => console.error(`[chrome:v${variant}] ${error.message}`));
-      await page.goto(`http://127.0.0.1:${port}/${relative}?variant=${variant}`);
-      await page.waitForFunction(() => window.eosCaptureDone === true, null, {
-        timeout: 120000,
-      });
+      const baseline = await capturePage(browser, port, relative, `?variant=${variant}`, `chrome:v${variant}`);
+      if (baseline.pageError || !baseline.base64 || baseline.errors.length !== 0) {
+        console.error(`variant ${variant} capture failed: ${baseline.pageError ?? 'no data or page errors'}`);
+        ++failures;
+        continue;
+      }
 
-      const error = await page.evaluate(() => window.eosCaptureError ?? null);
-      if (error) {
-        console.error(`variant ${variant} capture failed: ${error}`);
-        ++failures;
-        await page.close();
-        continue;
-      }
-      const base64 = await page.evaluate(() => window.eosCapture ?? null);
-      if (!base64) {
-        console.error(`variant ${variant} produced no data`);
-        ++failures;
-        await page.close();
-        continue;
-      }
       const out = path.join(args.outDir, `slang_v${variant}_web_256.png`);
-      fs.writeFileSync(out, Buffer.from(base64, 'base64'));
+      fs.writeFileSync(out, Buffer.from(baseline.base64, 'base64'));
       const golden = path.join(args.goldenDir, `slang_v${variant}_${args.backend}_256.png`);
       if (runImgDiff(args.imgdiff, out, golden, ['--rmse', '0.002', '--max-delta', '2']) !== 0) {
         ++failures;
       }
-      await page.close();
+
+      const overridden = await capturePage(
+        browser,
+        port,
+        relative,
+        `?variant=${variant}&gain=0.5`,
+        `chrome:v${variant}:override`,
+      );
+      if (overridden.pageError || !overridden.base64 || overridden.errors.length !== 0) {
+        console.error(
+          `variant ${variant} override capture failed: ${overridden.pageError ?? 'no data or page errors'}`,
+        );
+        ++failures;
+        continue;
+      }
+
+      const overridePath = path.join(args.outDir, `slang_v${variant}_web_256_override.png`);
+      fs.writeFileSync(overridePath, Buffer.from(overridden.base64, 'base64'));
+      if (runImgDiff(args.imgdiff, overridePath, out, ['--expect-different']) !== 0) {
+        ++failures;
+      }
     }
   } finally {
     if (browser) await browser.close();

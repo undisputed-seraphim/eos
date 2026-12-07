@@ -1,7 +1,7 @@
 // Headless Chrome golden test for samples/00_triangle.
 import fs from 'node:fs';
 import path from 'node:path';
-import { findChrome, runImgDiff, skipCode, startServer } from './harness.mjs';
+import { findChrome, runImgDiff, skipCode, startServer, watchErrors } from './harness.mjs';
 
 function parseArgs() {
   const args = { out: null };
@@ -49,8 +49,7 @@ async function main() {
       args: ['--no-sandbox', '--disable-gpu-sandbox', '--enable-unsafe-webgpu'],
     });
     const page = await browser.newPage();
-    page.on('console', (message) => console.log(`[chrome] ${message.text()}`));
-    page.on('pageerror', (error) => console.error(`[chrome] ${error.message}`));
+    const captureErrors = watchErrors(page, 'chrome');
 
     const relative = path.relative(args.root, args.app).split(path.sep).join('/');
     await page.goto(`http://127.0.0.1:${port}/${relative}?capture=1`);
@@ -81,13 +80,16 @@ async function main() {
 
     // Also exercise the real canvas path: configure, acquire, render, present.
     const canvasPage = await browser.newPage();
-    canvasPage.on('console', (message) => console.log(`[canvas] ${message.text()}`));
-    canvasPage.on('pageerror', (error) => console.error(`[canvas] ${error.message}`));
+    const canvasErrors = watchErrors(canvasPage, 'canvas');
     await canvasPage.goto(`http://127.0.0.1:${port}/${relative}`);
     await canvasPage.waitForFunction(() => window.eosReady === true, null, {
       timeout: 60000,
     });
     await canvasPage.close();
+    if (captureErrors.length !== 0 || canvasErrors.length !== 0) {
+      console.error('WebGPU/page errors were reported');
+      return 1;
+    }
     return diff;
   } finally {
     if (browser) await browser.close();

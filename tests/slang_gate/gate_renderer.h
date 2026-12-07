@@ -23,10 +23,11 @@ public:
 		const wgpu::TextureView& target,
 		wgpu::TextureFormat format,
 		uint32_t width,
-		uint32_t height);
+		uint32_t height,
+		float gain = 1.0f);
 
 private:
-	Result<void> ensurePipelines(wgpu::TextureFormat format);
+	Result<void> ensurePipelines(wgpu::TextureFormat format, float gain);
 	wgpu::ShaderModule makeModule(const char* label, std::string_view wgsl) const;
 
 	wgpu::Device device_;
@@ -35,6 +36,7 @@ private:
 	std::array<wgpu::ShaderModule, 2> fragmentModules_{};
 	std::array<wgpu::RenderPipeline, 2> pipelines_{};
 	wgpu::TextureFormat pipelineFormat_ = wgpu::TextureFormat::Undefined;
+	float pipelineGain_ = 1.0f;
 	wgpu::BindGroupLayout emptyLayout_;
 	wgpu::BindGroupLayout bindGroupLayout_;
 	wgpu::PipelineLayout pipelineLayout_;

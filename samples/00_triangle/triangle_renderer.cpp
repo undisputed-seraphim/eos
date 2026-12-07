@@ -92,6 +92,25 @@ wgpu::ShaderModule TriangleRenderer::makeModule(const char* label, const char* w
 	return device_.CreateShaderModule(&descriptor);
 }
 
+void TriangleRenderer::shutdown() {
+	outputBindGroupLayout_ = {};
+	outputPipelineLayout_ = {};
+	outputPipeline_ = {};
+	outputFormat_ = wgpu::TextureFormat::Undefined;
+	sceneBindGroup_ = {};
+	sceneView_ = {};
+	sceneTexture_ = {};
+	scenePipelineLayout_ = {};
+	scenePipeline_ = {};
+	outputModule_ = {};
+	sceneModule_ = {};
+	vertexBuffer_ = {};
+	width_ = 0;
+	height_ = 0;
+	queue_ = nullptr;
+	device_ = nullptr;
+}
+
 Result<void> TriangleRenderer::initialize(const gpu::Context& context) {
 	if (!context.ready()) {
 		return makeError("cannot initialize a renderer without a ready context", "eos.samples.triangle");

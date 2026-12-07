@@ -19,6 +19,7 @@ public:
 	TriangleRenderer& operator=(const TriangleRenderer&) = delete;
 
 	Result<void> initialize(const gpu::Context& context);
+	void shutdown();
 
 	Result<void>
 	render(const wgpu::TextureView& target, wgpu::TextureFormat targetFormat, uint32_t width, uint32_t height);

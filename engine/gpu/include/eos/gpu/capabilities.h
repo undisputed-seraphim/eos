@@ -6,9 +6,9 @@
 
 namespace eos::gpu {
 
-// A small snapshot of what the adapter can do. Native-only features are
-// reported here so later passes can opt in behind capability checks rather than
-// assuming them.
+// A small snapshot of what the device actually enables. The adapter is only
+// used to reject hardware below the engine's core floor; capabilities are
+// reported from the device so they match what pipelines may use.
 struct Capabilities {
 	bool textureCompressionBC = false;
 	bool textureCompressionETC2 = false;
@@ -18,9 +18,9 @@ struct Capabilities {
 	bool indirectFirstInstance = false;
 	bool coreFeaturesAndLimits = false;
 
-	// True when the adapter meets the WebGPU Core minimum limits. On Vulkan this
+	// True when the device meets the WebGPU Core minimum limits. On Vulkan this
 	// is the proxy for "Vulkan 1.1 class or newer"; compatibility-mode/older
-	// adapters are rejected.
+	// adapters are rejected before device creation.
 	bool coreLimits = false;
 
 	uint32_t maxBindGroups = 0;
@@ -34,7 +34,11 @@ struct Capabilities {
 	uint64_t maxStorageBufferBindingSize = 0;
 	uint64_t maxBufferSize = 0;
 
-	static Capabilities query(const wgpu::Adapter& adapter);
+	// Checks the adapter limits before RequestDevice so unsupported hardware is
+	// rejected without creating a device.
+	static bool adapterMeetsCoreFloor(const wgpu::Adapter& adapter);
+
+	static Capabilities query(const wgpu::Device& device);
 
 	void log(const char* logger) const;
 };

@@ -48,9 +48,19 @@ public:
 			return;
 		}
 		char buffer[1024];
-		const auto result = std::format_to_n(buffer, sizeof(buffer) - 1, fmt, std::forward<Args>(args)...);
-		*result.out = '\0';
-		const Record record{level, name_, std::string_view(buffer, result.size)};
+		constexpr std::size_t kCapacity = sizeof(buffer) - 1;
+		constexpr std::string_view kEllipsis = "...";
+		const auto result = std::format_to_n(buffer, kCapacity, fmt, std::forward<Args>(args)...);
+		std::size_t length = static_cast<std::size_t>(result.out - buffer);
+		if (static_cast<std::size_t>(result.size) > kCapacity) {
+			const std::size_t keep = kCapacity - kEllipsis.size();
+			for (std::size_t i = 0; i < kEllipsis.size(); ++i) {
+				buffer[keep + i] = kEllipsis[i];
+			}
+			length = kCapacity;
+		}
+		buffer[length] = '\0';
+		const Record record{level, name_, std::string_view(buffer, length)};
 		if (Sink s = sink()) {
 			s(record);
 		} else {

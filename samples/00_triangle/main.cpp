@@ -1,3 +1,4 @@
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
@@ -93,7 +94,6 @@ public:
 		EOS_LOG_INFO(kLogger, "window created");
 
 		instance_ = eos::gpu::Context::createInstance("eos");
-		context_.begin(instance_);
 
 		auto surface = eos::platform::sdl3::makeSurface(instance_, window_);
 		if (!surface) {
@@ -106,6 +106,10 @@ public:
 			return SDL_APP_FAILURE;
 		}
 		surface_.emplace(std::move(*ownedSurface));
+
+		eos::gpu::Context::Options options;
+		options.compatibleSurface = surface_->handle();
+		context_.begin(instance_, options);
 
 #if defined(__EMSCRIPTEN__)
 		captureMode_ = eos_is_capture() != 0;
@@ -130,6 +134,32 @@ public:
 		if (!context_.ready()) {
 			return SDL_APP_CONTINUE;
 		}
+		if (context_.errorCount() != 0) {
+			std::fprintf(stderr, "WebGPU reported %u error(s)\n", context_.errorCount());
+			return SDL_APP_FAILURE;
+		}
+
+		if (suspendRequested_.exchange(false, std::memory_order_acquire)) {
+			if (surface_) {
+				surface_->suspend();
+			}
+		}
+		if (resumeRequested_.exchange(false, std::memory_order_acquire)) {
+			if (surface_) {
+				surface_->suspend();
+#if defined(__ANDROID__)
+				// Android destroys the native window while backgrounded; the
+				// foreground event carries a new ANativeWindow.
+				auto raw = eos::platform::sdl3::makeSurface(instance_, window_);
+				if (!raw) {
+					std::fprintf(stderr, "surface recreation failed: %s\n", raw.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				surface_->reset(std::move(*raw));
+#endif
+			}
+			updatePixelSize();
+		}
 
 		if (!renderer_.initialized()) {
 			if (auto result = renderer_.initialize(context_); !result) {
@@ -138,18 +168,12 @@ public:
 			}
 		}
 
-		if (recreateSurface_) {
-			recreateSurface_ = false;
-			auto raw = eos::platform::sdl3::makeSurface(instance_, window_);
-			if (!raw) {
-				std::fprintf(stderr, "surface recreation failed: %s\n", raw.error().message.c_str());
-				return SDL_APP_FAILURE;
-			}
-			surface_->reset(std::move(*raw));
-		}
-
 		if (captureMode_) {
 			if (captureDone_) {
+				if (context_.errorCount() != 0) {
+					std::fprintf(stderr, "WebGPU reported %u error(s)\n", context_.errorCount());
+					return SDL_APP_FAILURE;
+				}
 				return SDL_APP_SUCCESS;
 			}
 			if (!captureStarted_) {
@@ -158,6 +182,16 @@ public:
 					return SDL_APP_FAILURE;
 				}
 			}
+			return SDL_APP_CONTINUE;
+		}
+
+		if (window_ && (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) != 0) {
+			if (surface_ && surface_->configured()) {
+				surface_->unconfigure();
+			}
+			return SDL_APP_CONTINUE;
+		}
+		if (minimized_ || width_ == 0 || height_ == 0) {
 			return SDL_APP_CONTINUE;
 		}
 
@@ -171,6 +205,9 @@ public:
 		auto frame = surface_->acquire();
 		if (!frame) {
 			const auto& error = frame.error();
+			if (error.code == "surface-timeout") {
+				return SDL_APP_CONTINUE;
+			}
 			if (error.code == "surface-outdated" || error.code == "surface-lost") {
 				surface_->unconfigure();
 				return SDL_APP_CONTINUE;
@@ -187,6 +224,11 @@ public:
 		if (auto result = surface_->present(); !result) {
 			surface_->unconfigure();
 			return SDL_APP_CONTINUE;
+		}
+
+		if (context_.errorCount() != 0) {
+			std::fprintf(stderr, "WebGPU reported %u error(s)\n", context_.errorCount());
+			return SDL_APP_FAILURE;
 		}
 
 #if defined(__EMSCRIPTEN__)
@@ -208,13 +250,15 @@ public:
 				surface_->unconfigure();
 			}
 			return SDL_APP_CONTINUE;
-		case SDL_EVENT_WILL_ENTER_BACKGROUND:
+		case SDL_EVENT_WINDOW_MINIMIZED:
+			minimized_ = true;
 			if (surface_) {
-				surface_->suspend();
+				surface_->unconfigure();
 			}
 			return SDL_APP_CONTINUE;
-		case SDL_EVENT_DID_ENTER_FOREGROUND:
 		case SDL_EVENT_WINDOW_RESTORED:
+			minimized_ = false;
+			updatePixelSize();
 			if (surface_) {
 				surface_->unconfigure();
 			}
@@ -236,7 +280,13 @@ public:
 		}
 		captureTexture_ = {};
 		captureView_ = {};
+		renderer_.shutdown();
+		if (surface_) {
+			surface_->unconfigure();
+		}
 		surface_.reset();
+		context_.reset();
+		instance_ = nullptr;
 		if (window_) {
 			SDL_DestroyWindow(window_);
 			window_ = nullptr;
@@ -248,29 +298,23 @@ private:
 	static bool SDLCALL eventWatch(void* userdata, SDL_Event* event) {
 		auto* self = static_cast<TriangleApp*>(userdata);
 		if (event->type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
-			if (self->surface_) {
-				self->surface_->suspend();
-			}
+			self->suspendRequested_.store(true, std::memory_order_release);
 		} else if (event->type == SDL_EVENT_DID_ENTER_FOREGROUND || event->type == SDL_EVENT_WINDOW_RESTORED) {
-			if (self->surface_) {
-				self->surface_->suspend();
-#if !defined(__EMSCRIPTEN__)
-				// Android destroys the native window while backgrounded. Desktop and
-				// the web keep the same window, so only rebuild where it is needed.
-				self->recreateSurface_ = true;
-#endif
-			}
+			self->resumeRequested_.store(true, std::memory_order_release);
 		}
 		return true;
 	}
+
 	void updatePixelSize() {
-		int width = 960;
-		int height = 540;
+		int width = 0;
+		int height = 0;
 		if (window_) {
 			SDL_GetWindowSizeInPixels(window_, &width, &height);
 		}
-		width_ = static_cast<uint32_t>(width > 0 ? width : 960);
-		height_ = static_cast<uint32_t>(height > 0 ? height : 540);
+		width_ = width > 0 ? static_cast<uint32_t>(width) : 0;
+		height_ = height > 0 ? static_cast<uint32_t>(height) : 0;
+		const bool windowMinimized = window_ && (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) != 0;
+		minimized_ = windowMinimized || width_ == 0 || height_ == 0;
 	}
 
 	bool startCapture() {
@@ -299,12 +343,23 @@ private:
 			kCaptureHeight,
 			[this](std::vector<uint8_t> png) {
 #if defined(__EMSCRIPTEN__)
-				if (!png.empty()) {
+				if (context_.errorCount() != 0) {
+					EM_ASM({
+						window.eosCaptureError = "WebGPU reported validation/device errors";
+						window.eosCaptureDone = true;
+					});
+				} else if (!png.empty()) {
 					eos_publish_capture(png.data(), static_cast<int>(png.size()));
 				} else {
-					EM_ASM({ window.eosCaptureDone = true; });
+					EM_ASM({
+						window.eosCaptureError = "readback returned no pixels";
+						window.eosCaptureDone = true;
+					});
 				}
 #else
+				if (context_.errorCount() != 0) {
+					std::fprintf(stderr, "WebGPU reported %u error(s)\n", context_.errorCount());
+				}
 				std::printf("captured %zu bytes (native EOS_CAPTURE)\n", png.size());
 #endif
 				captureDone_ = true;
@@ -324,7 +379,9 @@ private:
 	bool captureMode_ = false;
 	bool captureStarted_ = false;
 	bool captureDone_ = false;
-	bool recreateSurface_ = false;
+	bool minimized_ = false;
+	std::atomic<bool> suspendRequested_{false};
+	std::atomic<bool> resumeRequested_{false};
 #if defined(__EMSCRIPTEN__)
 	bool announcedReady_ = false;
 #endif

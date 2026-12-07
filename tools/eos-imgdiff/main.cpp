@@ -16,6 +16,7 @@ struct Options {
 	std::string diff;
 	double maxRmse = 0.002;
 	int maxDelta = 2;
+	bool expectDifferent = false;
 };
 
 bool parseDouble(std::string_view text, double& out) {
@@ -42,6 +43,8 @@ bool parseArgs(int argc, char** argv, Options& options) {
 			options.maxDelta = std::atoi(argv[++i]);
 		} else if (arg == "--diff" && i + 1 < argc) {
 			options.diff = argv[++i];
+		} else if (arg == "--expect-different") {
+			options.expectDifferent = true;
 		} else {
 			std::fprintf(stderr, "unknown argument: %s\n", argv[i]);
 			return false;
@@ -58,7 +61,7 @@ int main(int argc, char** argv) {
 		std::fprintf(
 			stderr,
 			"usage: eos-imgdiff ACTUAL.png GOLDEN.png [--rmse R] "
-			"[--max-delta D] [--diff OUT.png]\n");
+			"[--max-delta D] [--expect-different] [--diff OUT.png]\n");
 		return 2;
 	}
 
@@ -119,6 +122,16 @@ int main(int argc, char** argv) {
 	}
 
 	std::printf("rmse=%.6f max_delta=%d size=%dx%d\n", rmse, maxDelta, actualWidth, actualHeight);
+
+	if (options.expectDifferent) {
+		const bool different = maxDelta >= 4 || rmse > 0.002;
+		if (!different) {
+			std::fprintf(stderr, "FAIL: images are unexpectedly identical\n");
+		}
+		stbi_image_free(actual);
+		stbi_image_free(golden);
+		return different ? 0 : 1;
+	}
 
 	const bool pass = rmse <= options.maxRmse && maxDelta <= options.maxDelta;
 	if (!pass) {
