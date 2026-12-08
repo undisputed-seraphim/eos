@@ -189,6 +189,10 @@ int main(int argc, char** argv) {
 	renderer.stats().log(kLogger);
 	if (!checkStats(renderer.stats(), static_cast<uint32_t>(scene.renderables().size())))
 		return 1;
+	if (context.errorCount() != 0) {
+		std::fprintf(stderr, "WebGPU reported %u error(s)\n", context.errorCount());
+		return 1;
+	}
 
 	std::vector<uint8_t> png;
 	bool done = false;

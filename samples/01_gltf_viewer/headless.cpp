@@ -236,6 +236,10 @@ int main(int argc, char** argv) {
 		}
 	}
 	renderer.stats().log("eos.samples.gltf_viewer");
+	if (context.errorCount() != 0) {
+		std::fprintf(stderr, "WebGPU reported %u error(s)\n", context.errorCount());
+		return 1;
+	}
 
 	std::vector<uint8_t> png;
 	bool done = false;

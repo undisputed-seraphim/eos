@@ -205,6 +205,7 @@ private:
 	bool materialPipelinesRequested_ = false;
 	uint32_t indexCount_ = 0;
 	uint32_t instanceCount_ = 0;
+	uint64_t materialBufferSize_ = 0;
 	uint32_t objectCapacity_ = 0;
 	std::vector<eos::render::RenderItem> renderItems_;
 	std::vector<ObjectData> objectData_;

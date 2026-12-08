@@ -126,6 +126,10 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 	renderer.stats().log("eos.samples.lit_cube");
+	if (context.errorCount() != 0) {
+		std::fprintf(stderr, "WebGPU reported %u error(s)\n", context.errorCount());
+		return 1;
+	}
 
 	std::vector<uint8_t> png;
 	bool done = false;

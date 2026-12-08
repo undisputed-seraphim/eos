@@ -74,6 +74,15 @@ struct OutputParams {
 };
 
 static_assert(sizeof(ViewParams) == 112);
+
+[[nodiscard]] uint64_t materialUniformSize(const eos::material::MaterialDesc& material) noexcept {
+	uint64_t size = 0;
+	for (const eos::material::BindingDesc& binding : material.bindings) {
+		if (binding.group == 2 && binding.kind == eos::material::BindingKind::UniformBuffer)
+			size = std::max(size, binding.minBindingSize);
+	}
+	return std::max<uint64_t>(size, sizeof(eos::math::Vec4f));
+}
 static_assert(sizeof(OutputParams) == 16);
 static_assert(offsetof(ViewParams, lightDirIntensity) == 64);
 static_assert(offsetof(ViewParams, lightColor) == 80);
@@ -274,8 +283,9 @@ Result<void> MaterialRenderer::initialize(const gpu::Context& context) {
 		return makeError(viewBuffer.error().message, viewBuffer.error().code);
 	viewBuffer_ = *viewBuffer;
 
+	materialBufferSize_ = materialUniformSize(*material_);
 	auto materialBuffer =
-		createBuffer(sizeof(eos::math::Vec4f), wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst, "material");
+		createBuffer(materialBufferSize_, wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst, "material");
 	if (!materialBuffer)
 		return makeError(materialBuffer.error().message, materialBuffer.error().code);
 	materialBuffer_ = *materialBuffer;
@@ -482,7 +492,7 @@ Result<void> MaterialRenderer::createMaterialBindGroup() {
 	wgpu::BindGroupEntry entries[3]{};
 	entries[0].binding = 0;
 	entries[0].buffer = materialBuffer_;
-	entries[0].size = sizeof(eos::math::Vec4f);
+	entries[0].size = wgpu::kWholeSize;
 	entries[1].binding = 1;
 	entries[1].textureView = baseColorView_;
 	entries[2].binding = 2;
@@ -545,10 +555,22 @@ Result<void> MaterialRenderer::reloadMaterial(std::string_view json) {
 	if (!vertexModules[0] || !vertexModules[1] || !fragmentModules[0] || !fragmentModules[1])
 		return makeError("reloaded material does not contain both variants", "eos.samples.material");
 
+	const uint64_t newMaterialSize = materialUniformSize(*material);
 	materialLibrary_ = std::move(*library);
 	material_ = materialLibrary_.find(materialName_);
 	materialVertexModules_ = std::move(vertexModules);
 	materialFragmentModules_ = std::move(fragmentModules);
+
+	if (newMaterialSize > materialBufferSize_) {
+		wgpu::BufferDescriptor descriptor{};
+		descriptor.label = "material";
+		descriptor.size = newMaterialSize;
+		descriptor.usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst;
+		materialBuffer_ = device_.CreateBuffer(&descriptor);
+		if (!materialBuffer_)
+			return makeError("failed to resize the material buffer", "eos.samples.material");
+		materialBufferSize_ = newMaterialSize;
+	}
 
 	auto layout = eos::material::createBindGroupLayout(device_, *material_, 2);
 	if (!layout)
@@ -630,6 +652,7 @@ void MaterialRenderer::shutdown() {
 	indexCount_ = 0;
 	instanceCount_ = 0;
 	objectCapacity_ = 0;
+	materialBufferSize_ = 0;
 	renderItems_.clear();
 	objectData_.clear();
 	stats_.reset();
