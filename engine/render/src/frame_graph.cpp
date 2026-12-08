@@ -1,6 +1,7 @@
 #include "eos/render/frame_graph.h"
 
 #include <algorithm>
+#include <iomanip>
 #include <sstream>
 #include <utility>
 
@@ -15,6 +16,44 @@ namespace {
 
 [[nodiscard]] bool contains(const std::vector<TextureHandle>& handles, TextureHandle handle) noexcept {
 	return std::find(handles.begin(), handles.end(), handle) != handles.end();
+}
+
+void writeJsonString(std::ostream& out, std::string_view text) {
+	out << '"';
+	for (const unsigned char character : text) {
+		switch (character) {
+		case '"':
+			out << "\\\"";
+			break;
+		case '\\':
+			out << "\\\\";
+			break;
+		case '\b':
+			out << "\\b";
+			break;
+		case '\f':
+			out << "\\f";
+			break;
+		case '\n':
+			out << "\\n";
+			break;
+		case '\r':
+			out << "\\r";
+			break;
+		case '\t':
+			out << "\\t";
+			break;
+		default:
+			if (character < 0x20) {
+				out << "\\u" << std::hex << std::setw(4) << std::setfill('0') << static_cast<int>(character)
+					<< std::dec;
+			} else {
+				out << static_cast<char>(character);
+			}
+			break;
+		}
+	}
+	out << '"';
 }
 
 } // namespace
@@ -208,8 +247,9 @@ std::string FrameGraph::dumpJson() const {
 	out << "{\n  \"frame\": " << frameIndex_ << ",\n  \"resources\": [\n";
 	for (size_t index = 0; index < textures_.size(); ++index) {
 		const TextureEntry& entry = textures_[index];
-		out << "    {\"index\": " << index << ", \"label\": \"" << entry.label << "\", \"key\": " << entry.key
-			<< ", \"format\": " << static_cast<int>(entry.descriptor.format)
+		out << "    {\"index\": " << index << ", \"label\": ";
+		writeJsonString(out, entry.label);
+		out << ", \"key\": " << entry.key << ", \"format\": " << static_cast<int>(entry.descriptor.format)
 			<< ", \"width\": " << entry.descriptor.width << ", \"height\": " << entry.descriptor.height
 			<< ", \"samples\": " << entry.descriptor.sampleCount
 			<< ", \"imported\": " << (entry.imported ? "true" : "false")
@@ -221,8 +261,9 @@ std::string FrameGraph::dumpJson() const {
 	out << "  ],\n  \"passes\": [\n";
 	for (size_t index = 0; index < passes_.size(); ++index) {
 		const Pass& pass = passes_[index];
-		out << "    {\"index\": " << index << ", \"name\": \"" << pass.name
-			<< "\", \"live\": " << (live(index) ? "true" : "false")
+		out << "    {\"index\": " << index << ", \"name\": ";
+		writeJsonString(out, pass.name);
+		out << ", \"live\": " << (live(index) ? "true" : "false")
 			<< ", \"sideEffect\": " << (pass.sideEffect ? "true" : "false") << ", \"reads\": [";
 		for (size_t i = 0; i < pass.reads.size(); ++i) {
 			out << pass.reads[i].index;

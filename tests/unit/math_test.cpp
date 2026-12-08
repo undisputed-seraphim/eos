@@ -34,6 +34,18 @@ BOOST_AUTO_TEST_CASE(matrix_inverse) {
 			BOOST_CHECK_SMALL(product(column, row) - identity(column, row), 1e-4f);
 }
 
+BOOST_AUTO_TEST_CASE(singular_inverse_is_identity) {
+	Mat4f singular = Mat4f::identity();
+	singular(0, 0) = 0.0f;
+	singular(1, 1) = 0.0f;
+
+	const Mat4f result = inverse(singular);
+	const Mat4f identity = Mat4f::identity();
+	for (size_t column = 0; column < 4; ++column)
+		for (size_t row = 0; row < 4; ++row)
+			BOOST_CHECK_SMALL(result(column, row) - identity(column, row), 1e-6f);
+}
+
 BOOST_AUTO_TEST_CASE(look_at_maps_eye_to_origin) {
 	const Mat4f view = lookAt({0.0f, 0.0f, 5.0f}, {0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
 	BOOST_CHECK(nearlyEqual(transformPointAffine(view, {0.0f, 0.0f, 5.0f}), Vec3f{0.0f, 0.0f, 0.0f}, 1e-5f));

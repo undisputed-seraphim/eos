@@ -68,15 +68,35 @@ if(EMSCRIPTEN)
 else()
   find_package(Boost 1.90 CONFIG QUIET HINTS "${EOS_DEPS_PREFIX}/lib/cmake")
   if(NOT Boost_FOUND)
+    # Distro header packages often omit the CMake config. Accept a headers-only
+    # install when its boost/version.hpp reports 1.90 or newer.
+    find_path(EOS_BOOST_INCLUDE_DIR boost/version.hpp
+      HINTS "${EOS_DEPS_PREFIX}/include" /usr/include /usr/local/include)
+    if(EOS_BOOST_INCLUDE_DIR)
+      file(STRINGS "${EOS_BOOST_INCLUDE_DIR}/boost/version.hpp" _eos_boost_version_line
+           REGEX "#define BOOST_LIB_VERSION")
+      if(_eos_boost_version_line MATCHES "\"([0-9]+)_([0-9]+)\"")
+        set(Boost_VERSION "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}.0")
+        if(NOT Boost_VERSION VERSION_LESS 1.90)
+          set(Boost_FOUND TRUE)
+        endif()
+      endif()
+    endif()
+  endif()
+  if(NOT Boost_FOUND)
     message(FATAL_ERROR
       "Boost >= 1.90 was not found.\n"
-      "  looked under: ${EOS_DEPS_PREFIX}/lib/cmake\n"
+      "  looked under: ${EOS_DEPS_PREFIX}/lib/cmake and ${EOS_DEPS_PREFIX}/include\n"
       "  install Boost or set EOS_DEPS_PREFIX.")
   endif()
   if(Boost_VERSION VERSION_LESS 1.90)
     message(FATAL_ERROR "Boost ${Boost_VERSION} is too old; 1.90 or newer is required.")
   endif()
-  target_link_libraries(eos_boost INTERFACE Boost::headers)
+  if(TARGET Boost::headers)
+    target_link_libraries(eos_boost INTERFACE Boost::headers)
+  else()
+    target_include_directories(eos_boost SYSTEM INTERFACE "${EOS_BOOST_INCLUDE_DIR}")
+  endif()
 endif()
 
 target_compile_definitions(eos_boost INTERFACE

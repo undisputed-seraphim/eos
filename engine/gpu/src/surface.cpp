@@ -21,14 +21,10 @@ constexpr const char* kLogger = "eos.gpu.surface";
 		return false;
 	};
 
-	// Respect the platform's first non-sRGB format before falling back to the
-	// portable pair below.
-	if (caps.formatCount > 0 && !isSrgbFormat(caps.formats[0])) {
-		return caps.formats[0];
-	}
-
-	// Prefer the canvas format the platform asks for. Chrome on Linux prefers
-	// rgba8unorm while desktop Vulkan surfaces usually prefer bgra8unorm.
+	// Prefer the 8-bit canvas formats. The first advertised format is not
+	// always one: it can be RGBA16Float or RGB10A2Unorm, and writing sRGB-
+	// encoded output into a float swapchain is interpreted as linear scRGB on
+	// Windows.
 #if defined(__EMSCRIPTEN__)
 	for (wgpu::TextureFormat preferred : {wgpu::TextureFormat::RGBA8Unorm, wgpu::TextureFormat::BGRA8Unorm}) {
 #else
@@ -37,6 +33,11 @@ constexpr const char* kLogger = "eos.gpu.surface";
 		if (available(preferred) && !isSrgbFormat(preferred)) {
 			return preferred;
 		}
+	}
+
+	// Fall back to the platform's first non-sRGB format, then any non-sRGB one.
+	if (caps.formatCount > 0 && !isSrgbFormat(caps.formats[0])) {
+		return caps.formats[0];
 	}
 	for (size_t i = 0; i < caps.formatCount; ++i) {
 		if (!isSrgbFormat(caps.formats[i])) {

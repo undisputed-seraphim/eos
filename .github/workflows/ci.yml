@@ -1,8 +1,11 @@
 name: CI
 
-# Only master is gated. Develop is allowed to stay red until it is merged.
+# Master pushes and PRs into master are gated. Develop is allowed to stay red
+# until it is merged.
 on:
   push:
+    branches: [master]
+  pull_request:
     branches: [master]
   workflow_dispatch:
 
@@ -53,13 +56,29 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             ninja-build libvulkan-dev mesa-vulkan-drivers \
-            libboost-dev libsdl3-dev software-properties-common
+            libsdl3-dev software-properties-common
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
             | sudo gpg --dearmor --yes -o /etc/apt/trusted.gpg.d/apt.llvm.org.gpg
           sudo add-apt-repository -y \
             "deb http://apt.llvm.org/resolute/ llvm-toolchain-resolute-22 main"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-22
+
+      - name: Cache Boost headers
+        id: cache-boost
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/include/boost
+          key: boost-1.90.0-headers
+
+      - name: Install Boost headers
+        if: steps.cache-boost.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o /tmp/boost.tar.bz2 https://archives.boost.io/release/1.90.0/source/boost_1_90_0.tar.bz2
+          mkdir -p /tmp/boost
+          tar -xjf /tmp/boost.tar.bz2 -C /tmp/boost
+          mkdir -p "$HOME/.local/include"
+          cp -r /tmp/boost/boost_1_90_0/boost "$HOME/.local/include/"
 
       - name: Cache emsdk
         uses: actions/cache@v4
@@ -114,6 +133,7 @@ jobs:
           cmake --preset linux-debug \
             -DCMAKE_C_COMPILER=clang-22 \
             -DCMAKE_CXX_COMPILER=clang++-22 \
+            -DEOS_ENABLE_QUILL=OFF \
             -DEOS_REQUIRE_WEB_TESTS=ON
           cmake --build --preset linux-debug
 

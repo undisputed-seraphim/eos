@@ -97,7 +97,7 @@ template <class T>
 				pivot = row;
 		}
 		if (std::abs(a[pivot][column]) <= epsilon)
-			return Mat<T, 4, 4>{};
+			return Mat<T, 4, 4>::identity();
 		if (pivot != column) {
 			for (size_t k = 0; k < 8; ++k)
 				std::swap(a[pivot][k], a[column][k]);

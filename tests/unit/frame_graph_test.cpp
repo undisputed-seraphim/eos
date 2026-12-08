@@ -56,6 +56,17 @@ BOOST_AUTO_TEST_CASE(preserved_resources_keep_their_producer) {
 	BOOST_CHECK(graph.live(1));
 }
 
+BOOST_AUTO_TEST_CASE(dump_json_escapes_labels) {
+	FrameGraph graph;
+	const TextureHandle texture = graph.createTexture(1, colorTarget("a\"b\\c\n"));
+	graph.addPass("p\"q").write(texture).execute([](auto&) {});
+	graph.compile();
+
+	const std::string json = graph.dumpJson();
+	BOOST_CHECK(json.find("a\\\"b\\\\c\\n") != std::string::npos);
+	BOOST_CHECK(json.find("p\\\"q") != std::string::npos);
+}
+
 BOOST_AUTO_TEST_CASE(textures_persist_across_frames) {
 	FrameGraph graph;
 	const TextureHandle first = graph.createTexture(7, colorTarget("color"));

@@ -1,12 +1,14 @@
-add_executable(eos_gltf_viewer_headless headless.cpp)
-eos_target_defaults(eos_gltf_viewer_headless)
-target_link_libraries(eos_gltf_viewer_headless PRIVATE
-  eos_lit_cube_renderer
-  eos::assets
-  eos::sample::common)
-target_compile_definitions(eos_gltf_viewer_headless PRIVATE
-  EOS_DEFAULT_MODEL="${CMAKE_SOURCE_DIR}/tests/assets/DamagedHelmet/DamagedHelmet.gltf"
-  EOS_MATERIAL_JSON="${CMAKE_BINARY_DIR}/samples/01_lit_cube/shaders/lit_default/lit_default.json")
+if(NOT EMSCRIPTEN)
+  add_executable(eos_gltf_viewer_headless headless.cpp)
+  eos_target_defaults(eos_gltf_viewer_headless)
+  target_link_libraries(eos_gltf_viewer_headless PRIVATE
+    eos_lit_cube_renderer
+    eos::assets
+    eos::sample::common)
+  target_compile_definitions(eos_gltf_viewer_headless PRIVATE
+    EOS_DEFAULT_MODEL="${CMAKE_SOURCE_DIR}/tests/assets/DamagedHelmet/DamagedHelmet.gltf"
+    EOS_MATERIAL_JSON="${CMAKE_BINARY_DIR}/samples/01_lit_cube/shaders/lit_default/lit_default.json")
+endif()
 
 if(EOS_BUILD_WINDOWED)
   add_executable(eos_gltf_viewer main.cpp)
