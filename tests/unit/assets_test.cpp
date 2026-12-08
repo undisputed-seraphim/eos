@@ -1,5 +1,6 @@
 #include <boost/test/unit_test.hpp>
 
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <utility>
@@ -40,6 +41,26 @@ BOOST_AUTO_TEST_CASE(load_damaged_helmet) {
 	BOOST_CHECK_GT(asset->textures[0].levels.size(), 1u);
 	BOOST_CHECK_EQUAL(asset->textures[0].width(), asset->textures[0].levels[0].width);
 	BOOST_CHECK_EQUAL(asset->textures[0].height(), asset->textures[0].levels[0].height);
+}
+
+BOOST_AUTO_TEST_CASE(rejects_malformed_gltf) {
+	const std::filesystem::path path = std::filesystem::temp_directory_path() / "eos_malformed.gltf";
+	{
+		std::ofstream file(path, std::ios::binary);
+		file << R"json({
+  "asset": {"version": "2.0"},
+  "buffers": [{"uri": "data:application/octet-stream;base64,AAAA", "byteLength": 4}],
+  "bufferViews": [{"buffer": 0, "byteOffset": 2, "byteLength": 100}],
+  "accessors": [{"bufferView": 0, "componentType": 5126, "count": 1, "type": "VEC3"}],
+  "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+  "nodes": [{"mesh": 0}],
+  "scenes": [{"nodes": [0]}],
+  "scene": 0
+})json";
+	}
+	auto asset = eos::assets::loadGltf(path.string());
+	BOOST_CHECK(!asset);
+	std::filesystem::remove(path);
 }
 
 BOOST_AUTO_TEST_CASE(mip_chain_dimensions) {

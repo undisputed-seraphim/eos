@@ -41,6 +41,34 @@ struct CgltfGuard {
 	return static_cast<bool>(file);
 }
 
+[[nodiscard]] int hexValue(char c) noexcept {
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	return -1;
+}
+
+[[nodiscard]] std::string decodeUri(std::string_view text) {
+	std::string result;
+	result.reserve(text.size());
+	for (size_t index = 0; index < text.size(); ++index) {
+		if (text[index] == '%' && index + 2 < text.size()) {
+			const int high = hexValue(text[index + 1]);
+			const int low = hexValue(text[index + 2]);
+			if (high >= 0 && low >= 0) {
+				result.push_back(static_cast<char>(high * 16 + low));
+				index += 2;
+				continue;
+			}
+		}
+		result.push_back(text[index]);
+	}
+	return result;
+}
+
 [[nodiscard]] int base64Value(char c) noexcept {
 	if (c >= 'A' && c <= 'Z')
 		return c - 'A';
@@ -79,10 +107,10 @@ struct CgltfGuard {
 [[nodiscard]] std::vector<uint8_t> loadImageBytes(const std::string& base, const cgltf_image& image) {
 	if (image.buffer_view != nullptr) {
 		const cgltf_buffer_view& view = *image.buffer_view;
-		const cgltf_buffer& buffer = *view.buffer;
-		const auto* data = static_cast<const uint8_t*>(buffer.data);
-		if (data == nullptr)
+		if (view.buffer == nullptr || view.buffer->data == nullptr || view.buffer->size < view.offset ||
+			view.buffer->size - view.offset < view.size)
 			return {};
+		const auto* data = static_cast<const uint8_t*>(view.buffer->data);
 		return std::vector<uint8_t>(data + view.offset, data + view.offset + view.size);
 	}
 	if (image.uri == nullptr)
@@ -95,7 +123,7 @@ struct CgltfGuard {
 		return decodeBase64(std::string_view(uri).substr(comma + 1));
 	}
 	std::vector<uint8_t> bytes;
-	if (!readFile(base + uri, bytes))
+	if (!readFile(base + decodeUri(uri), bytes))
 		return {};
 	return bytes;
 }
@@ -122,6 +150,11 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 		return makeError(
 			"cgltf_load_buffers failed (" + std::to_string(static_cast<int>(result)) + "): " + pathString,
 			"eos.assets");
+	}
+	result = cgltf_validate(guard.data);
+	if (result != cgltf_result_success) {
+		return makeError(
+			"cgltf_validate failed (" + std::to_string(static_cast<int>(result)) + "): " + pathString, "eos.assets");
 	}
 
 	const cgltf_data& data = *guard.data;
@@ -211,6 +244,17 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 		const cgltf_mesh& sourceMesh = data.meshes[meshIndex];
 		for (cgltf_size primitiveIndex = 0; primitiveIndex < sourceMesh.primitives_count; ++primitiveIndex) {
 			const cgltf_primitive& primitive = sourceMesh.primitives[primitiveIndex];
+			if (primitive.type != cgltf_primitive_type_triangles)
+				return makeError("unsupported glTF primitive type (only triangles are supported)", "eos.assets");
+
+			cgltf_size texcoordIndex = 0;
+			if (primitive.material != nullptr &&
+				primitive.material->pbr_metallic_roughness.base_color_texture.texture != nullptr &&
+				primitive.material->pbr_metallic_roughness.base_color_texture.texcoord > 0) {
+				texcoordIndex =
+					static_cast<cgltf_size>(primitive.material->pbr_metallic_roughness.base_color_texture.texcoord);
+			}
+
 			const cgltf_accessor* positions = nullptr;
 			const cgltf_accessor* normals = nullptr;
 			const cgltf_accessor* texcoords = nullptr;
@@ -220,11 +264,20 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 					positions = attribute.data;
 				else if (attribute.type == cgltf_attribute_type_normal)
 					normals = attribute.data;
-				else if (attribute.type == cgltf_attribute_type_texcoord && attribute.index == 0)
+				else if (
+					attribute.type == cgltf_attribute_type_texcoord &&
+					static_cast<cgltf_size>(attribute.index) == texcoordIndex)
 					texcoords = attribute.data;
 			}
 			if (positions == nullptr)
-				continue;
+				return makeError("glTF primitive has no POSITION attribute", "eos.assets");
+			if (texcoords == nullptr && texcoordIndex != 0)
+				return makeError("glTF primitive is missing the requested TEXCOORD set", "eos.assets");
+			if (positions->is_sparse || (normals != nullptr && normals->is_sparse) ||
+				(texcoords != nullptr && texcoords->is_sparse) ||
+				(primitive.indices != nullptr && primitive.indices->is_sparse)) {
+				return makeError("sparse glTF accessors are not supported", "eos.assets");
+			}
 
 			Mesh mesh;
 			mesh.vertices.resize(positions->count);
@@ -234,11 +287,11 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 				float normal[3] = {0.0f, 1.0f, 0.0f};
 				float uv[2] = {0.0f, 0.0f};
 				if (!readAccessorFloat(*positions, vertexIndex, position, 3))
-					continue;
-				if (normals != nullptr)
-					(void)readAccessorFloat(*normals, vertexIndex, normal, 3);
-				if (texcoords != nullptr)
-					(void)readAccessorFloat(*texcoords, vertexIndex, uv, 2);
+					return makeError("failed to read a glTF position accessor", "eos.assets");
+				if (normals != nullptr && !readAccessorFloat(*normals, vertexIndex, normal, 3))
+					return makeError("failed to read a glTF normal accessor", "eos.assets");
+				if (texcoords != nullptr && !readAccessorFloat(*texcoords, vertexIndex, uv, 2))
+					return makeError("failed to read a glTF texcoord accessor", "eos.assets");
 
 				MeshVertex& vertex = mesh.vertices[vertexIndex];
 				vertex.position = {position[0], position[1], position[2]};

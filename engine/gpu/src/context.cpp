@@ -1,6 +1,7 @@
 #include "eos/gpu/context.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -391,8 +392,36 @@ void Context::onAdapterReady(wgpu::RequestAdapterStatus status, wgpu::Adapter ad
 }
 
 void Context::requestDevice() {
+	constexpr wgpu::FeatureName kWantedFeatures[] = {
+		wgpu::FeatureName::TextureCompressionBC,
+		wgpu::FeatureName::TextureCompressionETC2,
+		wgpu::FeatureName::TextureCompressionASTC,
+		wgpu::FeatureName::ShaderF16,
+		wgpu::FeatureName::IndirectFirstInstance,
+		wgpu::FeatureName::TimestampQuery,
+	};
+
+	std::array<wgpu::FeatureName, std::size(kWantedFeatures)> features{};
+	size_t featureCount = 0;
+	for (wgpu::FeatureName feature : kWantedFeatures) {
+		if (adapter_.HasFeature(feature))
+			features[featureCount++] = feature;
+	}
+
+	// Raise the two limits the asset pipeline is most likely to need above the
+	// WebGPU defaults. Other limits stay at the portable baseline.
+	wgpu::Limits adapterLimits{};
+	wgpu::Limits requiredLimits{};
+	if (adapter_.GetLimits(&adapterLimits) == wgpu::Status::Success) {
+		requiredLimits.maxStorageBufferBindingSize = adapterLimits.maxStorageBufferBindingSize;
+		requiredLimits.maxBufferSize = adapterLimits.maxBufferSize;
+	}
+
 	wgpu::DeviceDescriptor descriptor{};
 	descriptor.label = "eos device";
+	descriptor.requiredFeatureCount = featureCount;
+	descriptor.requiredFeatures = featureCount != 0 ? features.data() : nullptr;
+	descriptor.requiredLimits = &requiredLimits;
 	descriptor.SetUncapturedErrorCallback(&Context::onUncapturedError, this);
 	descriptor.SetDeviceLostCallback(callbackMode(), &Context::onDeviceLost, this);
 

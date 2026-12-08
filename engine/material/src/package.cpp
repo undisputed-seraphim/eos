@@ -6,6 +6,8 @@
 
 #include <boost/json.hpp>
 
+#include "eos/core/log.h"
+
 namespace eos::material {
 namespace {
 
@@ -85,6 +87,46 @@ namespace {
 	return BindingKind::UniformBuffer;
 }
 
+[[nodiscard]] wgpu::CullMode parseCullMode(std::string_view text) noexcept {
+	if (text == "none")
+		return wgpu::CullMode::None;
+	if (text == "front")
+		return wgpu::CullMode::Front;
+	return wgpu::CullMode::Back;
+}
+
+[[nodiscard]] wgpu::TextureSampleType parseSampleType(std::string_view text) noexcept {
+	if (text == "uint")
+		return wgpu::TextureSampleType::Uint;
+	if (text == "sint")
+		return wgpu::TextureSampleType::Sint;
+	if (text == "depth")
+		return wgpu::TextureSampleType::Depth;
+	if (text == "unfilterableFloat")
+		return wgpu::TextureSampleType::UnfilterableFloat;
+	return wgpu::TextureSampleType::Float;
+}
+
+[[nodiscard]] wgpu::TextureViewDimension parseViewDimension(std::string_view text) noexcept {
+	if (text == "2dArray")
+		return wgpu::TextureViewDimension::e2DArray;
+	if (text == "cube")
+		return wgpu::TextureViewDimension::Cube;
+	if (text == "cubeArray")
+		return wgpu::TextureViewDimension::CubeArray;
+	if (text == "3d")
+		return wgpu::TextureViewDimension::e3D;
+	return wgpu::TextureViewDimension::e2D;
+}
+
+[[nodiscard]] wgpu::SamplerBindingType parseSamplerType(std::string_view text) noexcept {
+	if (text == "comparison")
+		return wgpu::SamplerBindingType::Comparison;
+	if (text == "nonFiltering")
+		return wgpu::SamplerBindingType::NonFiltering;
+	return wgpu::SamplerBindingType::Filtering;
+}
+
 } // namespace
 
 const VariantDesc* MaterialDesc::findVariant(uint32_t key) const noexcept {
@@ -125,8 +167,26 @@ Result<Library> Library::fromJson(std::string_view json) {
 
 		if (const boost::json::object* state = getObject(object, "renderState")) {
 			material.renderState.queue = static_cast<uint32_t>(getInt(*state, "queue", 0));
-			material.renderState.cull =
-				static_cast<wgpu::CullMode>(getInt(*state, "cull", static_cast<int64_t>(wgpu::CullMode::Back)));
+			if (const boost::json::value* cull = state->if_contains("cull")) {
+				if (cull->is_string()) {
+					material.renderState.cull = parseCullMode(cull->as_string());
+				} else if (cull->is_int64() || cull->is_uint64()) {
+					const int64_t value = cull->is_int64() ? cull->as_int64() : static_cast<int64_t>(cull->as_uint64());
+					EOS_LOG_WARN(
+						"eos.material", "legacy numeric cull mode in material '{}'; use a string", material.name);
+					switch (value) {
+					case 1:
+						material.renderState.cull = wgpu::CullMode::None;
+						break;
+					case 2:
+						material.renderState.cull = wgpu::CullMode::Front;
+						break;
+					default:
+						material.renderState.cull = wgpu::CullMode::Back;
+						break;
+					}
+				}
+			}
 			material.renderState.depthTest = getBool(*state, "depthTest", true);
 			material.renderState.depthWrite = getBool(*state, "depthWrite", true);
 		}
@@ -158,6 +218,10 @@ Result<Library> Library::fromJson(std::string_view json) {
 				binding.minBindingSize = static_cast<uint64_t>(getInt(bindingObject, "minBindingSize", 0));
 				binding.visibility = static_cast<uint32_t>(getInt(bindingObject, "visibility", 0));
 				binding.readOnly = getBool(bindingObject, "readOnly", true);
+				binding.sampleType = parseSampleType(getString(bindingObject, "sampleType"));
+				binding.viewDimension = parseViewDimension(getString(bindingObject, "viewDimension"));
+				binding.multisampled = getBool(bindingObject, "multisampled", false);
+				binding.samplerType = parseSamplerType(getString(bindingObject, "samplerType"));
 				material.bindings.push_back(std::move(binding));
 			}
 		}
@@ -183,6 +247,9 @@ Result<Library> Library::fromJson(std::string_view json) {
 				OverrideDesc override;
 				override.name = getString(overrideObject, "name");
 				override.id = static_cast<uint32_t>(getInt(overrideObject, "id", 0));
+				override.stage = getString(overrideObject, "stage");
+				if (override.stage.empty())
+					override.stage = "fragment";
 				material.overrides.push_back(std::move(override));
 			}
 		}
@@ -259,15 +326,16 @@ createBindGroupLayout(const wgpu::Device& device, const MaterialDesc& material, 
 			entry.buffer.minBindingSize = binding.minBindingSize;
 			break;
 		case BindingKind::Texture:
-			entry.texture.sampleType = wgpu::TextureSampleType::Float;
-			entry.texture.viewDimension = wgpu::TextureViewDimension::e2D;
-			entry.texture.multisampled = false;
+			entry.texture.sampleType = binding.sampleType;
+			entry.texture.viewDimension = binding.viewDimension;
+			entry.texture.multisampled = binding.multisampled;
 			break;
 		case BindingKind::Sampler:
-			entry.sampler.type = wgpu::SamplerBindingType::Filtering;
+			entry.sampler.type = binding.samplerType;
 			break;
 		case BindingKind::StorageBuffer:
-			entry.buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
+			entry.buffer.type =
+				binding.readOnly ? wgpu::BufferBindingType::ReadOnlyStorage : wgpu::BufferBindingType::Storage;
 			entry.buffer.minBindingSize = 0;
 			break;
 		}

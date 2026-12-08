@@ -74,6 +74,40 @@ BOOST_AUTO_TEST_CASE(format_version_major) {
 	BOOST_CHECK(!eos::material::Library::fromJson(withVersion("1.0.0.0")));
 }
 
+BOOST_AUTO_TEST_CASE(parses_string_enums_and_binding_types) {
+	constexpr std::string_view json = R"json({
+  "formatVersion": "1.1.0",
+  "materials": [
+    {
+      "name": "typed",
+      "renderState": {"queue": 2000, "cull": "front"},
+      "variants": [],
+      "bindings": [
+        {"group": 2, "binding": 0, "kind": "uniformBuffer", "minBindingSize": 16, "visibility": 3},
+        {"group": 2, "binding": 1, "kind": "texture", "sampleType": "uint", "viewDimension": "cube", "visibility": 2},
+        {"group": 2, "binding": 2, "kind": "sampler", "samplerType": "comparison", "visibility": 2},
+        {"group": 3, "binding": 0, "kind": "storageBuffer", "readOnly": false, "visibility": 1}
+      ],
+      "parameters": [],
+      "overrides": [{"name": "kGain", "id": 0, "stage": "vertex"}]
+    }
+  ]
+})json";
+
+	auto library = eos::material::Library::fromJson(json);
+	BOOST_REQUIRE(library);
+	const eos::material::MaterialDesc* material = library->find("typed");
+	BOOST_REQUIRE(material != nullptr);
+	BOOST_CHECK(material->renderState.cull == wgpu::CullMode::Front);
+	BOOST_REQUIRE_EQUAL(material->bindings.size(), 4u);
+	BOOST_CHECK(material->bindings[1].sampleType == wgpu::TextureSampleType::Uint);
+	BOOST_CHECK(material->bindings[1].viewDimension == wgpu::TextureViewDimension::Cube);
+	BOOST_CHECK(material->bindings[2].samplerType == wgpu::SamplerBindingType::Comparison);
+	BOOST_CHECK(!material->bindings[3].readOnly);
+	BOOST_REQUIRE_EQUAL(material->overrides.size(), 1u);
+	BOOST_CHECK_EQUAL(material->overrides[0].stage, "vertex");
+}
+
 BOOST_AUTO_TEST_CASE(parameter_block) {
 	auto library = eos::material::Library::fromJson(kMaterialJson);
 	BOOST_REQUIRE(library);

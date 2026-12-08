@@ -754,24 +754,38 @@ Result<void> MaterialRenderer::requestMaterialPipelines() {
 		fragment.targetCount = 1;
 		fragment.targets = &target;
 
-		std::vector<std::string> constantKeys;
-		std::vector<wgpu::ConstantEntry> constants;
-		constantKeys.reserve(material_->overrides.size());
+		std::vector<std::string> vertexKeys;
+		std::vector<std::string> fragmentKeys;
+		std::vector<wgpu::ConstantEntry> vertexConstants;
+		std::vector<wgpu::ConstantEntry> fragmentConstants;
+		vertexKeys.reserve(material_->overrides.size());
+		fragmentKeys.reserve(material_->overrides.size());
 		for (const eos::material::OverrideDesc& override : material_->overrides) {
 			const auto value = std::find_if(overrideValues_.begin(), overrideValues_.end(), [&](const auto& entry) {
 				return entry.first == override.name;
 			});
 			if (value == overrideValues_.end())
 				continue;
-			constantKeys.push_back(std::to_string(override.id));
-			wgpu::ConstantEntry entry{};
-			entry.key = std::string_view(constantKeys.back());
-			entry.value = value->second;
-			constants.push_back(entry);
+			const bool inVertex = override.stage == "vertex" || override.stage == "both";
+			const bool inFragment = override.stage == "fragment" || override.stage == "both";
+			if (inVertex) {
+				vertexKeys.push_back(std::to_string(override.id));
+				wgpu::ConstantEntry entry{};
+				entry.key = std::string_view(vertexKeys.back());
+				entry.value = value->second;
+				vertexConstants.push_back(entry);
+			}
+			if (inFragment) {
+				fragmentKeys.push_back(std::to_string(override.id));
+				wgpu::ConstantEntry entry{};
+				entry.key = std::string_view(fragmentKeys.back());
+				entry.value = value->second;
+				fragmentConstants.push_back(entry);
+			}
 		}
-		if (!constants.empty()) {
-			fragment.constantCount = static_cast<uint32_t>(constants.size());
-			fragment.constants = constants.data();
+		if (!fragmentConstants.empty()) {
+			fragment.constantCount = static_cast<uint32_t>(fragmentConstants.size());
+			fragment.constants = fragmentConstants.data();
 		}
 
 		wgpu::DepthStencilState depth{};
@@ -786,6 +800,10 @@ Result<void> MaterialRenderer::requestMaterialPipelines() {
 		descriptor.vertex.entryPoint = "vsMain";
 		descriptor.vertex.bufferCount = 1;
 		descriptor.vertex.buffers = &vertexLayout;
+		if (!vertexConstants.empty()) {
+			descriptor.vertex.constantCount = static_cast<uint32_t>(vertexConstants.size());
+			descriptor.vertex.constants = vertexConstants.data();
+		}
 		descriptor.primitive.topology = wgpu::PrimitiveTopology::TriangleList;
 		descriptor.primitive.frontFace = wgpu::FrontFace::CCW;
 		descriptor.primitive.cullMode = material_->renderState.cull;

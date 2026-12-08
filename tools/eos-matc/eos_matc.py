@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-FORMAT_VERSION = "1.0.0"
+FORMAT_VERSION = "1.1.0"
 RAW_DELIMITER = "EOSMATERIALJSON"
 
 
@@ -90,6 +90,34 @@ def uniform_size(type_info: dict) -> int:
     return 0
 
 
+def scalar_type(type_info: dict) -> str | None:
+    if type_info.get("kind") == "scalar":
+        return type_info.get("scalarType")
+    element = type_info.get("elementType", {})
+    if element.get("kind") == "scalar":
+        return element.get("scalarType")
+    return element.get("elementType", {}).get("scalarType")
+
+
+def texture_sample_type(result_type: dict) -> str:
+    scalar = scalar_type(result_type)
+    if scalar in ("uint8", "uint16", "uint32"):
+        return "uint"
+    if scalar in ("int8", "int16", "int32"):
+        return "sint"
+    return "float"
+
+
+def texture_view_dimension(shape: str) -> str:
+    return {
+        "texture2D": "2d",
+        "texture2DArray": "2dArray",
+        "textureCube": "cube",
+        "textureCubeArray": "cubeArray",
+        "texture3D": "3d",
+    }.get(shape, "2d")
+
+
 def collect_bindings(reflection: dict, stage_flag: int) -> dict[tuple[int, int], dict]:
     result: dict[tuple[int, int], dict] = {}
     for parameter in reflection.get("parameters", []):
@@ -110,11 +138,24 @@ def collect_bindings(reflection: dict, stage_flag: int) -> dict[tuple[int, int],
                 "minBindingSize": uniform_size(type_info),
             }
         elif kind == "samplerState":
-            entry = {"group": group, "binding": index, "kind": "sampler"}
+            # Comparison samplers and filtering samplers reflect identically;
+            # the material marks comparison sampler usage with a future attribute.
+            entry = {"group": group, "binding": index, "kind": "sampler", "samplerType": "filtering"}
         elif kind == "resource" and shape == "structuredBuffer":
-            entry = {"group": group, "binding": index, "kind": "storageBuffer", "readOnly": True}
+            entry = {
+                "group": group,
+                "binding": index,
+                "kind": "storageBuffer",
+                "readOnly": type_info.get("access") != "readWrite",
+            }
         elif kind == "resource" and isinstance(shape, str) and shape.startswith("texture"):
-            entry = {"group": group, "binding": index, "kind": "texture"}
+            entry = {
+                "group": group,
+                "binding": index,
+                "kind": "texture",
+                "sampleType": texture_sample_type(type_info.get("resultType", {})),
+                "viewDimension": texture_view_dimension(shape),
+            }
         else:
             continue
 
@@ -151,19 +192,60 @@ def collect_parameters(reflection: dict) -> list[dict]:
     return parameters
 
 
-def collect_overrides(reflection: dict) -> list[dict]:
+def collect_overrides(reflection: dict, stage: str, wgsl: str) -> list[dict]:
     overrides: list[dict] = []
     for parameter in reflection.get("parameters", []):
         binding = parameter.get("binding", {})
         if binding.get("kind") != "specializationConstant":
             continue
+        # Slang reflects file-scope constants in both stages even when a stage
+        # does not use them. Only set the pipeline constant on stages whose WGSL
+        # actually declares the override.
+        override_id = int(binding.get("index", 0))
+        if re.search(rf"@id\({override_id}\)\s+override\b", wgsl) is None:
+            continue
         overrides.append(
             {
                 "name": parameter.get("name", ""),
-                "id": int(binding.get("index", 0)),
+                "id": override_id,
+                "stage": stage,
             }
         )
     return overrides
+
+
+def merge_bindings(target: dict, source: dict) -> None:
+    for key, entry in source.items():
+        existing = target.get(key)
+        if existing is None:
+            target[key] = entry
+            continue
+        for field in ("kind", "sampleType", "viewDimension", "samplerType", "readOnly"):
+            if existing.get(field) != entry.get(field):
+                raise MatcError(f"binding {key} differs between stages or variants ({field})")
+        existing["visibility"] |= entry["visibility"]
+        existing["minBindingSize"] = max(existing.get("minBindingSize", 0), entry.get("minBindingSize", 0))
+
+
+def merge_parameters(target: list, source: list) -> None:
+    for parameter in source:
+        existing = next((item for item in target if item["name"] == parameter["name"]), None)
+        if existing is None:
+            target.append(parameter)
+        elif existing["offset"] != parameter["offset"] or existing["size"] != parameter["size"]:
+            raise MatcError(f"parameter {parameter['name']} differs between stages")
+
+
+def merge_overrides(target: list, source: list) -> None:
+    for item in source:
+        existing = next((entry for entry in target if entry["id"] == item["id"]), None)
+        if existing is None:
+            target.append(item)
+        else:
+            if existing["name"] != item["name"]:
+                raise MatcError(f"override id {item['id']} has conflicting names")
+            if existing["stage"] != item["stage"]:
+                existing["stage"] = "both"
 
 
 def camel_case(name: str) -> str:
@@ -177,6 +259,12 @@ def json_raw_string(text: str) -> str:
     return f'R"{RAW_DELIMITER}({text}){RAW_DELIMITER}"'
 
 
+def write_atomic(path: Path, text: str) -> None:
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(text, encoding="utf-8")
+    temporary.replace(path)
+
+
 def write_header(path: Path, name: str, document: dict) -> None:
     text = json.dumps(document, indent=2)
     variable = f"k{camel_case(name)}MaterialJson"
@@ -188,7 +276,7 @@ def write_header(path: Path, name: str, document: dict) -> None:
         f"inline constexpr std::string_view {variable} = {json_raw_string(text)};\n\n"
         "}  // namespace eos::generated\n"
     )
-    path.write_text(content, encoding="utf-8")
+    write_atomic(path, content)
 
 
 def model_count(args: argparse.Namespace, out_dir: Path) -> int:
@@ -229,25 +317,28 @@ def compile_pack(args: argparse.Namespace) -> None:
             }
         )
 
-        if variant == 0:
-            merged_bindings = collect_bindings(vertex_reflection, 1)
-            for key, entry in collect_bindings(fragment_reflection, 2).items():
-                if key in merged_bindings:
-                    merged_bindings[key]["visibility"] |= entry["visibility"]
-                else:
-                    merged_bindings[key] = entry
-            parameters = collect_parameters(fragment_reflection)
-            overrides = collect_overrides(fragment_reflection)
+        # Collect from both stages and every variant so a parameter or binding
+        # used only in the vertex stage or a non-default variant is not lost.
+        merge_bindings(merged_bindings, collect_bindings(vertex_reflection, 1))
+        merge_bindings(merged_bindings, collect_bindings(fragment_reflection, 2))
+        merge_parameters(parameters, collect_parameters(vertex_reflection))
+        merge_parameters(parameters, collect_parameters(fragment_reflection))
+        merge_overrides(overrides, collect_overrides(vertex_reflection, "vertex", vertex_wgsl))
+        merge_overrides(overrides, collect_overrides(fragment_reflection, "fragment", fragment_wgsl))
 
+        if variant == 0:
             entry = entry_point(fragment_reflection)
             models = attribute(entry, "eosModels") or [variants]
             queue = attribute(entry, "eosQueue") or [0]
-            cull = attribute(entry, "eosCull") or [2]
+            cull = attribute(entry, "eosCull") or ["back"]
+            cull_value = str(cull[0]).lower()
+            if cull_value not in ("none", "front", "back"):
+                raise MatcError(f"unknown eosCull value: {cull_value}")
             depth_test = attribute(entry, "eosDepthTest") or [1]
             depth_write = attribute(entry, "eosDepthWrite") or [1]
             render_state = {
                 "queue": int(queue[0]),
-                "cull": int(cull[0]),
+                "cull": cull_value,
                 "depthTest": bool(depth_test[0]),
                 "depthWrite": bool(depth_write[0]),
                 "models": int(models[0]),
@@ -270,7 +361,7 @@ def compile_pack(args: argparse.Namespace) -> None:
     }
 
     json_path = out_dir / f"{args.name}.json"
-    json_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    write_atomic(json_path, json.dumps(document, indent=2) + "\n")
     header_path = out_dir / f"{args.name}_material.h"
     write_header(header_path, args.name, document)
     print(

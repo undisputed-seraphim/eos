@@ -27,6 +27,10 @@ struct BindingDesc {
 	uint64_t minBindingSize = 0;
 	uint32_t visibility = 0;
 	bool readOnly = true;
+	wgpu::TextureSampleType sampleType = wgpu::TextureSampleType::Float;
+	wgpu::TextureViewDimension viewDimension = wgpu::TextureViewDimension::e2D;
+	bool multisampled = false;
+	wgpu::SamplerBindingType samplerType = wgpu::SamplerBindingType::Filtering;
 };
 
 struct ParameterDesc {
@@ -38,6 +42,7 @@ struct ParameterDesc {
 struct OverrideDesc {
 	std::string name;
 	uint32_t id = 0;
+	std::string stage = "fragment";
 };
 
 struct VariantDesc {

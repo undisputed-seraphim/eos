@@ -13,7 +13,7 @@ struct eosQueue {
 };
 [__AttributeUsage(_AttributeTargets.Function)]
 struct eosCull {
-    int value;
+    string value;
 };
 [__AttributeUsage(_AttributeTargets.Function)]
 struct eosDepthTest {
@@ -58,7 +58,7 @@ VSOut vsMain(
 [shader("fragment")]
 [eosModels(2)]
 [eosQueue(2000)]
-[eosCull(1)]
+[eosCull("back")]
 [eosDepthTest(1)]
 [eosDepthWrite(1)]
 float4 fsMain(VSOut input) : SV_Target {
