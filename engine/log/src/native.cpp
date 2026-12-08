@@ -166,7 +166,7 @@ private:
 	bool started_ = false;
 };
 
-std::unique_ptr<QuillBackend> gBackend;
+std::shared_ptr<QuillBackend> gBackend;
 
 #endif
 
@@ -177,11 +177,11 @@ bool installNative(const NativeBackendOptions& options) {
 	if (gBackend)
 		return true;
 	try {
-		auto backend = std::make_unique<QuillBackend>(options);
+		auto backend = std::make_shared<QuillBackend>(options);
 		if (!backend->start())
 			return false;
 		gBackend = std::move(backend);
-		setBackend(gBackend.get());
+		setBackend(gBackend);
 		return true;
 	} catch (...) {
 		return false;
@@ -196,8 +196,8 @@ void shutdownNative() {
 #if defined(EOS_LOG_HAS_QUILL)
 	if (!gBackend)
 		return;
-	setBackend(nullptr);
 	gBackend->stop();
+	setBackend(nullptr);
 	gBackend.reset();
 #endif
 }

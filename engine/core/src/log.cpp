@@ -5,9 +5,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #if defined(__EMSCRIPTEN__)
@@ -51,7 +53,7 @@ public:
 		if (prefix < 0)
 			return;
 
-		std::size_t used = std::min(static_cast<std::size_t>(prefix), sizeof(line) - 1);
+		std::size_t used = std::min(static_cast<std::size_t>(prefix), sizeof(line) - 2);
 		const std::size_t room = sizeof(line) - used - 2; // newline and terminator
 		const std::size_t messageBytes = std::min(record.message.size(), room);
 		std::memcpy(line + used, record.message.data(), messageBytes);
@@ -88,22 +90,64 @@ std::atomic<Backend*> gBackend{&gDefaultBackend};
 std::atomic<Level> gGlobalLevel{Level::Info};
 std::atomic<uint64_t> gFrame{0};
 
+// Installed backends stay alive until process exit. A thread that already
+// loaded the pointer can finish its call after shutdown without a use-after-
+// free. The list is intentionally leaked so it is safe during static teardown.
+struct OwnedBackends {
+	std::mutex mutex;
+	std::vector<std::shared_ptr<Backend>> backends;
+};
+
+[[nodiscard]] OwnedBackends& ownedBackends() {
+	static OwnedBackends* storage = new OwnedBackends();
+	return *storage;
+}
+
 struct LevelEntry {
 	std::string name;
 	Level level;
 };
 
-std::mutex gLevelMutex;
-std::vector<LevelEntry> gLevels;
-// Non-zero once any per-logger override exists. The common case has none, so
-// enabled() stays lock-free and does not scan the override list.
-std::atomic<uint32_t> gLevelOverrideCount{0};
+struct LevelTable {
+	std::vector<LevelEntry> entries;
+};
+
+// Readers take an immutable snapshot with one atomic load; setLevel publishes a
+// new table. Retired tables are kept alive for readers that were preempted
+// mid-scan. The storage is intentionally leaked for the same reason.
+struct LevelStorage {
+	std::mutex mutex;
+	LevelTable initial;
+	std::vector<std::unique_ptr<LevelTable>> retired;
+};
+
+[[nodiscard]] LevelStorage& levelStorage() {
+	static LevelStorage* storage = new LevelStorage();
+	return *storage;
+}
+
+std::atomic<const LevelTable*> gLevels{&levelStorage().initial};
 
 } // namespace
 
 void setBackend(Backend* backend) noexcept {
 	gBackend.store(backend != nullptr ? backend : &gDefaultBackend, std::memory_order_release);
 }
+
+void setBackend(std::shared_ptr<Backend> backend) noexcept {
+	if (backend == nullptr) {
+		gBackend.store(&gDefaultBackend, std::memory_order_release);
+		return;
+	}
+	Backend* raw = backend.get();
+	{
+		std::lock_guard lock(ownedBackends().mutex);
+		ownedBackends().backends.push_back(std::move(backend));
+	}
+	gBackend.store(raw, std::memory_order_release);
+}
+
+void setBackend(std::nullptr_t) noexcept { gBackend.store(&gDefaultBackend, std::memory_order_release); }
 
 Backend* backend() noexcept { return gBackend.load(std::memory_order_acquire); }
 
@@ -119,15 +163,23 @@ void setLevel(std::string_view logger, Level level) noexcept {
 		setGlobalLevel(level);
 		return;
 	}
-	std::lock_guard lock(gLevelMutex);
-	for (LevelEntry& entry : gLevels) {
+
+	LevelStorage& storage = levelStorage();
+	std::lock_guard lock(storage.mutex);
+	auto next = std::make_unique<LevelTable>(*gLevels.load(std::memory_order_relaxed));
+	for (LevelEntry& entry : next->entries) {
 		if (entry.name == logger) {
 			entry.level = level;
+			const LevelTable* published = next.get();
+			storage.retired.push_back(std::move(next));
+			gLevels.store(published, std::memory_order_release);
 			return;
 		}
 	}
-	gLevels.push_back({std::string(logger), level});
-	gLevelOverrideCount.fetch_add(1, std::memory_order_release);
+	next->entries.push_back({std::string(logger), level});
+	const LevelTable* published = next.get();
+	storage.retired.push_back(std::move(next));
+	gLevels.store(published, std::memory_order_release);
 }
 
 void setGlobalLevel(Level level) noexcept { gGlobalLevel.store(level, std::memory_order_release); }
@@ -139,22 +191,20 @@ bool enabled(std::string_view logger, Level level) noexcept {
 		return false;
 
 	Level effective = gGlobalLevel.load(std::memory_order_acquire);
-	if (gLevelOverrideCount.load(std::memory_order_acquire) == 0)
+	const LevelTable* table = gLevels.load(std::memory_order_acquire);
+	if (table->entries.empty())
 		return level >= effective;
 
-	{
-		std::lock_guard lock(gLevelMutex);
-		size_t bestLength = 0;
-		for (const LevelEntry& entry : gLevels) {
-			if (entry.name.size() > logger.size() || entry.name.size() < bestLength)
-				continue;
-			if (logger.substr(0, entry.name.size()) != entry.name)
-				continue;
-			if (logger.size() != entry.name.size() && logger[entry.name.size()] != '.')
-				continue;
-			bestLength = entry.name.size();
-			effective = entry.level;
-		}
+	size_t bestLength = 0;
+	for (const LevelEntry& entry : table->entries) {
+		if (entry.name.size() > logger.size() || entry.name.size() < bestLength)
+			continue;
+		if (logger.substr(0, entry.name.size()) != entry.name)
+			continue;
+		if (logger.size() != entry.name.size() && logger[entry.name.size()] != '.')
+			continue;
+		bestLength = entry.name.size();
+		effective = entry.level;
 	}
 	return level >= effective;
 }

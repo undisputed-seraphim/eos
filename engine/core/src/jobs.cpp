@@ -3,12 +3,20 @@
 #include <algorithm>
 #include <condition_variable>
 #include <deque>
+#include <latch>
 #include <mutex>
 #include <thread>
 #include <utility>
 #include <vector>
 
 namespace eos::jobs {
+namespace {
+
+// Nested calls from a worker run inline. Without this, a worker blocked in a
+// nested parallelFor can starve the queue and deadlock.
+thread_local bool tIsWorker = false;
+
+} // namespace
 
 uint32_t defaultThreadCount() noexcept {
 #if defined(__EMSCRIPTEN__)
@@ -40,14 +48,17 @@ struct System::Impl {
 	}
 
 	void workerLoop() {
+		tIsWorker = true;
 		for (;;) {
 			std::function<void()> task;
 			{
 				std::unique_lock lock(mutex);
 				cv.wait(lock, [this] { return stop || !queue.empty(); });
 				if (queue.empty()) {
-					if (stop)
+					if (stop) {
+						tIsWorker = false;
 						return;
+					}
 					continue;
 				}
 				task = std::move(queue.front());
@@ -65,22 +76,10 @@ struct System::Impl {
 		cv.notify_one();
 	}
 
-	void taskFinished() {
-		{
-			std::lock_guard lock(mutex);
-			--pending;
-			if (pending != 0)
-				return;
-		}
-		done.notify_all();
-	}
-
 	std::vector<std::jthread> workers;
 	std::deque<std::function<void()>> queue;
 	std::mutex mutex;
 	std::condition_variable cv;
-	std::condition_variable done;
-	size_t pending = 0;
 	bool stop = false;
 };
 
@@ -94,7 +93,7 @@ uint32_t System::threadCount() const noexcept { return static_cast<uint32_t>(imp
 void System::parallelFor(size_t count, size_t grain, const std::function<void(size_t, size_t)>& fn) {
 	if (count == 0 || !fn)
 		return;
-	if (impl_->workers.empty() || grain == 0 || count <= grain) {
+	if (impl_->workers.empty() || tIsWorker || grain == 0 || count <= grain) {
 		fn(0, count);
 		return;
 	}
@@ -104,21 +103,21 @@ void System::parallelFor(size_t count, size_t grain, const std::function<void(si
 	const size_t chunkSize = (count + requestedChunks - 1) / requestedChunks;
 	const size_t chunks = (count + chunkSize - 1) / chunkSize;
 
-	{
-		std::lock_guard lock(impl_->mutex);
-		impl_->pending = chunks;
-	}
-	for (size_t chunk = 0; chunk < chunks; ++chunk) {
+	// Each call owns its latch; the caller also executes a chunk instead of
+	// only waiting. This keeps concurrent parallelFor calls independent.
+	std::latch remaining{static_cast<std::ptrdiff_t>(chunks)};
+	for (size_t chunk = 1; chunk < chunks; ++chunk) {
 		const size_t begin = chunk * chunkSize;
 		const size_t end = std::min(count, begin + chunkSize);
-		impl_->enqueue([this, begin, end, &fn] {
+		impl_->enqueue([&fn, &remaining, begin, end] {
 			fn(begin, end);
-			impl_->taskFinished();
+			remaining.count_down();
 		});
 	}
 
-	std::unique_lock lock(impl_->mutex);
-	impl_->done.wait(lock, [this] { return impl_->pending == 0; });
+	fn(0, std::min(count, chunkSize));
+	remaining.count_down();
+	remaining.wait();
 }
 
 } // namespace eos::jobs

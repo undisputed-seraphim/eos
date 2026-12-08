@@ -65,6 +65,20 @@ BOOST_AUTO_TEST_CASE(macros_capture_the_call_site) {
 	BOOST_CHECK_EQUAL(capture.records[0].logger, "eos.test.location");
 }
 
+BOOST_AUTO_TEST_CASE(long_messages_are_truncated) {
+	CaptureBackend capture;
+	eos::log::setBackend(&capture);
+	eos::log::setGlobalLevel(eos::log::Level::Info);
+
+	const std::string longText(4096, 'x');
+	EOS_LOG_INFO("eos.test.long", "{}", longText);
+	eos::log::setBackend(nullptr);
+
+	BOOST_REQUIRE_EQUAL(capture.records.size(), 1u);
+	BOOST_CHECK_EQUAL(capture.records[0].message.size(), 1023u);
+	BOOST_CHECK(capture.records[0].message.ends_with("..."));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 } // namespace

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <memory>
 #include <source_location>
 #include <string_view>
 #include <thread>
@@ -49,7 +50,12 @@ public:
 // stderr backend.
 using Sink = void (*)(const Record&) noexcept;
 
+// The raw-pointer overload installs a non-owning backend (tests, static
+// backends). The shared_ptr overload transfers ownership, so a concurrent
+// log() call keeps the backend alive until it returns.
 void setBackend(Backend* backend) noexcept;
+void setBackend(std::shared_ptr<Backend> backend) noexcept;
+void setBackend(std::nullptr_t) noexcept;
 [[nodiscard]] Backend* backend() noexcept;
 void setSink(Sink sink) noexcept;
 [[nodiscard]] Sink sink() noexcept;
