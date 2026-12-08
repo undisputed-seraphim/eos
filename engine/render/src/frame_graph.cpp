@@ -91,6 +91,10 @@ FrameGraph::FrameGraph(wgpu::Device device)
 void FrameGraph::beginFrame() {
 	passes_.clear();
 	live_.clear();
+	for (TextureEntry& entry : textures_) {
+		entry.preserved = false;
+		entry.imported = false;
+	}
 	compiled_ = false;
 	++frameIndex_;
 }

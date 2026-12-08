@@ -224,6 +224,18 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 			source.emissive_factor[2],
 		};
 		material.doubleSided = source.double_sided != 0;
+		switch (source.alpha_mode) {
+		case cgltf_alpha_mode_mask:
+			material.alphaMode = AlphaMode::Mask;
+			break;
+		case cgltf_alpha_mode_blend:
+			material.alphaMode = AlphaMode::Blend;
+			break;
+		default:
+			material.alphaMode = AlphaMode::Opaque;
+			break;
+		}
+		material.alphaCutoff = source.alpha_cutoff;
 		if (source.pbr_metallic_roughness.base_color_texture.texture != nullptr) {
 			const size_t textureIndex =
 				static_cast<size_t>(source.pbr_metallic_roughness.base_color_texture.texture - data.textures);

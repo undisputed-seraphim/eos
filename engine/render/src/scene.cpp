@@ -23,6 +23,7 @@ std::span<const RenderItem> Scene::buildRenderItems() {
 		items_.push_back({
 			world,
 			entity.index + 1,
+			renderable.mesh,
 			renderable.material,
 			makeSortKey(renderable.queue, renderable.priority, renderable.material, depth),
 		});

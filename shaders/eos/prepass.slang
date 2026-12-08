@@ -1,9 +1,11 @@
 #include "eos/view.slang"
 #include "eos/object.slang"
+#include "eos/material.slang"
 
 struct VSOut {
     float4 position : SV_Position;
     float3 normal : NORMAL;
+    float2 uv : UV;
     nointerpolation uint id : ID;
 };
 
@@ -16,17 +18,23 @@ struct PSOut {
 VSOut vsMain(
     float3 position : POSITION,
     float3 normal : NORMAL,
+    float2 uv : UV,
     uint instance : SV_InstanceID) {
     ObjectData object = objects[instance];
     VSOut out;
     out.position = mul(view.viewProj, mul(object.model, float4(position, 1.0)));
     out.normal = normalize(mul(object.normalMatrix, float4(normal, 0.0)).xyz);
+    out.uv = uv;
     out.id = object.id;
     return out;
 }
 
 [shader("fragment")]
 PSOut fsMain(VSOut input) {
+    float4 texel = albedoTex.Sample(albedoSampler, input.uv);
+    if (texel.a < params.alphaCutoff)
+        discard;
+
     PSOut out;
     out.normal = float4(input.normal * 0.5 + 0.5, 1.0);
     out.id = input.id;

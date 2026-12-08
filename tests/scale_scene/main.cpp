@@ -12,10 +12,9 @@
 
 #include "capture.h"
 #include "eos/core/log.h"
-#include "eos/core/math.h"
 #include "eos/gpu/context.h"
-#include "eos/render/scene.h"
-#include "material_renderer.h"
+#include "eos/render/renderer.h"
+#include "sample_content.h"
 
 namespace {
 
@@ -56,9 +55,7 @@ bool parseArgs(int argc, char** argv, Options& options) {
 	return options.width > 0 && options.height > 0;
 }
 
-// A deterministic grid of cube instances. Object count and depth complexity
-// are what the M2 shadow and clustered-light work needs to exercise.
-void buildScene(eos::render::Scene& scene) {
+void buildScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material) {
 	scene.clear();
 	scene.camera.position = {13.0f, 10.0f, 17.0f};
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
@@ -81,7 +78,7 @@ void buildScene(eos::render::Scene& scene) {
 				};
 				const eos::render::Entity entity = scene.create();
 				scene.transforms().setLocal(entity, eos::math::translationMatrix(position) * scale);
-				scene.renderables().add(entity, {.mesh = 0, .material = 0});
+				scene.renderables().add(entity, {.mesh = mesh, .material = material});
 			}
 		}
 	}
@@ -90,7 +87,7 @@ void buildScene(eos::render::Scene& scene) {
 bool checkStats(const eos::gpu::FrameStats& stats, uint32_t itemCount) {
 	const uint32_t expectedInstances = itemCount * 2; // prepass and forward
 	const bool ok = stats.passes == 3 && stats.draws == 3 && stats.instances == expectedInstances &&
-					stats.bindGroups == 7 && stats.pipelineBinds == 3;
+					stats.bindGroups == 8 && stats.pipelineBinds == 3;
 	if (!ok) {
 		std::fprintf(
 			stderr,
@@ -137,41 +134,46 @@ int main(int argc, char** argv) {
 	wgpu::Texture target = context.device().CreateTexture(&targetDescriptor);
 	wgpu::TextureView view = target.CreateView();
 
-	eos::samples::MaterialRenderer renderer;
-	if (auto result = renderer.initialize(context); !result) {
+	const eos::samples::MaterialAssets assets = eos::samples::materialAssets();
+	eos::render::RendererConfig config;
+	config.materialJson = assets.materialJson;
+	config.outputJson = assets.outputJson;
+	config.prepassJson = assets.prepassJson;
+
+	eos::render::Renderer renderer;
+	if (auto result = renderer.initialize(context, config); !result) {
 		std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
 	auto cube = eos::samples::makeCubeMesh();
-	if (auto result = renderer.setMesh(cube.vertices, cube.indices); !result) {
-		std::fprintf(stderr, "mesh setup failed: %s\n", result.error().message.c_str());
+	auto mesh = renderer.addMesh(cube.vertices, cube.indices);
+	if (!mesh) {
+		std::fprintf(stderr, "mesh setup failed: %s\n", mesh.error().message.c_str());
 		return 1;
 	}
-	// A flat albedo keeps the scale golden free of checker moire; the lit cube
-	// sample still exercises the procedural checker at close range.
-	const uint8_t white[4] = {255, 255, 255, 255};
-	if (auto result = renderer.setBaseColorTexture(white, 1, 1, true); !result) {
-		std::fprintf(stderr, "texture setup failed: %s\n", result.error().message.c_str());
-		return 1;
-	}
-	if (auto result = renderer.setBaseColor({1.0f, 0.6f, 0.45f, 1.0f}); !result) {
-		std::fprintf(stderr, "material setup failed: %s\n", result.error().message.c_str());
+	// The scale golden uses a flat albedo to avoid checker moire.
+	const uint8_t flat[4] = {255, 255, 255, 255};
+	const eos::render::TextureLevelView level{flat, 1, 1};
+	eos::render::MaterialDesc material;
+	material.variant = 1;
+	material.baseColor = {1.0f, 0.6f, 0.45f, 1.0f};
+	material.levels = std::span<const eos::render::TextureLevelView>(&level, 1);
+	material.srgb = true;
+	auto materialHandle = renderer.addMaterial(material);
+	if (!materialHandle) {
+		std::fprintf(stderr, "material setup failed: %s\n", materialHandle.error().message.c_str());
 		return 1;
 	}
 
 	eos::render::Scene scene;
-	buildScene(scene);
-	renderer.setCamera(scene.camera);
-	renderer.setLight(scene.light);
-	if (auto result = renderer.setRenderItems(scene.buildRenderItems()); !result) {
-		std::fprintf(stderr, "render item setup failed: %s\n", result.error().message.c_str());
-		return 1;
-	}
+	buildScene(scene, mesh->index, materialHandle->index);
+	eos::render::View renderView;
+	renderView.camera = scene.camera;
+
 	if (auto result = renderer.prepare(wgpu::TextureFormat::RGBA8Unorm); !result) {
 		std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
-
 	const auto pipelineDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
 	while (!renderer.ready(wgpu::TextureFormat::RGBA8Unorm) && std::chrono::steady_clock::now() < pipelineDeadline) {
 		context.poll();
@@ -182,7 +184,9 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 
-	if (auto result = renderer.render(view, wgpu::TextureFormat::RGBA8Unorm, options.width, options.height); !result) {
+	if (auto result =
+			renderer.render(scene, renderView, view, wgpu::TextureFormat::RGBA8Unorm, options.width, options.height);
+		!result) {
 		std::fprintf(stderr, "render failed: %s\n", result.error().message.c_str());
 		return 1;
 	}

@@ -1,8 +1,10 @@
 #include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -11,9 +13,9 @@
 
 #include "capture.h"
 #include "eos/core/log.h"
-#include "eos/core/math.h"
 #include "eos/gpu/context.h"
-#include "material_renderer.h"
+#include "eos/render/renderer.h"
+#include "sample_content.h"
 
 namespace {
 
@@ -24,20 +26,21 @@ struct Options {
 	uint32_t variant = 1;
 	uint32_t tonemap = 1;
 	double gain = 1.0;
+	bool multiMaterial = false;
 };
-
-bool parseF64(std::string_view text, double& out) {
-	const std::string value(text);
-	char* end = nullptr;
-	out = std::strtod(value.c_str(), &end);
-	return end != value.c_str() && *end == '\0';
-}
 
 bool parseU32(std::string_view text, uint32_t& out) {
 	const auto* begin = text.data();
 	const auto* end = text.data() + text.size();
 	const auto result = std::from_chars(begin, end, out);
 	return result.ec == std::errc{} && result.ptr == end;
+}
+
+bool parseF64(std::string_view text, double& out) {
+	const std::string value(text);
+	char* end = nullptr;
+	out = std::strtod(value.c_str(), &end);
+	return end != value.c_str() && *end == '\0';
 }
 
 bool parseArgs(int argc, char** argv, Options& options) {
@@ -60,6 +63,8 @@ bool parseArgs(int argc, char** argv, Options& options) {
 		} else if (arg == "--gain" && i + 1 < argc) {
 			if (!parseF64(argv[++i], options.gain))
 				return false;
+		} else if (arg == "--multi-material") {
+			options.multiMaterial = true;
 		} else {
 			std::fprintf(stderr, "unknown argument: %.*s\n", static_cast<int>(arg.size()), arg.data());
 			return false;
@@ -76,7 +81,7 @@ int main(int argc, char** argv) {
 		std::fprintf(
 			stderr,
 			"usage: eos_lit_cube_headless [--output FILE] [--width N] [--height N] "
-			"[--variant N] [--tonemap N] [--gain F]\n");
+			"[--variant N] [--tonemap N] [--gain F] [--multi-material]\n");
 		return 2;
 	}
 
@@ -102,42 +107,73 @@ int main(int argc, char** argv) {
 	wgpu::Texture target = context.device().CreateTexture(&targetDescriptor);
 	wgpu::TextureView view = target.CreateView();
 
-	eos::samples::MaterialRenderer renderer;
-	if (auto result = renderer.initialize(context); !result) {
+	const eos::samples::MaterialAssets assets = eos::samples::materialAssets();
+	eos::render::Renderer renderer;
+	eos::render::RendererConfig config;
+	config.materialJson = assets.materialJson;
+	config.outputJson = assets.outputJson;
+	config.prepassJson = assets.prepassJson;
+	if (auto result = renderer.initialize(context, config); !result) {
 		std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
+
 	auto cube = eos::samples::makeCubeMesh();
-	if (auto result = renderer.setMesh(cube.vertices, cube.indices); !result) {
-		std::fprintf(stderr, "mesh setup failed: %s\n", result.error().message.c_str());
+	auto cubeMesh = renderer.addMesh(cube.vertices, cube.indices);
+	if (!cubeMesh) {
+		std::fprintf(stderr, "cube mesh setup failed: %s\n", cubeMesh.error().message.c_str());
 		return 1;
 	}
+
 	auto checker = eos::samples::makeCheckerTexture();
-	if (auto result = renderer.setBaseColorTexture(checker.data(), 16, 16, true); !result) {
-		std::fprintf(stderr, "texture setup failed: %s\n", result.error().message.c_str());
-		return 1;
-	}
-	if (auto result = renderer.setBaseColor({1.0f, 0.6f, 0.45f, 1.0f}); !result) {
-		std::fprintf(stderr, "material setup failed: %s\n", result.error().message.c_str());
-		return 1;
-	}
-	if (auto result = renderer.setMaterialVariant(options.variant); !result) {
-		std::fprintf(stderr, "variant setup failed: %s\n", result.error().message.c_str());
+	const eos::render::TextureLevelView checkerLevel{checker.data(), 16, 16};
+	eos::render::MaterialDesc opaque;
+	opaque.variant = options.variant;
+	opaque.baseColor = {1.0f, 0.6f, 0.45f, 1.0f};
+	opaque.levels = std::span<const eos::render::TextureLevelView>(&checkerLevel, 1);
+	opaque.srgb = true;
+	auto opaqueMaterial = renderer.addMaterial(opaque);
+	if (!opaqueMaterial) {
+		std::fprintf(stderr, "material setup failed: %s\n", opaqueMaterial.error().message.c_str());
 		return 1;
 	}
 	if (auto result = renderer.setOverride("kGain", options.gain); !result) {
 		std::fprintf(stderr, "override setup failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
-	renderer.setOutputTransform(options.tonemap);
+
 	eos::render::Scene scene;
-	eos::samples::configureCubeScene(scene);
-	renderer.setCamera(scene.camera);
-	renderer.setLight(scene.light);
-	if (auto result = renderer.setRenderItems(scene.buildRenderItems()); !result) {
-		std::fprintf(stderr, "render item setup failed: %s\n", result.error().message.c_str());
-		return 1;
+	if (options.multiMaterial) {
+		auto quad = eos::samples::makeQuadMesh();
+		auto quadMesh = renderer.addMesh(quad.vertices, quad.indices);
+		if (!quadMesh) {
+			std::fprintf(stderr, "quad mesh setup failed: %s\n", quadMesh.error().message.c_str());
+			return 1;
+		}
+		auto alphaTexture = eos::samples::makeAlphaCheckerTexture();
+		const eos::render::TextureLevelView alphaLevel{alphaTexture.data(), 16, 16};
+		eos::render::MaterialDesc alpha;
+		alpha.variant = 1;
+		alpha.baseColor = {0.55f, 0.8f, 1.0f, 1.0f};
+		alpha.alphaCutoff = 0.5f;
+		alpha.doubleSided = true;
+		alpha.levels = std::span<const eos::render::TextureLevelView>(&alphaLevel, 1);
+		alpha.srgb = true;
+		auto alphaMaterial = renderer.addMaterial(alpha);
+		if (!alphaMaterial) {
+			std::fprintf(stderr, "alpha material setup failed: %s\n", alphaMaterial.error().message.c_str());
+			return 1;
+		}
+		eos::samples::configureMultiMaterialScene(
+			scene, cubeMesh->index, quadMesh->index, opaqueMaterial->index, alphaMaterial->index);
+	} else {
+		eos::samples::configureCubeScene(scene, cubeMesh->index, opaqueMaterial->index);
 	}
+
+	eos::render::View renderView;
+	renderView.camera = scene.camera;
+	renderView.outputTransform = options.tonemap;
+
 	if (auto result = renderer.prepare(wgpu::TextureFormat::RGBA8Unorm); !result) {
 		std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
 		return 1;
@@ -153,7 +189,9 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 
-	if (auto result = renderer.render(view, wgpu::TextureFormat::RGBA8Unorm, options.width, options.height); !result) {
+	if (auto result =
+			renderer.render(scene, renderView, view, wgpu::TextureFormat::RGBA8Unorm, options.width, options.height);
+		!result) {
 		std::fprintf(stderr, "render failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
@@ -161,6 +199,14 @@ int main(int argc, char** argv) {
 	if (context.errorCount() != 0) {
 		std::fprintf(stderr, "WebGPU reported %u error(s)\n", context.errorCount());
 		return 1;
+	}
+	if (options.multiMaterial) {
+		const eos::gpu::FrameStats& stats = renderer.stats();
+		if (stats.draws != 5 || stats.instances != 8) {
+			std::fprintf(
+				stderr, "multi-material stats mismatch: draws=%u instances=%u\n", stats.draws, stats.instances);
+			return 1;
+		}
 	}
 
 	std::vector<uint8_t> png;

@@ -57,8 +57,9 @@ private:
 };
 
 // M1 frame graph: ordered render passes, resource lifetime tracking, dead-pass
-// culling and a persistent texture pool keyed by a caller-provided id. There is
-// no aliasing or async-compute scheduling yet.
+// culling and a persistent texture pool keyed by a caller-provided id. Keys are
+// caller-scoped; same-shaped transients with different keys are not shared.
+// There is no aliasing or async-compute scheduling yet.
 class FrameGraph {
 public:
 	friend class PassBuilder;
@@ -73,12 +74,15 @@ public:
 	importTexture(uint64_t key, wgpu::Texture texture, wgpu::TextureView view, std::string_view label = {});
 
 	// Marks a resource as externally visible (debug view, future outlines) so
-	// its producer survives culling.
+	// its producer survives culling. Preservation is per frame: beginFrame()
+	// clears it.
 	void preserve(TextureHandle handle);
 
 	PassBuilder addPass(std::string_view name);
 
-	// Computes the live pass set. Call after all passes are declared.
+	// Computes the live pass set. Call after all passes are declared. Reads are
+	// ordering edges: a pass that loads an existing attachment (LoadOp::Load)
+	// must declare read(handle), otherwise its producer may be culled.
 	void compile();
 
 	// Executes live passes in declaration order.

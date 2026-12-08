@@ -1,6 +1,7 @@
 #include "eos/common.slang"
 #include "eos/view.slang"
 #include "eos/object.slang"
+#include "eos/material.slang"
 #include "eos/shading.slang"
 
 [__AttributeUsage(_AttributeTargets.Function)]
@@ -24,16 +25,9 @@ struct eosDepthWrite {
     int value;
 };
 
-struct MaterialParams {
-    float4 baseColor;
-};
-
 // Override constant used by the override golden. The default of 1.0 keeps the
 // normal material unchanged; the runtime keys it by @id(0).
 [[vk::constant_id(0)]] const float kGain = 1.0;
-[[vk::binding(0, 2)]] ConstantBuffer<MaterialParams> params;
-[[vk::binding(1, 2)]] Texture2D<float4> albedoTex;
-[[vk::binding(2, 2)]] SamplerState albedoSampler;
 
 struct VSOut {
     float4 position : SV_Position;
@@ -63,6 +57,9 @@ VSOut vsMain(
 [eosDepthWrite(1)]
 float4 fsMain(VSOut input) : SV_Target {
     float4 texel = albedoTex.Sample(albedoSampler, input.uv);
+    if (texel.a < params.alphaCutoff)
+        discard;
+
     SurfaceData surface;
     surface.normal = normalize(input.normal);
     surface.baseColor = texel.rgb * params.baseColor.rgb;

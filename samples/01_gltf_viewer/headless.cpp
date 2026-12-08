@@ -13,10 +13,10 @@
 #include "capture.h"
 #include "eos/assets/gltf.h"
 #include "eos/core/log.h"
-#include "eos/core/math.h"
 #include "eos/gpu/context.h"
-#include "eos/render/scene.h"
-#include "material_renderer.h"
+#include "eos/render/renderer.h"
+#include "gltf_scene.h"
+#include "sample_content.h"
 
 #ifndef EOS_DEFAULT_MODEL
 #define EOS_DEFAULT_MODEL "tests/assets/DamagedHelmet/DamagedHelmet.gltf"
@@ -85,7 +85,7 @@ int main(int argc, char** argv) {
 		std::fprintf(
 			stderr,
 			"usage: eos_gltf_viewer_headless [--model FILE] [--output FILE] "
-			"[--width N] [--height N] [--ev EV100] [--tonemap N]\n");
+			"[--width N] [--height N] [--ev EV100] [--tonemap N] [--reload-material]\n");
 		return 2;
 	}
 
@@ -99,22 +99,6 @@ int main(int argc, char** argv) {
 	if (asset->nodes.empty() || asset->meshes.empty()) {
 		std::fprintf(stderr, "glTF has no renderable mesh\n");
 		return 1;
-	}
-
-	const eos::assets::RenderNode& node = asset->nodes[0];
-	const eos::assets::Mesh& mesh = asset->meshes[node.mesh];
-	eos::assets::Material material;
-	if (node.material < asset->materials.size())
-		material = asset->materials[node.material];
-
-	std::vector<eos::samples::MeshVertex> vertices;
-	vertices.reserve(mesh.vertices.size());
-	for (const eos::assets::MeshVertex& vertex : mesh.vertices) {
-		vertices.push_back({
-			{vertex.position.x, vertex.position.y, vertex.position.z},
-			{vertex.normal.x, vertex.normal.y, vertex.normal.z},
-			{vertex.uv.x, vertex.uv.y},
-		});
 	}
 
 	wgpu::Instance instance = eos::gpu::Context::createInstance("eos-gltf-viewer");
@@ -135,71 +119,26 @@ int main(int argc, char** argv) {
 		static_cast<uint64_t>(wgpu::TextureUsage::RenderAttachment) |
 		static_cast<uint64_t>(wgpu::TextureUsage::CopySrc));
 	wgpu::Texture target = context.device().CreateTexture(&targetDescriptor);
-	wgpu::TextureView view = target.CreateView();
+	wgpu::TextureView targetView = target.CreateView();
 
-	eos::samples::MaterialRenderer renderer;
-	if (auto result = renderer.initialize(context); !result) {
+	const eos::samples::MaterialAssets assets = eos::samples::materialAssets();
+	eos::render::RendererConfig config;
+	config.materialJson = assets.materialJson;
+	config.outputJson = assets.outputJson;
+	config.prepassJson = assets.prepassJson;
+	eos::render::Renderer renderer;
+	if (auto result = renderer.initialize(context, config); !result) {
 		std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
-	renderer.setOutputTransform(options.tonemap);
-	if (auto result = renderer.setMesh(vertices, mesh.indices); !result) {
-		std::fprintf(stderr, "mesh setup failed: %s\n", result.error().message.c_str());
+
+	auto built = eos::samples::buildGltfScene(renderer, *asset, options.ev100);
+	if (!built) {
+		std::fprintf(stderr, "glTF scene setup failed: %s\n", built.error().message.c_str());
 		return 1;
 	}
-	if (auto result = renderer.setBaseColor(material.baseColor); !result) {
-		std::fprintf(stderr, "material setup failed: %s\n", result.error().message.c_str());
-		return 1;
-	}
-	if (material.baseColorTexture < asset->textures.size()) {
-		const eos::assets::Texture& texture = asset->textures[material.baseColorTexture];
-		std::vector<eos::samples::TextureLevelView> levels;
-		levels.reserve(texture.levels.size());
-		for (const eos::assets::TextureLevel& level : texture.levels)
-			levels.push_back({level.rgba8.data(), level.width, level.height});
-		if (auto result = renderer.setBaseColorTexture(levels, texture.srgb); !result) {
-			std::fprintf(stderr, "texture setup failed: %s\n", result.error().message.c_str());
-			return 1;
-		}
-	} else {
-		const uint8_t white[4] = {255, 255, 255, 255};
-		if (auto result = renderer.setBaseColorTexture(white, 1, 1, true); !result) {
-			std::fprintf(stderr, "texture setup failed: %s\n", result.error().message.c_str());
-			return 1;
-		}
-	}
-
-	eos::render::Camera camera;
-	camera.position = asset->bounds.center();
-	const eos::math::Vec3f extents = asset->bounds.extents();
-	const float radius = std::max({extents.x, extents.y, extents.z});
-	camera.fovYRadians = eos::math::radians(45.0f);
-	const float distance = radius / std::tan(camera.fovYRadians * 0.5f) * 1.7f;
-	camera.position += eos::math::normalize(eos::math::Vec3f{0.6f, 0.35f, 1.0f}) * distance;
-	camera.target = asset->bounds.center();
-	camera.ev100 = options.ev100;
-
-	eos::render::DirectionalLight light;
-	light.direction = {0.4f, 0.8f, 0.6f};
-	light.color = {1.0f, 0.96f, 0.9f};
-	light.illuminance = 100000.0f;
-
-	eos::render::Scene scene;
-	scene.camera = camera;
-	scene.light = light;
-	for (const eos::assets::RenderNode& candidate : asset->nodes) {
-		if (candidate.mesh != node.mesh || candidate.material != node.material)
-			continue;
-		const eos::render::Entity entity = scene.create();
-		scene.transforms().setLocal(entity, candidate.transform);
-		scene.renderables().add(entity, {.mesh = 0, .material = 0});
-	}
-	renderer.setCamera(scene.camera);
-	renderer.setLight(scene.light);
-	if (auto result = renderer.setRenderItems(scene.buildRenderItems()); !result) {
-		std::fprintf(stderr, "render item setup failed: %s\n", result.error().message.c_str());
-		return 1;
-	}
+	eos::render::View renderView = built->view;
+	renderView.outputTransform = options.tonemap;
 
 	if (auto result = renderer.prepare(wgpu::TextureFormat::RGBA8Unorm); !result) {
 		std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
@@ -216,7 +155,9 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 
-	if (auto result = renderer.render(view, wgpu::TextureFormat::RGBA8Unorm, options.width, options.height); !result) {
+	if (auto result = renderer.render(
+			built->scene, renderView, targetView, wgpu::TextureFormat::RGBA8Unorm, options.width, options.height);
+		!result) {
 		std::fprintf(stderr, "render failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
@@ -234,7 +175,8 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "reloaded pipeline did not become ready\n");
 			return 1;
 		}
-		if (auto result = renderer.render(view, wgpu::TextureFormat::RGBA8Unorm, options.width, options.height);
+		if (auto result = renderer.render(
+				built->scene, renderView, targetView, wgpu::TextureFormat::RGBA8Unorm, options.width, options.height);
 			!result) {
 			std::fprintf(stderr, "render after reload failed: %s\n", result.error().message.c_str());
 			return 1;
@@ -276,6 +218,6 @@ int main(int argc, char** argv) {
 	}
 
 	std::printf(
-		"wrote %s (%ux%u, %zu vertices)\n", options.output.c_str(), options.width, options.height, vertices.size());
+		"wrote %s (%ux%u, %zu meshes)\n", options.output.c_str(), options.width, options.height, asset->meshes.size());
 	return 0;
 }

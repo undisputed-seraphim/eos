@@ -21,8 +21,10 @@
 #include "eos/platform/sdl3/app.h"
 #include "eos/platform/sdl3/log.h"
 #include "eos/platform/sdl3/surface.h"
+#include "eos/render/renderer.h"
 #include "eos/render/scene.h"
-#include "material_renderer.h"
+#include "gltf_scene.h"
+#include "sample_content.h"
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/emscripten.h>
@@ -143,7 +145,12 @@ public:
 		}
 
 		if (!renderer_.initialized()) {
-			if (auto result = renderer_.initialize(context_); !result) {
+			const eos::samples::MaterialAssets assets = eos::samples::materialAssets();
+			eos::render::RendererConfig config;
+			config.materialJson = assets.materialJson;
+			config.outputJson = assets.outputJson;
+			config.prepassJson = assets.prepassJson;
+			if (auto result = renderer_.initialize(context_, config); !result) {
 				std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;
 			}
@@ -197,7 +204,7 @@ public:
 			}
 		}
 
-		if (auto result = renderer_.render(frame->view, surface_->format(), width_, height_); !result) {
+		if (auto result = renderer_.render(scene_, view_, frame->view, surface_->format(), width_, height_); !result) {
 			std::fprintf(stderr, "render failed: %s\n", result.error().message.c_str());
 			return SDL_APP_FAILURE;
 		}
@@ -248,7 +255,7 @@ public:
 				return SDL_APP_SUCCESS;
 			if (event.key.key == SDLK_T) {
 				outputTransform_ = outputTransform_ == 0 ? 1 : 0;
-				renderer_.setOutputTransform(outputTransform_);
+				view_.outputTransform = outputTransform_;
 				EOS_LOG_INFO(kLogger, "output transform: {}", outputTransform_);
 			}
 			return SDL_APP_CONTINUE;
@@ -299,87 +306,15 @@ private:
 			std::fprintf(stderr, "glTF load failed: %s\n", asset.error().message.c_str());
 			return false;
 		}
-		if (asset->nodes.empty() || asset->meshes.empty()) {
-			std::fprintf(stderr, "glTF has no renderable mesh\n");
+
+		auto built = eos::samples::buildGltfScene(renderer_, *asset, 14.0f);
+		if (!built) {
+			std::fprintf(stderr, "glTF scene setup failed: %s\n", built.error().message.c_str());
 			return false;
 		}
-
-		const eos::assets::RenderNode& node = asset->nodes[0];
-		const eos::assets::Mesh& mesh = asset->meshes[node.mesh];
-		eos::assets::Material material;
-		if (node.material < asset->materials.size())
-			material = asset->materials[node.material];
-
-		std::vector<eos::samples::MeshVertex> vertices;
-		vertices.reserve(mesh.vertices.size());
-		for (const eos::assets::MeshVertex& vertex : mesh.vertices) {
-			vertices.push_back({
-				{vertex.position.x, vertex.position.y, vertex.position.z},
-				{vertex.normal.x, vertex.normal.y, vertex.normal.z},
-				{vertex.uv.x, vertex.uv.y},
-			});
-		}
-
-		if (auto result = renderer_.setMesh(vertices, mesh.indices); !result) {
-			std::fprintf(stderr, "mesh setup failed: %s\n", result.error().message.c_str());
-			return false;
-		}
-		if (auto result = renderer_.setBaseColor(material.baseColor); !result) {
-			std::fprintf(stderr, "material setup failed: %s\n", result.error().message.c_str());
-			return false;
-		}
-		if (material.baseColorTexture < asset->textures.size()) {
-			const eos::assets::Texture& texture = asset->textures[material.baseColorTexture];
-			std::vector<eos::samples::TextureLevelView> levels;
-			levels.reserve(texture.levels.size());
-			for (const eos::assets::TextureLevel& level : texture.levels)
-				levels.push_back({level.rgba8.data(), level.width, level.height});
-			if (auto result = renderer_.setBaseColorTexture(levels, texture.srgb); !result) {
-				std::fprintf(stderr, "texture setup failed: %s\n", result.error().message.c_str());
-				return false;
-			}
-		} else {
-			const uint8_t white[4] = {255, 255, 255, 255};
-			if (auto result = renderer_.setBaseColorTexture(white, 1, 1, true); !result) {
-				std::fprintf(stderr, "texture setup failed: %s\n", result.error().message.c_str());
-				return false;
-			}
-		}
-
-		eos::render::Camera camera;
-		camera.position = asset->bounds.center();
-		const eos::math::Vec3f extents = asset->bounds.extents();
-		const float radius = std::max({extents.x, extents.y, extents.z});
-		camera.fovYRadians = eos::math::radians(45.0f);
-		const float distance = radius / std::tan(camera.fovYRadians * 0.5f) * 1.7f;
-		camera.position += eos::math::normalize(eos::math::Vec3f{0.6f, 0.35f, 1.0f}) * distance;
-		camera.target = asset->bounds.center();
-		camera.ev100 = 14.0f;
-
-		eos::render::DirectionalLight light;
-		light.direction = {0.4f, 0.8f, 0.6f};
-		light.color = {1.0f, 0.96f, 0.9f};
-		light.illuminance = 100000.0f;
-
-		eos::render::Scene scene;
-		scene.camera = camera;
-		scene.light = light;
-		// The uploaded mesh/material belongs to the first node; instance every
-		// node that shares them so the manager path is exercised.
-		for (const eos::assets::RenderNode& candidate : asset->nodes) {
-			if (candidate.mesh != node.mesh || candidate.material != node.material)
-				continue;
-			const eos::render::Entity entity = scene.create();
-			scene.transforms().setLocal(entity, candidate.transform);
-			scene.renderables().add(entity, {.mesh = 0, .material = 0});
-		}
-		scene_ = std::move(scene);
-		renderer_.setCamera(scene_.camera);
-		renderer_.setLight(scene_.light);
-		if (auto result = renderer_.setRenderItems(scene_.buildRenderItems()); !result) {
-			std::fprintf(stderr, "render item setup failed: %s\n", result.error().message.c_str());
-			return false;
-		}
+		scene_ = std::move(built->scene);
+		view_ = built->view;
+		view_.outputTransform = outputTransform_;
 		return true;
 	}
 
@@ -437,8 +372,8 @@ private:
 			return SDL_APP_CONTINUE;
 
 		captureRendered_ = true;
-		if (auto result =
-				renderer_.render(captureView_, wgpu::TextureFormat::RGBA8Unorm, kCaptureWidth, kCaptureHeight);
+		if (auto result = renderer_.render(
+				scene_, view_, captureView_, wgpu::TextureFormat::RGBA8Unorm, kCaptureWidth, kCaptureHeight);
 			!result) {
 			std::fprintf(stderr, "capture render failed: %s\n", result.error().message.c_str());
 			return SDL_APP_FAILURE;
@@ -480,7 +415,8 @@ private:
 	wgpu::Instance instance_;
 	eos::gpu::Context context_;
 	std::optional<eos::gpu::Surface> surface_;
-	eos::samples::MaterialRenderer renderer_;
+	eos::render::Renderer renderer_;
+	eos::render::View view_;
 	eos::render::Scene scene_;
 	wgpu::Texture captureTexture_;
 	wgpu::TextureView captureView_;

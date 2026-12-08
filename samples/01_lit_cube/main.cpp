@@ -21,7 +21,8 @@
 #include "eos/platform/sdl3/app.h"
 #include "eos/platform/sdl3/log.h"
 #include "eos/platform/sdl3/surface.h"
-#include "material_renderer.h"
+#include "eos/render/renderer.h"
+#include "sample_content.h"
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/emscripten.h>
@@ -47,6 +48,9 @@ EM_JS(double, eos_gain_param, (), {
   const value = text ? parseFloat(text) : 1.0;
   return Number.isFinite(value) ? value : 1.0;
 });
+
+EM_JS(int, eos_multi_material_param, (),
+      { return new URLSearchParams(location.search).has('multi') ? 1 : 0; });
 
 EM_JS(void, eos_set_ready, (), { window.eosReady = true; });
 
@@ -160,49 +164,78 @@ public:
 		}
 
 		if (!renderer_.initialized()) {
-			if (auto result = renderer_.initialize(context_); !result) {
+			const eos::samples::MaterialAssets assets = eos::samples::materialAssets();
+			eos::render::RendererConfig config;
+			config.materialJson = assets.materialJson;
+			config.outputJson = assets.outputJson;
+			config.prepassJson = assets.prepassJson;
+			if (auto result = renderer_.initialize(context_, config); !result) {
 				std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;
 			}
+
 			auto cube = eos::samples::makeCubeMesh();
-			if (auto result = renderer_.setMesh(cube.vertices, cube.indices); !result) {
-				std::fprintf(stderr, "mesh setup failed: %s\n", result.error().message.c_str());
+			auto cubeMesh = renderer_.addMesh(cube.vertices, cube.indices);
+			if (!cubeMesh) {
+				std::fprintf(stderr, "mesh setup failed: %s\n", cubeMesh.error().message.c_str());
 				return SDL_APP_FAILURE;
 			}
 			auto checker = eos::samples::makeCheckerTexture();
-			if (auto result = renderer_.setBaseColorTexture(checker.data(), 16, 16, true); !result) {
-				std::fprintf(stderr, "texture setup failed: %s\n", result.error().message.c_str());
-				return SDL_APP_FAILURE;
-			}
-			if (auto result = renderer_.setBaseColor({1.0f, 0.6f, 0.45f, 1.0f}); !result) {
-				std::fprintf(stderr, "material setup failed: %s\n", result.error().message.c_str());
-				return SDL_APP_FAILURE;
-			}
+			const eos::render::TextureLevelView checkerLevel{checker.data(), 16, 16};
 #if defined(__EMSCRIPTEN__)
 			const uint32_t variant = static_cast<uint32_t>(eos_variant_param());
 			const uint32_t tonemap = static_cast<uint32_t>(eos_tonemap_param());
 			const double gain = eos_gain_param();
+			const bool multiMaterial = eos_multi_material_param() != 0;
 #else
 			const uint32_t variant = 1;
 			const uint32_t tonemap = 1;
 			const double gain = 1.0;
+			const bool multiMaterial = false;
 #endif
-			if (auto result = renderer_.setMaterialVariant(variant); !result) {
-				std::fprintf(stderr, "variant setup failed: %s\n", result.error().message.c_str());
+			eos::render::MaterialDesc opaque;
+			opaque.variant = variant;
+			opaque.baseColor = {1.0f, 0.6f, 0.45f, 1.0f};
+			opaque.levels = std::span<const eos::render::TextureLevelView>(&checkerLevel, 1);
+			opaque.srgb = true;
+			auto opaqueMaterial = renderer_.addMaterial(opaque);
+			if (!opaqueMaterial) {
+				std::fprintf(stderr, "material setup failed: %s\n", opaqueMaterial.error().message.c_str());
 				return SDL_APP_FAILURE;
 			}
 			if (auto result = renderer_.setOverride("kGain", gain); !result) {
 				std::fprintf(stderr, "override setup failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;
 			}
-			renderer_.setOutputTransform(tonemap);
-			eos::samples::configureCubeScene(scene_);
-			renderer_.setCamera(scene_.camera);
-			renderer_.setLight(scene_.light);
-			if (auto result = renderer_.setRenderItems(scene_.buildRenderItems()); !result) {
-				std::fprintf(stderr, "render item setup failed: %s\n", result.error().message.c_str());
-				return SDL_APP_FAILURE;
+
+			if (multiMaterial) {
+				auto quad = eos::samples::makeQuadMesh();
+				auto quadMesh = renderer_.addMesh(quad.vertices, quad.indices);
+				if (!quadMesh) {
+					std::fprintf(stderr, "quad mesh setup failed: %s\n", quadMesh.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				auto alphaTexture = eos::samples::makeAlphaCheckerTexture();
+				const eos::render::TextureLevelView alphaLevel{alphaTexture.data(), 16, 16};
+				eos::render::MaterialDesc alpha;
+				alpha.variant = 1;
+				alpha.baseColor = {0.55f, 0.8f, 1.0f, 1.0f};
+				alpha.alphaCutoff = 0.5f;
+				alpha.doubleSided = true;
+				alpha.levels = std::span<const eos::render::TextureLevelView>(&alphaLevel, 1);
+				alpha.srgb = true;
+				auto alphaMaterial = renderer_.addMaterial(alpha);
+				if (!alphaMaterial) {
+					std::fprintf(stderr, "alpha material setup failed: %s\n", alphaMaterial.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				eos::samples::configureMultiMaterialScene(
+					scene_, cubeMesh->index, quadMesh->index, opaqueMaterial->index, alphaMaterial->index);
+			} else {
+				eos::samples::configureCubeScene(scene_, cubeMesh->index, opaqueMaterial->index);
 			}
+			view_.camera = scene_.camera;
+			view_.outputTransform = tonemap;
 		}
 
 #if defined(EOS_MATERIAL_JSON) && !defined(__EMSCRIPTEN__)
@@ -251,7 +284,7 @@ public:
 			}
 		}
 
-		if (auto result = renderer_.render(frame->view, surface_->format(), width_, height_); !result) {
+		if (auto result = renderer_.render(scene_, view_, frame->view, surface_->format(), width_, height_); !result) {
 			std::fprintf(stderr, "render failed: %s\n", result.error().message.c_str());
 			return SDL_APP_FAILURE;
 		}
@@ -391,8 +424,8 @@ private:
 			return SDL_APP_CONTINUE;
 
 		captureRendered_ = true;
-		if (auto result =
-				renderer_.render(captureView_, wgpu::TextureFormat::RGBA8Unorm, kCaptureWidth, kCaptureHeight);
+		if (auto result = renderer_.render(
+				scene_, view_, captureView_, wgpu::TextureFormat::RGBA8Unorm, kCaptureWidth, kCaptureHeight);
 			!result) {
 			std::fprintf(stderr, "capture render failed: %s\n", result.error().message.c_str());
 			return SDL_APP_FAILURE;
@@ -434,7 +467,8 @@ private:
 	wgpu::Instance instance_;
 	eos::gpu::Context context_;
 	std::optional<eos::gpu::Surface> surface_;
-	eos::samples::MaterialRenderer renderer_;
+	eos::render::Renderer renderer_;
+	eos::render::View view_;
 	eos::render::Scene scene_;
 	wgpu::Texture captureTexture_;
 	wgpu::TextureView captureView_;

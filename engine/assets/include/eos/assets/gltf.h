@@ -23,12 +23,20 @@ struct Mesh {
 	eos::math::AABB bounds = eos::math::AABB::empty();
 };
 
+enum class AlphaMode {
+	Opaque,
+	Mask,
+	Blend,
+};
+
 struct Material {
 	eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
 	eos::math::Vec3f emissive{0.0f, 0.0f, 0.0f};
 	uint32_t baseColorTexture = UINT32_MAX;
 	uint32_t emissiveTexture = UINT32_MAX;
 	bool doubleSided = false;
+	AlphaMode alphaMode = AlphaMode::Opaque;
+	float alphaCutoff = 0.5f;
 };
 
 // One drawable primitive instance. A glTF node with a multi-primitive mesh

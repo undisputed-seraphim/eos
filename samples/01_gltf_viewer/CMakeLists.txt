@@ -1,8 +1,8 @@
 if(NOT EMSCRIPTEN)
-  add_executable(eos_gltf_viewer_headless headless.cpp)
+  add_executable(eos_gltf_viewer_headless headless.cpp gltf_scene.cpp)
   eos_target_defaults(eos_gltf_viewer_headless)
   target_link_libraries(eos_gltf_viewer_headless PRIVATE
-    eos_lit_cube_renderer
+    eos_lit_cube_content
     eos::assets
     eos::sample::common)
   target_compile_definitions(eos_gltf_viewer_headless PRIVATE
@@ -11,10 +11,10 @@ if(NOT EMSCRIPTEN)
 endif()
 
 if(EOS_BUILD_WINDOWED)
-  add_executable(eos_gltf_viewer main.cpp)
+  add_executable(eos_gltf_viewer main.cpp gltf_scene.cpp)
   eos_target_defaults(eos_gltf_viewer)
   target_link_libraries(eos_gltf_viewer PRIVATE
-    eos_lit_cube_renderer
+    eos_lit_cube_content
     eos::assets
     eos::log
     eos::platform::sdl3

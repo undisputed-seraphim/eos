@@ -11,21 +11,18 @@ eos_add_shader_pack(lit_prepass
   VARIANTS 1
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
 
-add_library(eos_lit_cube_renderer STATIC
-  material_renderer.cpp)
+add_library(eos_lit_cube_content STATIC
+  sample_content.cpp)
 
-eos_target_defaults(eos_lit_cube_renderer)
-target_include_directories(eos_lit_cube_renderer PUBLIC
+eos_target_defaults(eos_lit_cube_content)
+target_include_directories(eos_lit_cube_content PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${EOS_SHADER_lit_default_OUT_DIR}"
   "${EOS_SHADER_lit_output_OUT_DIR}"
   "${EOS_SHADER_lit_prepass_OUT_DIR}")
-target_link_libraries(eos_lit_cube_renderer PUBLIC
-  eos::gpu
-  eos::render
-  eos::material
-  eos::sample::common)
-add_dependencies(eos_lit_cube_renderer
+target_link_libraries(eos_lit_cube_content PUBLIC
+  eos::render)
+add_dependencies(eos_lit_cube_content
   eos_shader_pack_lit_default
   eos_shader_pack_lit_output
   eos_shader_pack_lit_prepass)
@@ -34,7 +31,7 @@ if(NOT EMSCRIPTEN)
   add_executable(eos_lit_cube_headless headless.cpp)
   eos_target_defaults(eos_lit_cube_headless)
   target_link_libraries(eos_lit_cube_headless PRIVATE
-    eos_lit_cube_renderer
+    eos_lit_cube_content
     eos::sample::common)
 endif()
 
@@ -42,7 +39,7 @@ if(EOS_BUILD_WINDOWED)
   add_executable(eos_lit_cube main.cpp)
   eos_target_defaults(eos_lit_cube)
   target_link_libraries(eos_lit_cube PRIVATE
-    eos_lit_cube_renderer
+    eos_lit_cube_content
     eos::log
     eos::platform::sdl3
     eos::sdl3

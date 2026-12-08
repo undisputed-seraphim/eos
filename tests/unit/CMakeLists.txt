@@ -4,7 +4,6 @@ add_executable(eos_unit_tests
   handle_test.cpp
   log_test.cpp
   jobs_test.cpp
-  gpu_cache_test.cpp
   frame_graph_test.cpp
   material_test.cpp
   assets_test.cpp

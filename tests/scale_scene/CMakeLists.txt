@@ -1,7 +1,7 @@
 add_executable(eos_scale_scene_test main.cpp)
 eos_target_defaults(eos_scale_scene_test)
 target_link_libraries(eos_scale_scene_test PRIVATE
-  eos_lit_cube_renderer
+  eos_lit_cube_content
   eos::sample::common)
 
 add_test(NAME scale_scene_native

@@ -41,6 +41,7 @@ makeSortKey(uint32_t queue, uint32_t priority, uint32_t material, uint32_t depth
 struct RenderItem {
 	eos::math::Mat4f transform = eos::math::Mat4f::identity();
 	uint32_t objectId = 1;
+	uint32_t mesh = UINT32_MAX;
 	uint32_t material = UINT32_MAX;
 	uint64_t sortKey = 0;
 };
