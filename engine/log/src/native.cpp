@@ -52,16 +52,23 @@ namespace {
 
 // Compatibility shim for the one quill entry point the facade needs. Public
 // quill log functions capture the caller's source location at the call site;
-// the facade has a runtime SourceLocation, which only quill::detail::log
-// accepts. Keeping the detail dependency here makes a quill upgrade a
-// one-function change.
+// the facade has a runtime SourceLocation, which only detail::log accepts.
+// Quill 14 moved the location into FormatString and moved the tags after it;
+// the pre-14 signature is kept for the older vcpkg build. Keeping the detail
+// dependency here makes a quill upgrade a one-function change.
 void logWithSourceLocation(
 	quill::Logger* logger,
 	const char* tags,
 	quill::LogLevel level,
 	const quill::SourceLocation& location,
 	std::string_view message) {
+#if defined(QUILL_VERSION) && QUILL_VERSION >= 140000
+	const char* format = "{}";
+	const quill::detail::FormatString formatString{format, location};
+	quill::detail::log(logger, level, formatString, tags, message);
+#else
 	quill::detail::log(logger, tags, level, "{}", location, message);
+#endif
 }
 
 // Direct stderr writer used when quill rejects a record (for example a closed
