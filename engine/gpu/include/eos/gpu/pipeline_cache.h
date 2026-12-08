@@ -2,6 +2,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -9,6 +12,7 @@
 
 #include "eos/core/containers.h"
 #include "eos/core/log.h"
+#include "eos/gpu/callback.h"
 
 namespace eos::gpu {
 namespace detail {
@@ -27,60 +31,106 @@ inline std::string_view stringViewOf(wgpu::StringView text) noexcept {
 // using a pending pipeline is skipped until the callback fires (native:
 // Context::poll(); web: browser event loop). This keeps first-use hitches out
 // of the frame loop.
+//
+// The callback may run on another thread, so entries are guarded by a mutex.
+// Each request carries a generation; a callback from an erased or replaced
+// request is ignored instead of installing a stale pipeline. The callback
+// captures the shared state rather than `this`, so destroying the cache while a
+// request is in flight is safe.
 class PipelineCache {
 public:
-	void request(const wgpu::Device& device, uint64_t key, const wgpu::RenderPipelineDescriptor& descriptor) {
-		if (entries_.contains(key))
-			return;
+	PipelineCache() = default;
+	PipelineCache(const PipelineCache&) = delete;
+	PipelineCache& operator=(const PipelineCache&) = delete;
+	PipelineCache(PipelineCache&&) = delete;
+	PipelineCache& operator=(PipelineCache&&) = delete;
 
-		Entry& entry = entries_[key];
-		entry.pending = true;
+	void request(const wgpu::Device& device, uint64_t key, const wgpu::RenderPipelineDescriptor& descriptor) {
+		uint64_t generation = 0;
+		{
+			std::lock_guard lock(state_->mutex);
+			if (state_->entries.contains(key))
+				return;
+			Entry& entry = state_->entries[key];
+			entry.pending = true;
+			entry.generation = ++state_->nextGeneration;
+			generation = entry.generation;
+		}
+
+		auto state = state_;
 		device.CreateRenderPipelineAsync(
 			&descriptor,
-			wgpu::CallbackMode::AllowSpontaneous,
-			[this,
-			 key](wgpu::CreatePipelineAsyncStatus status, wgpu::RenderPipeline pipeline, wgpu::StringView message) {
-				auto it = entries_.find(key);
-				if (it == entries_.end())
-					return;
-				it->second.pending = false;
-				if (status == wgpu::CreatePipelineAsyncStatus::Success && pipeline) {
-					it->second.pipeline = std::move(pipeline);
-				} else {
-					it->second.failed = true;
-					EOS_LOG_ERROR(
-						"eos.gpu.pipeline", "async pipeline {} failed: {}", key, detail::stringViewOf(message));
+			callbackMode(),
+			[state, key, generation](
+				wgpu::CreatePipelineAsyncStatus status, wgpu::RenderPipeline pipeline, wgpu::StringView message) {
+				const std::string text{detail::stringViewOf(message)};
+				bool failed = false;
+				{
+					std::lock_guard lock(state->mutex);
+					auto it = state->entries.find(key);
+					if (it == state->entries.end() || it->second.generation != generation)
+						return;
+					it->second.pending = false;
+					if (status == wgpu::CreatePipelineAsyncStatus::Success && pipeline) {
+						it->second.pipeline = std::move(pipeline);
+					} else {
+						it->second.failed = true;
+						failed = true;
+					}
 				}
+				if (failed)
+					EOS_LOG_ERROR("eos.gpu.pipeline", "async pipeline {} failed: {}", key, text);
 			});
 	}
 
 	[[nodiscard]] wgpu::RenderPipeline get(uint64_t key) const {
-		auto it = entries_.find(key);
-		return it != entries_.end() ? it->second.pipeline : wgpu::RenderPipeline{};
+		std::lock_guard lock(state_->mutex);
+		auto it = state_->entries.find(key);
+		return it != state_->entries.end() ? it->second.pipeline : wgpu::RenderPipeline{};
 	}
 
 	[[nodiscard]] bool pending(uint64_t key) const {
-		auto it = entries_.find(key);
-		return it != entries_.end() && it->second.pending;
+		std::lock_guard lock(state_->mutex);
+		auto it = state_->entries.find(key);
+		return it != state_->entries.end() && it->second.pending;
 	}
 
 	[[nodiscard]] bool failed(uint64_t key) const {
-		auto it = entries_.find(key);
-		return it != entries_.end() && it->second.failed;
+		std::lock_guard lock(state_->mutex);
+		auto it = state_->entries.find(key);
+		return it != state_->entries.end() && it->second.failed;
 	}
 
-	void erase(uint64_t key) { entries_.erase(key); }
-	void clear() { entries_.clear(); }
-	[[nodiscard]] size_t size() const noexcept { return entries_.size(); }
+	void erase(uint64_t key) {
+		std::lock_guard lock(state_->mutex);
+		state_->entries.erase(key);
+	}
+
+	void clear() {
+		std::lock_guard lock(state_->mutex);
+		state_->entries.clear();
+	}
+
+	[[nodiscard]] size_t size() const noexcept {
+		std::lock_guard lock(state_->mutex);
+		return state_->entries.size();
+	}
 
 private:
 	struct Entry {
 		wgpu::RenderPipeline pipeline;
+		uint64_t generation = 0;
 		bool pending = false;
 		bool failed = false;
 	};
 
-	FlatMap<uint64_t, Entry> entries_;
+	struct State {
+		std::mutex mutex;
+		FlatMap<uint64_t, Entry> entries;
+		uint64_t nextGeneration = 0;
+	};
+
+	std::shared_ptr<State> state_ = std::make_shared<State>();
 };
 
 } // namespace eos::gpu
