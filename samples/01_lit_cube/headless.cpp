@@ -1,6 +1,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <string_view>
 #include <thread>
@@ -20,7 +21,17 @@ struct Options {
 	std::string_view output = "lit_cube.png";
 	uint32_t width = 512;
 	uint32_t height = 512;
+	uint32_t variant = 1;
+	uint32_t tonemap = 1;
+	double gain = 1.0;
 };
+
+bool parseF64(std::string_view text, double& out) {
+	const std::string value(text);
+	char* end = nullptr;
+	out = std::strtod(value.c_str(), &end);
+	return end != value.c_str() && *end == '\0';
+}
 
 bool parseU32(std::string_view text, uint32_t& out) {
 	const auto* begin = text.data();
@@ -40,6 +51,15 @@ bool parseArgs(int argc, char** argv, Options& options) {
 		} else if (arg == "--height" && i + 1 < argc) {
 			if (!parseU32(argv[++i], options.height))
 				return false;
+		} else if (arg == "--variant" && i + 1 < argc) {
+			if (!parseU32(argv[++i], options.variant))
+				return false;
+		} else if (arg == "--tonemap" && i + 1 < argc) {
+			if (!parseU32(argv[++i], options.tonemap))
+				return false;
+		} else if (arg == "--gain" && i + 1 < argc) {
+			if (!parseF64(argv[++i], options.gain))
+				return false;
 		} else {
 			std::fprintf(stderr, "unknown argument: %.*s\n", static_cast<int>(arg.size()), arg.data());
 			return false;
@@ -53,7 +73,10 @@ bool parseArgs(int argc, char** argv, Options& options) {
 int main(int argc, char** argv) {
 	Options options;
 	if (!parseArgs(argc, argv, options)) {
-		std::fprintf(stderr, "usage: eos_lit_cube_headless [--output FILE] [--width N] [--height N]\n");
+		std::fprintf(
+			stderr,
+			"usage: eos_lit_cube_headless [--output FILE] [--width N] [--height N] "
+			"[--variant N] [--tonemap N] [--gain F]\n");
 		return 2;
 	}
 
@@ -98,6 +121,15 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "material setup failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
+	if (auto result = renderer.setMaterialVariant(options.variant); !result) {
+		std::fprintf(stderr, "variant setup failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	if (auto result = renderer.setOverride("kGain", options.gain); !result) {
+		std::fprintf(stderr, "override setup failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	renderer.setOutputTransform(options.tonemap);
 	eos::render::Scene scene;
 	eos::samples::configureCubeScene(scene);
 	renderer.setCamera(scene.camera);

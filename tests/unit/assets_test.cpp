@@ -48,7 +48,7 @@ BOOST_AUTO_TEST_CASE(mip_chain_dimensions) {
 	level0.height = 4;
 	level0.rgba8.assign(4 * 4 * 4, 128);
 
-	const std::vector<eos::assets::TextureLevel> levels = eos::assets::buildMipChain(std::move(level0));
+	const std::vector<eos::assets::TextureLevel> levels = eos::assets::buildMipChain(std::move(level0), false);
 	BOOST_REQUIRE_EQUAL(levels.size(), 3u);
 	BOOST_CHECK_EQUAL(levels[0].width, 4u);
 	BOOST_CHECK_EQUAL(levels[1].width, 2u);
@@ -58,13 +58,44 @@ BOOST_AUTO_TEST_CASE(mip_chain_dimensions) {
 		BOOST_CHECK_EQUAL(value, 128u);
 }
 
+BOOST_AUTO_TEST_CASE(mip_chain_filters_srgb_in_linear_space) {
+	eos::assets::TextureLevel level0;
+	level0.width = 2;
+	level0.height = 2;
+	level0.rgba8 = {
+		0,
+		0,
+		0,
+		255,
+		255,
+		255,
+		255,
+		255,
+		0,
+		0,
+		0,
+		255,
+		255,
+		255,
+		255,
+		255,
+	};
+
+	const std::vector<eos::assets::TextureLevel> levels = eos::assets::buildMipChain(std::move(level0), true);
+	BOOST_REQUIRE_EQUAL(levels.size(), 2u);
+	// Linear average of black and white is 0.5; sRGB encoding is about 188.
+	BOOST_CHECK_GE(levels[1].rgba8[0], 187u);
+	BOOST_CHECK_LE(levels[1].rgba8[0], 189u);
+	BOOST_CHECK_EQUAL(levels[1].rgba8[3], 255u);
+}
+
 BOOST_AUTO_TEST_CASE(mip_chain_odd_dimensions) {
 	eos::assets::TextureLevel level0;
 	level0.width = 3;
 	level0.height = 5;
 	level0.rgba8.assign(3 * 5 * 4, 255);
 
-	const std::vector<eos::assets::TextureLevel> levels = eos::assets::buildMipChain(std::move(level0));
+	const std::vector<eos::assets::TextureLevel> levels = eos::assets::buildMipChain(std::move(level0), false);
 	BOOST_REQUIRE_EQUAL(levels.size(), 3u);
 	BOOST_CHECK_EQUAL(levels[1].width, 1u);
 	BOOST_CHECK_EQUAL(levels[1].height, 2u);

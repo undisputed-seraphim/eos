@@ -165,7 +165,7 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 
 		Texture texture;
 		texture.srgb = srgbImages[static_cast<size_t>(index)];
-		texture.levels = buildMipChain(std::move(level0));
+		texture.levels = buildMipChain(std::move(level0), texture.srgb);
 		imageToTexture[static_cast<size_t>(index)] = static_cast<uint32_t>(asset.textures.size());
 		asset.textures.push_back(std::move(texture));
 	}

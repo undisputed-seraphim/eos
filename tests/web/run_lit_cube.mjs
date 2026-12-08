@@ -10,7 +10,7 @@ import {
 } from './harness.mjs';
 
 function parseArgs() {
-  const args = { out: null, updateGolden: false };
+  const args = { out: null, updateGolden: false, variant: null, gain: null, tonemap: null };
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; ++i) {
     if (argv[i] === '--app') args.app = argv[++i];
@@ -18,12 +18,16 @@ function parseArgs() {
     else if (argv[i] === '--imgdiff') args.imgdiff = argv[++i];
     else if (argv[i] === '--golden') args.golden = argv[++i];
     else if (argv[i] === '--out') args.out = argv[++i];
+    else if (argv[i] === '--variant') args.variant = argv[++i];
+    else if (argv[i] === '--gain') args.gain = argv[++i];
+    else if (argv[i] === '--tonemap') args.tonemap = argv[++i];
     else if (argv[i] === '--update-golden') args.updateGolden = true;
     else throw new Error(`unknown argument: ${argv[i]}`);
   }
   if (!args.app || !args.root || !args.imgdiff || !args.golden) {
     throw new Error(
-      'usage: run_lit_cube.mjs --app FILE --root DIR --imgdiff FILE --golden FILE [--update-golden]'
+      'usage: run_lit_cube.mjs --app FILE --root DIR --imgdiff FILE --golden FILE ' +
+        '[--variant N] [--gain F] [--tonemap N] [--update-golden]'
     );
   }
   return args;
@@ -58,7 +62,11 @@ async function main() {
     const captureErrors = watchErrors(page, 'chrome');
 
     const relative = path.relative(args.root, args.app).split(path.sep).join('/');
-    await page.goto(`http://127.0.0.1:${port}/${relative}?capture=1`);
+    const query = new URLSearchParams({ capture: '1' });
+    if (args.variant !== null) query.set('variant', args.variant);
+    if (args.gain !== null) query.set('gain', args.gain);
+    if (args.tonemap !== null) query.set('tonemap', args.tonemap);
+    await page.goto(`http://127.0.0.1:${port}/${relative}?${query.toString()}`);
     await page.waitForFunction(() => window.eosCaptureDone === true, null, {
       timeout: 120000,
     });

@@ -8,6 +8,8 @@ struct ViewParams {
     float4 lightColor;
     // xyz: camera position, w: exposure multiplier.
     float4 cameraPosExposure;
+    // rgb: ambient irradiance in physical units, w: unused.
+    float4 ambient;
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<ViewParams> view;

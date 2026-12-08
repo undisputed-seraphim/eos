@@ -246,6 +246,11 @@ public:
 		case SDL_EVENT_KEY_DOWN:
 			if (event.key.key == SDLK_ESCAPE)
 				return SDL_APP_SUCCESS;
+			if (event.key.key == SDLK_T) {
+				outputTransform_ = outputTransform_ == 0 ? 1 : 0;
+				renderer_.setOutputTransform(outputTransform_);
+				EOS_LOG_INFO(kLogger, "output transform: {}", outputTransform_);
+			}
 			return SDL_APP_CONTINUE;
 		default:
 			return SDL_APP_CONTINUE;
@@ -487,6 +492,7 @@ private:
 	bool captureRendered_ = false;
 	bool captureDone_ = false;
 	bool minimized_ = false;
+	uint32_t outputTransform_ = 1;
 	std::atomic<bool> suspendRequested_{false};
 	std::atomic<bool> resumeRequested_{false};
 #if defined(__EMSCRIPTEN__)

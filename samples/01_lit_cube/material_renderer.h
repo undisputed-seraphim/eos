@@ -5,6 +5,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <webgpu/webgpu_cpp.h>
@@ -89,6 +90,16 @@ public:
 	// Replaces the instanced draw list. Items are sorted by RenderItem::sortKey
 	// before upload; the group-3 buffer grows as needed.
 	Result<void> setRenderItems(std::span<const eos::render::RenderItem> items);
+	// Selects one of the compiled material variants (0 = Unlit, 1 = PBCel in
+	// the default pack). Must be called before prepare() or will re-request.
+	Result<void> setMaterialVariant(uint32_t variant);
+	// Sets a reflected override constant by Slang name. The pipeline constant is
+	// keyed by the reflected decimal id, not the mangled WGSL name.
+	Result<void> setOverride(std::string_view name, double value);
+	// 0 = identity/toon, 1 = soft-shoulder.
+	void setOutputTransform(uint32_t transform) noexcept { outputTransform_ = transform == 0 ? 0 : 1; }
+	// Ambient irradiance as a fraction of the key light's illuminance.
+	void setAmbientFraction(float fraction) noexcept { ambientFraction_ = fraction; }
 	void
 	setCamera(const eos::math::Vec3f& eye, const eos::math::Vec3f& target, float fovYRadians, float ev100 = 15.0f) {
 		cameraEye_ = eye;
@@ -142,9 +153,10 @@ private:
 	[[nodiscard]] static uint64_t outputPipelineKey(wgpu::TextureFormat format) noexcept {
 		return kOutputPipelineBase + static_cast<uint64_t>(format);
 	}
+	[[nodiscard]] uint64_t materialPipelineKey() const noexcept { return kMaterialPipelineBase + materialVariant_; }
 
-	static constexpr uint64_t kMaterialPipelineKey = 0x100;
-	static constexpr uint64_t kPrepassPipelineKey = 0x101;
+	static constexpr uint64_t kMaterialPipelineBase = 0x100;
+	static constexpr uint64_t kPrepassPipelineKey = 0x110;
 	static constexpr uint64_t kOutputPipelineBase = 0x200;
 
 	wgpu::Device device_;
@@ -207,8 +219,12 @@ private:
 	uint32_t instanceCount_ = 0;
 	uint64_t materialBufferSize_ = 0;
 	uint32_t objectCapacity_ = 0;
+	uint32_t materialVariant_ = 1;
+	uint32_t outputTransform_ = 1;
+	float ambientFraction_ = 0.05f;
 	std::vector<eos::render::RenderItem> renderItems_;
 	std::vector<ObjectData> objectData_;
+	std::vector<std::pair<std::string, double>> overrideValues_;
 
 	eos::math::Vec3f cameraEye_{2.0f, 1.4f, 2.6f};
 	eos::math::Vec3f cameraTarget_{0.0f, 0.0f, 0.0f};

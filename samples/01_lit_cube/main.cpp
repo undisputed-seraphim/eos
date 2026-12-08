@@ -30,6 +30,24 @@
 EM_JS(int, eos_is_capture, (),
       { return new URLSearchParams(location.search).has('capture') ? 1 : 0; });
 
+EM_JS(int, eos_variant_param, (), {
+  const text = new URLSearchParams(location.search).get('variant');
+  const value = text ? parseInt(text, 10) : 1;
+  return Number.isFinite(value) ? value : 1;
+});
+
+EM_JS(int, eos_tonemap_param, (), {
+  const text = new URLSearchParams(location.search).get('tonemap');
+  const value = text ? parseInt(text, 10) : 1;
+  return Number.isFinite(value) ? value : 1;
+});
+
+EM_JS(double, eos_gain_param, (), {
+  const text = new URLSearchParams(location.search).get('gain');
+  const value = text ? parseFloat(text) : 1.0;
+  return Number.isFinite(value) ? value : 1.0;
+});
+
 EM_JS(void, eos_set_ready, (), { window.eosReady = true; });
 
 EM_JS(void, eos_publish_capture, (const unsigned char* data, int size), {
@@ -160,6 +178,24 @@ public:
 				std::fprintf(stderr, "material setup failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;
 			}
+#if defined(__EMSCRIPTEN__)
+			const uint32_t variant = static_cast<uint32_t>(eos_variant_param());
+			const uint32_t tonemap = static_cast<uint32_t>(eos_tonemap_param());
+			const double gain = eos_gain_param();
+#else
+			const uint32_t variant = 1;
+			const uint32_t tonemap = 1;
+			const double gain = 1.0;
+#endif
+			if (auto result = renderer_.setMaterialVariant(variant); !result) {
+				std::fprintf(stderr, "variant setup failed: %s\n", result.error().message.c_str());
+				return SDL_APP_FAILURE;
+			}
+			if (auto result = renderer_.setOverride("kGain", gain); !result) {
+				std::fprintf(stderr, "override setup failed: %s\n", result.error().message.c_str());
+				return SDL_APP_FAILURE;
+			}
+			renderer_.setOutputTransform(tonemap);
 			eos::samples::configureCubeScene(scene_);
 			renderer_.setCamera(scene_.camera);
 			renderer_.setLight(scene_.light);

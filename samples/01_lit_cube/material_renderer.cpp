@@ -64,6 +64,7 @@ struct ViewParams {
 	eos::math::Vec4f lightDirIntensity;
 	eos::math::Vec4f lightColor;
 	eos::math::Vec4f cameraPosExposure;
+	eos::math::Vec4f ambient;
 };
 
 struct OutputParams {
@@ -73,7 +74,7 @@ struct OutputParams {
 	float pad1 = 0.0f;
 };
 
-static_assert(sizeof(ViewParams) == 112);
+static_assert(sizeof(ViewParams) == 128);
 
 [[nodiscard]] uint64_t materialUniformSize(const eos::material::MaterialDesc& material) noexcept {
 	uint64_t size = 0;
@@ -87,6 +88,7 @@ static_assert(sizeof(OutputParams) == 16);
 static_assert(offsetof(ViewParams, lightDirIntensity) == 64);
 static_assert(offsetof(ViewParams, lightColor) == 80);
 static_assert(offsetof(ViewParams, cameraPosExposure) == 96);
+static_assert(offsetof(ViewParams, ambient) == 112);
 
 } // namespace
 
@@ -426,6 +428,44 @@ Result<void> MaterialRenderer::setRenderItems(std::span<const eos::render::Rende
 	return {};
 }
 
+Result<void> MaterialRenderer::setMaterialVariant(uint32_t variant) {
+	if (!device_)
+		return makeError("renderer is not initialized", "eos.samples.material");
+	if (variant >= materialVertexModules_.size() || !materialVertexModules_[variant] ||
+		!materialFragmentModules_[variant])
+		return makeError("material variant is not available", "eos.samples.material");
+	if (variant == materialVariant_)
+		return {};
+
+	materialVariant_ = variant;
+	pipelines_.erase(materialPipelineKey());
+	materialPipelinesRequested_ = false;
+	return {};
+}
+
+Result<void> MaterialRenderer::setOverride(std::string_view name, double value) {
+	if (!device_ || material_ == nullptr)
+		return makeError("renderer is not initialized", "eos.samples.material");
+
+	const auto declaration =
+		std::find_if(material_->overrides.begin(), material_->overrides.end(), [&](const auto& override) {
+			return override.name == name;
+		});
+	if (declaration == material_->overrides.end())
+		return makeError("material does not declare override " + std::string(name), "eos.samples.material");
+
+	const auto existing = std::find_if(
+		overrideValues_.begin(), overrideValues_.end(), [&](const auto& entry) { return entry.first == name; });
+	if (existing != overrideValues_.end())
+		existing->second = value;
+	else
+		overrideValues_.emplace_back(std::string(name), value);
+
+	pipelines_.erase(materialPipelineKey());
+	materialPipelinesRequested_ = false;
+	return {};
+}
+
 Result<void> MaterialRenderer::setBaseColorTexture(std::span<const TextureLevelView> levels, bool srgb) {
 	if (!device_)
 		return makeError("renderer is not initialized", "eos.samples.material");
@@ -589,7 +629,7 @@ Result<void> MaterialRenderer::reloadMaterial(std::string_view json) {
 	if (auto result = createMaterialBindGroup(); !result)
 		return result;
 
-	pipelines_.erase(kMaterialPipelineKey);
+	pipelines_.erase(materialPipelineKey());
 	if (auto result = requestMaterialPipelines(); !result)
 		return result;
 
@@ -653,8 +693,12 @@ void MaterialRenderer::shutdown() {
 	instanceCount_ = 0;
 	objectCapacity_ = 0;
 	materialBufferSize_ = 0;
+	materialVariant_ = 1;
+	outputTransform_ = 1;
+	ambientFraction_ = 0.05f;
 	renderItems_.clear();
 	objectData_.clear();
+	overrideValues_.clear();
 	stats_.reset();
 	upload_ = {};
 	queue_ = nullptr;
@@ -677,11 +721,12 @@ Result<void> MaterialRenderer::prepare(wgpu::TextureFormat targetFormat) {
 }
 
 bool MaterialRenderer::ready(wgpu::TextureFormat targetFormat) const {
-	return initialized() && pipelines_.get(kMaterialPipelineKey) && pipelines_.get(kPrepassPipelineKey) &&
+	return initialized() && pipelines_.get(materialPipelineKey()) && pipelines_.get(kPrepassPipelineKey) &&
 		   pipelines_.get(outputPipelineKey(targetFormat));
 }
 
 Result<void> MaterialRenderer::requestMaterialPipelines() {
+	const uint32_t variant = materialVariant_;
 	wgpu::VertexAttribute attributes[3]{};
 	attributes[0].format = wgpu::VertexFormat::Float32x3;
 	attributes[0].offset = offsetof(MeshVertex, position);
@@ -704,10 +749,30 @@ Result<void> MaterialRenderer::requestMaterialPipelines() {
 		target.format = wgpu::TextureFormat::RGBA16Float;
 
 		wgpu::FragmentState fragment{};
-		fragment.module = materialFragmentModules_[1];
+		fragment.module = materialFragmentModules_[variant];
 		fragment.entryPoint = "fsMain";
 		fragment.targetCount = 1;
 		fragment.targets = &target;
+
+		std::vector<std::string> constantKeys;
+		std::vector<wgpu::ConstantEntry> constants;
+		constantKeys.reserve(material_->overrides.size());
+		for (const eos::material::OverrideDesc& override : material_->overrides) {
+			const auto value = std::find_if(overrideValues_.begin(), overrideValues_.end(), [&](const auto& entry) {
+				return entry.first == override.name;
+			});
+			if (value == overrideValues_.end())
+				continue;
+			constantKeys.push_back(std::to_string(override.id));
+			wgpu::ConstantEntry entry{};
+			entry.key = std::string_view(constantKeys.back());
+			entry.value = value->second;
+			constants.push_back(entry);
+		}
+		if (!constants.empty()) {
+			fragment.constantCount = static_cast<uint32_t>(constants.size());
+			fragment.constants = constants.data();
+		}
 
 		wgpu::DepthStencilState depth{};
 		depth.format = wgpu::TextureFormat::Depth32Float;
@@ -717,7 +782,7 @@ Result<void> MaterialRenderer::requestMaterialPipelines() {
 		wgpu::RenderPipelineDescriptor descriptor{};
 		descriptor.label = "lit cube material pipeline";
 		descriptor.layout = materialPipelineLayout_;
-		descriptor.vertex.module = materialVertexModules_[1];
+		descriptor.vertex.module = materialVertexModules_[variant];
 		descriptor.vertex.entryPoint = "vsMain";
 		descriptor.vertex.bufferCount = 1;
 		descriptor.vertex.buffers = &vertexLayout;
@@ -727,7 +792,7 @@ Result<void> MaterialRenderer::requestMaterialPipelines() {
 		descriptor.depthStencil = &depth;
 		descriptor.multisample.count = 4;
 		descriptor.fragment = &fragment;
-		pipelines_.request(device_, kMaterialPipelineKey, descriptor);
+		pipelines_.request(device_, materialPipelineKey(), descriptor);
 	}
 
 	{
@@ -800,6 +865,7 @@ Result<void> MaterialRenderer::updateFrameData(uint32_t width, uint32_t height) 
 	view.lightDirIntensity = {lightDirection, lightIlluminance_};
 	view.lightColor = {lightColor_, 1.0f};
 	view.cameraPosExposure = {cameraEye_, exposure};
+	view.ambient = {lightColor_ * (lightIlluminance_ * ambientFraction_), 0.0f};
 	if (auto result = upload_.write(viewBuffer_, 0, &view, sizeof(view)); !result)
 		return result;
 
@@ -818,9 +884,11 @@ Result<void> MaterialRenderer::updateFrameData(uint32_t width, uint32_t height) 
 			return result;
 	}
 
+	// The lit pass is already pre-exposed, so the output pass only applies the
+	// selected transform and the sRGB encode.
 	OutputParams output{};
-	output.exposure = exposure;
-	output.tonemap = 1;
+	output.exposure = 1.0f;
+	output.tonemap = outputTransform_;
 	if (auto result = upload_.write(outputBuffer_, 0, &output, sizeof(output)); !result)
 		return result;
 
@@ -929,7 +997,7 @@ Result<void> MaterialRenderer::render(
 	frameGraph_.preserve(prepassNormal);
 	frameGraph_.preserve(prepassId);
 
-	const wgpu::RenderPipeline materialPipeline = pipelines_.get(kMaterialPipelineKey);
+	const wgpu::RenderPipeline materialPipeline = pipelines_.get(materialPipelineKey());
 	const wgpu::RenderPipeline prepassPipeline = pipelines_.get(kPrepassPipelineKey);
 	const wgpu::RenderPipeline outputPipeline = pipelines_.get(outputPipelineKey(targetFormat));
 

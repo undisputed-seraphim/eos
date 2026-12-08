@@ -27,6 +27,10 @@ struct eosDepthWrite {
 struct MaterialParams {
     float4 baseColor;
 };
+
+// Override constant used by the override golden. The default of 1.0 keeps the
+// normal material unchanged; the runtime keys it by @id(0).
+[[vk::constant_id(0)]] const float kGain = 1.0;
 [[vk::binding(0, 2)]] ConstantBuffer<MaterialParams> params;
 [[vk::binding(1, 2)]] Texture2D<float4> albedoTex;
 [[vk::binding(2, 2)]] SamplerState albedoSampler;
@@ -70,5 +74,5 @@ float4 fsMain(VSOut input) : SV_Target {
     PBCel model;
 #endif
 
-    return float4(shade(model, surface), 1.0);
+    return float4(shade(model, surface, surface.normal) * kGain, 1.0);
 }

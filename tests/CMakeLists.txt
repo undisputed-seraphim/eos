@@ -43,6 +43,54 @@ if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
     LABELS "image;native"
     TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME lit_cube_unlit_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/lit_cube_unlit_${EOS_GOLDEN_BACKEND}_256.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/lit_cube_unlit_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -DHEIGHT=256
+      "-DEXTRA=--variant 0"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(lit_cube_unlit_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME lit_cube_override_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/lit_cube_override_${EOS_GOLDEN_BACKEND}_256.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/lit_cube_override_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -DHEIGHT=256
+      "-DEXTRA=--gain 2.0"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(lit_cube_override_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME lit_cube_tonemap_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/lit_cube_tonemap_${EOS_GOLDEN_BACKEND}_256.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/lit_cube_tonemap_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -DHEIGHT=256
+      "-DEXTRA=--tonemap 0"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(lit_cube_tonemap_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
 endif()
 
 if(TARGET eos_gltf_viewer_headless AND TARGET eos-imgdiff)
@@ -129,6 +177,51 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
         --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/lit_cube_chrome_256.png"
         --out "${CMAKE_BINARY_DIR}/tests/lit_cube_web.png")
     set_tests_properties(lit_cube_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 180
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME lit_cube_unlit_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_lit_cube.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube/eos_lit_cube.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/lit_cube_unlit_chrome_256.png"
+        --variant 0
+        --out "${CMAKE_BINARY_DIR}/tests/lit_cube_unlit_web.png")
+    set_tests_properties(lit_cube_unlit_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 180
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME lit_cube_override_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_lit_cube.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube/eos_lit_cube.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/lit_cube_override_chrome_256.png"
+        --gain 2.0
+        --out "${CMAKE_BINARY_DIR}/tests/lit_cube_override_web.png")
+    set_tests_properties(lit_cube_override_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 180
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME lit_cube_tonemap_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_lit_cube.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube/eos_lit_cube.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/lit_cube_tonemap_chrome_256.png"
+        --tonemap 0
+        --out "${CMAKE_BINARY_DIR}/tests/lit_cube_tonemap_web.png")
+    set_tests_properties(lit_cube_tonemap_web PROPERTIES
       LABELS "image;web"
       TIMEOUT 180
       ENVIRONMENT "${_eos_web_test_env}"

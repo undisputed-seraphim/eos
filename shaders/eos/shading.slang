@@ -2,13 +2,28 @@
 
 #include "eos/view.slang"
 
+// Inputs supplied to a shading model for one light. The shadow mask is separate
+// from the light so a toon ramp can use it as an input rather than a multiplier.
+struct LightSample {
+    float3 direction;
+    float3 color;
+    float ndl;
+    float illuminance;
+    float shadow;
+    float attenuation;
+};
+
+struct AmbientSample {
+    float3 irradiance;
+};
+
 // User-programmable lighting loop. A material supplies a Surface type and the
 // model implements the three stages. M1 ships Unlit and a minimal PBCel.
 interface IShadingModel {
     associatedtype Surface;
 
-    float3 directLight(Surface surface);
-    float3 indirect(Surface surface);
+    float3 directLight(Surface surface, LightSample light);
+    float3 indirect(Surface surface, AmbientSample ambient);
     float3 finish(Surface surface, float3 accum);
 };
 
@@ -21,11 +36,13 @@ struct SurfaceData {
 struct Unlit : IShadingModel {
     typealias Surface = SurfaceData;
 
-    float3 directLight(SurfaceData surface) {
+    // Unlit is display-referred: the value reaches the output transform without
+    // an exposure multiply, so it does not turn black at photographic EV100.
+    float3 directLight(SurfaceData surface, LightSample) {
         return surface.baseColor;
     }
 
-    float3 indirect(SurfaceData) {
+    float3 indirect(SurfaceData, AmbientSample) {
         return float3(0.0);
     }
 
@@ -37,20 +54,19 @@ struct Unlit : IShadingModel {
 struct PBCel : IShadingModel {
     typealias Surface = SurfaceData;
 
-    float3 directLight(SurfaceData surface) {
-        float3 n = normalize(surface.normal);
-        float3 l = normalize(view.lightDirIntensity.xyz);
-        float ndl = saturate(dot(n, l));
-
+    float3 directLight(SurfaceData surface, LightSample light) {
         // Three-band ramp on the geometric term. The light itself stays
-        // physical: albedo / pi * illuminance * ramp.
-        float ramp = floor(ndl * 3.0 + 0.5) / 3.0;
-        return surface.baseColor * (ramp * view.lightDirIntensity.w / 3.141592653589793);
+        // physical: albedo / pi * illuminance * ramp, pre-exposed before the
+        // fp16 store so bright scenes keep headroom.
+        float ramp = floor(light.ndl * 3.0 + 0.5) / 3.0;
+        float3 radiance = surface.baseColor * light.color *
+                          (ramp * light.illuminance * light.shadow * light.attenuation / 3.141592653589793);
+        return radiance * view.cameraPosExposure.w;
     }
 
-    float3 indirect(SurfaceData surface) {
-        // Small stylized fill so unlit faces keep their albedo readable.
-        return surface.baseColor * 0.08;
+    float3 indirect(SurfaceData surface, AmbientSample ambient) {
+        // Physical ambient irradiance, pre-exposed like the direct term.
+        return surface.baseColor * ambient.irradiance * view.cameraPosExposure.w / 3.141592653589793;
     }
 
     float3 finish(SurfaceData, float3 accum) {
@@ -58,6 +74,17 @@ struct PBCel : IShadingModel {
     }
 };
 
-float3 shade<T : IShadingModel>(T model, T.Surface surface) {
-    return model.finish(surface, model.directLight(surface) + model.indirect(surface));
+float3 shade<T : IShadingModel>(T model, T.Surface surface, float3 normal) {
+    LightSample light;
+    light.direction = normalize(view.lightDirIntensity.xyz);
+    light.color = view.lightColor.rgb;
+    light.ndl = saturate(dot(normalize(normal), light.direction));
+    light.illuminance = view.lightDirIntensity.w;
+    light.shadow = 1.0;
+    light.attenuation = 1.0;
+
+    AmbientSample ambient;
+    ambient.irradiance = view.ambient.rgb;
+
+    return model.finish(surface, model.directLight(surface, light) + model.indirect(surface, ambient));
 }

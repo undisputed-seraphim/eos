@@ -34,12 +34,6 @@ def run(cmd: list[str]) -> str:
     return process.stdout
 
 
-def strip_override_ids(wgsl: str) -> str:
-    # Slang emits @id(N) for Vulkan specialization constants. Dawn and Chrome
-    # resolve pipeline constants by name, so remove the attribute.
-    return re.sub(r"@id\(\d+\)\s+", "", wgsl)
-
-
 def attribute(entry: dict, name: str) -> list | None:
     for attrib in entry.get("userAttribs", []):
         if attrib.get("name") == name:
@@ -82,11 +76,11 @@ def compile_stage(
     run(command)
 
     raw = wgsl_path.read_text(encoding="utf-8")
-    sanitized = strip_override_ids(raw)
-    wgsl_path.write_text(sanitized, encoding="utf-8")
+    # Keep @id(N): WebGPU keys a pipeline override by its decimal id, and the
+    # runtime sets the constant with std::to_string(id).
     run([args.tint, str(wgsl_path)])
     reflection = json.loads(reflection_path.read_text(encoding="utf-8"))
-    return sanitized, reflection
+    return raw, reflection
 
 
 def uniform_size(type_info: dict) -> int:

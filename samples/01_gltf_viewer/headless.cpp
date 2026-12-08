@@ -30,6 +30,7 @@ struct Options {
 	uint32_t width = 512;
 	uint32_t height = 512;
 	float ev100 = 14.0f;
+	uint32_t tonemap = 1;
 	bool reloadMaterial = false;
 };
 
@@ -63,6 +64,9 @@ bool parseArgs(int argc, char** argv, Options& options) {
 		} else if (arg == "--ev" && i + 1 < argc) {
 			if (!parseFloat(argv[++i], options.ev100))
 				return false;
+		} else if (arg == "--tonemap" && i + 1 < argc) {
+			if (!parseU32(argv[++i], options.tonemap))
+				return false;
 		} else if (arg == "--reload-material") {
 			options.reloadMaterial = true;
 		} else {
@@ -81,7 +85,7 @@ int main(int argc, char** argv) {
 		std::fprintf(
 			stderr,
 			"usage: eos_gltf_viewer_headless [--model FILE] [--output FILE] "
-			"[--width N] [--height N] [--ev EV100]\n");
+			"[--width N] [--height N] [--ev EV100] [--tonemap N]\n");
 		return 2;
 	}
 
@@ -138,6 +142,7 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
+	renderer.setOutputTransform(options.tonemap);
 	if (auto result = renderer.setMesh(vertices, mesh.indices); !result) {
 		std::fprintf(stderr, "mesh setup failed: %s\n", result.error().message.c_str());
 		return 1;
