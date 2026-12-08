@@ -22,6 +22,12 @@ option(EOS_BUILD_TESTS "Register image and gate tests" ON)
 option(EOS_BUILD_SLANG_GATE "Run the M0.9 Slang go/no-go gate" ON)
 option(EOS_BUILD_WINDOWED "Build the SDL3 windowed samples" ON)
 option(EOS_WERROR "Treat warnings in eos targets as errors" OFF)
+# eos_material compiles Boost.JSON plus no-exceptions termination hooks so engine
+# targets can parse material packages with -fno-exceptions. If the host already
+# compiles boost/json/src.hpp or links Boost.JSON, turn this off to supply those
+# definitions itself; otherwise the symbols collide at link time.
+option(EOS_MATERIAL_EMBED_BOOST_JSON
+  "Compile Boost.JSON definitions and termination hooks into eos_material" ON)
 
 # Compile-time log floor: 0 trace, 1 debug, 2 info, 3 warn, 4 error. Statements
 # below the floor are removed before their arguments are evaluated. Shipping

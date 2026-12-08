@@ -78,7 +78,6 @@ public:
 
 	Camera camera;
 	DirectionalLight light;
-	eos::math::AABB bounds = eos::math::AABB::empty();
 
 private:
 	EntityManager entities_;

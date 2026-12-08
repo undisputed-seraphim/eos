@@ -17,6 +17,7 @@ constexpr const char* kLogger = "eos.render";
 
 struct ViewParams {
 	eos::math::Mat4f viewProj;
+	eos::math::Mat4f view;
 	eos::math::Vec4f lightDirIntensity;
 	eos::math::Vec4f lightColor;
 	eos::math::Vec4f cameraPosExposure;
@@ -30,7 +31,7 @@ struct OutputParams {
 	float pad1 = 0.0f;
 };
 
-static_assert(sizeof(ViewParams) == 128);
+static_assert(sizeof(ViewParams) == 192);
 static_assert(sizeof(OutputParams) == 16);
 
 [[nodiscard]] uint64_t materialUniformSize(const eos::material::MaterialDesc& material) noexcept {
@@ -718,8 +719,10 @@ void Renderer::updateFrameData(const Scene& scene, const View& view, uint32_t wi
 	const eos::math::Vec3f lightDirection = eos::math::normalize(scene.light.direction);
 	const float ambientFraction = std::max(0.0f, view.ambientFraction);
 
+	const eos::math::Mat4f viewMatrix = camera.view();
 	ViewParams viewParams{};
-	viewParams.viewProj = camera.projection(aspect) * camera.view();
+	viewParams.viewProj = camera.projection(aspect) * viewMatrix;
+	viewParams.view = viewMatrix;
 	viewParams.lightDirIntensity = {lightDirection, scene.light.illuminance};
 	viewParams.lightColor = {scene.light.color, 1.0f};
 	viewParams.cameraPosExposure = {camera.position, exposure};

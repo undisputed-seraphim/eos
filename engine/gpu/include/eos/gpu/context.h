@@ -3,8 +3,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #include <webgpu/webgpu_cpp.h>
 
@@ -74,6 +76,12 @@ public:
 	[[nodiscard]] uint32_t errorCount() const noexcept { return errorCount_.load(std::memory_order_relaxed); }
 
 private:
+	// Shared with every pending adapter/device request and wired into the device
+	// as callback userdata. reset() marks the current state dead and retires it
+	// instead of freeing it, so a callback queued before reset() always finds
+	// valid memory and becomes a no-op.
+	struct CallbackState;
+
 	void requestAdapter();
 	bool tryFallbackBackend(std::string_view reason);
 	void requestDevice();
@@ -82,9 +90,12 @@ private:
 	void onDeviceReady(wgpu::RequestDeviceStatus status, wgpu::Device device, wgpu::StringView message);
 
 	static void
-	onUncapturedError(const wgpu::Device& device, wgpu::ErrorType type, wgpu::StringView message, Context* self);
-	static void
-	onDeviceLost(const wgpu::Device& device, wgpu::DeviceLostReason reason, wgpu::StringView message, Context* self);
+	onUncapturedError(const wgpu::Device& device, wgpu::ErrorType type, wgpu::StringView message, CallbackState* state);
+	static void onDeviceLost(
+		const wgpu::Device& device,
+		wgpu::DeviceLostReason reason,
+		wgpu::StringView message,
+		CallbackState* state);
 
 	Options options_{};
 	wgpu::BackendType requestedBackend_ = wgpu::BackendType::Undefined;
@@ -97,6 +108,9 @@ private:
 	ContextState state_ = ContextState::Idle;
 	std::optional<Error> error_;
 	std::atomic<uint32_t> errorCount_{0};
+
+	std::shared_ptr<CallbackState> callbacks_;
+	std::vector<std::shared_ptr<CallbackState>> retiredCallbacks_;
 };
 
 } // namespace eos::gpu

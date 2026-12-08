@@ -273,6 +273,11 @@ void logDawn(wgpu::LoggingType type, wgpu::StringView message) noexcept {
 
 } // namespace
 
+struct Context::CallbackState {
+	Context* context = nullptr;
+	std::atomic<bool> alive{true};
+};
+
 wgpu::Instance Context::createInstance(std::string_view label) {
 	wgpu::InstanceDescriptor descriptor{};
 	EOS_LOG_DEBUG("eos.gpu", "creating instance {}", label);
@@ -308,6 +313,8 @@ void Context::begin(const wgpu::Instance& instance, const Options& options) {
 	options_ = options;
 	fallbackAttempted_ = false;
 	requestedBackend_ = resolveRequestedBackend(options);
+	callbacks_ = std::make_shared<CallbackState>();
+	callbacks_->context = this;
 	state_ = ContextState::RequestingAdapter;
 	requestAdapter();
 }
@@ -315,6 +322,14 @@ void Context::begin(const wgpu::Instance& instance, const Options& options) {
 Context::~Context() { reset(); }
 
 void Context::reset() {
+	// Retire the callback state before releasing the device: a device-lost
+	// callback triggered by the release observes a dead state and returns.
+	if (callbacks_) {
+		callbacks_->alive.store(false, std::memory_order_release);
+		retiredCallbacks_.push_back(std::move(callbacks_));
+		callbacks_ = nullptr;
+	}
+
 	// The queue must go before the device, and external device holders
 	// (renderers, surface configurations) must be released by the caller first.
 	queue_ = nullptr;
@@ -344,11 +359,16 @@ void Context::requestAdapter() {
 	request.backendType = requestedBackend_;
 #endif
 
+	// The lambda owns the shared state, so a request that completes after
+	// reset() still has valid memory to inspect (and then ignores).
+	std::shared_ptr<CallbackState> state = callbacks_;
 	instance_.RequestAdapter(
 		&request,
 		callbackMode(),
-		[this](wgpu::RequestAdapterStatus status, wgpu::Adapter adapter, wgpu::StringView message) {
-			onAdapterReady(status, std::move(adapter), message);
+		[state](wgpu::RequestAdapterStatus status, wgpu::Adapter adapter, wgpu::StringView message) {
+			if (!state->alive.load(std::memory_order_acquire))
+				return;
+			state->context->onAdapterReady(status, std::move(adapter), message);
 		});
 }
 
@@ -422,14 +442,17 @@ void Context::requestDevice() {
 	descriptor.requiredFeatureCount = featureCount;
 	descriptor.requiredFeatures = featureCount != 0 ? features.data() : nullptr;
 	descriptor.requiredLimits = &requiredLimits;
-	descriptor.SetUncapturedErrorCallback(&Context::onUncapturedError, this);
-	descriptor.SetDeviceLostCallback(callbackMode(), &Context::onDeviceLost, this);
+	descriptor.SetUncapturedErrorCallback(&Context::onUncapturedError, callbacks_.get());
+	descriptor.SetDeviceLostCallback(callbackMode(), &Context::onDeviceLost, callbacks_.get());
 
+	std::shared_ptr<CallbackState> state = callbacks_;
 	adapter_.RequestDevice(
 		&descriptor,
 		callbackMode(),
-		[this](wgpu::RequestDeviceStatus status, wgpu::Device device, wgpu::StringView message) {
-			onDeviceReady(status, std::move(device), message);
+		[state](wgpu::RequestDeviceStatus status, wgpu::Device device, wgpu::StringView message) {
+			if (!state->alive.load(std::memory_order_acquire))
+				return;
+			state->context->onDeviceReady(status, std::move(device), message);
 		});
 }
 
@@ -487,18 +510,22 @@ void Context::fail(std::string_view what, std::string_view detail) {
 	EOS_LOG_ERROR(kLogger, "{}", error_->message);
 }
 
-void Context::onUncapturedError(const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView message, Context* self) {
+void Context::onUncapturedError(
+	const wgpu::Device&,
+	wgpu::ErrorType type,
+	wgpu::StringView message,
+	CallbackState* state) {
+	if (state == nullptr || !state->alive.load(std::memory_order_acquire))
+		return;
+
 	const std::string_view text = viewOf(message);
-	if (self) {
-		self->errorCount_.fetch_add(1, std::memory_order_relaxed);
-	}
+	Context* self = state->context;
+	self->errorCount_.fetch_add(1, std::memory_order_relaxed);
 	if (type == wgpu::ErrorType::Validation) {
 		EOS_LOG_ERROR("eos.gpu.validation", "{}", text);
 	} else if (type == wgpu::ErrorType::OutOfMemory) {
 		EOS_LOG_ERROR("eos.gpu", "out of memory: {}", text);
-		if (self) {
-			self->fail("device out of memory", text);
-		}
+		self->fail("device out of memory", text);
 	} else {
 		EOS_LOG_WARN("eos.gpu", "uncaptured error: {}", text);
 	}
@@ -508,17 +535,19 @@ void Context::onDeviceLost(
 	const wgpu::Device&,
 	wgpu::DeviceLostReason reason,
 	wgpu::StringView message,
-	Context* self) {
+	CallbackState* state) {
+	if (state == nullptr || !state->alive.load(std::memory_order_acquire))
+		return;
+
 	const std::string_view text = viewOf(message);
 	if (reason == wgpu::DeviceLostReason::Destroyed) {
 		EOS_LOG_DEBUG(kLogger, "device destroyed: {}", text);
 		return;
 	}
 	EOS_LOG_ERROR(kLogger, "device lost: {}", text);
-	if (self) {
-		self->errorCount_.fetch_add(1, std::memory_order_relaxed);
-		self->fail("device lost", text);
-	}
+	Context* self = state->context;
+	self->errorCount_.fetch_add(1, std::memory_order_relaxed);
+	self->fail("device lost", text);
 }
 
 } // namespace eos::gpu

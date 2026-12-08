@@ -23,7 +23,9 @@ VSOut vsMain(
     ObjectData object = objects[instance];
     VSOut out;
     out.position = mul(view.viewProj, mul(object.model, float4(position, 1.0)));
-    out.normal = normalize(mul(object.normalMatrix, float4(normal, 0.0)).xyz);
+    // The normal target stores view-space normals: rotate the world normal by
+    // the (rigid) view matrix so later view-space passes need no extra matrix.
+    out.normal = normalize(mul(view.view, mul(object.normalMatrix, float4(normal, 0.0))).xyz);
     out.uv = uv;
     out.id = object.id;
     return out;

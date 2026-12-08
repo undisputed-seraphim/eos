@@ -1,11 +1,13 @@
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -54,11 +56,39 @@ constexpr const char* kLogger = "eos.samples.gltf_viewer";
 constexpr uint32_t kCaptureWidth = 512;
 constexpr uint32_t kCaptureHeight = 512;
 
+struct ViewerOptions {
+	std::string model = EOS_DEFAULT_MODEL;
+	float ev100 = 14.0f;
+};
+
+bool parseFloat(std::string_view text, float& out) {
+	const auto* begin = text.data();
+	const auto* end = text.data() + text.size();
+	const auto result = std::from_chars(begin, end, out);
+	return result.ec == std::errc{} && result.ptr == end;
+}
+
+bool parseArgs(int argc, char** argv, ViewerOptions& options) {
+	for (int i = 1; i < argc; ++i) {
+		const std::string_view arg = argv[i];
+		if (arg == "--model" && i + 1 < argc) {
+			options.model = argv[++i];
+		} else if (arg == "--ev" && i + 1 < argc) {
+			if (!parseFloat(argv[++i], options.ev100))
+				return false;
+		} else {
+			std::fprintf(stderr, "usage: eos_gltf_viewer [--model FILE] [--ev EV100]\n");
+			return false;
+		}
+	}
+	return true;
+}
+
 class GltfViewerApp {
 public:
 	SDL_AppResult init(int argc, char** argv) {
-		(void)argc;
-		(void)argv;
+		if (!parseArgs(argc, argv, options_))
+			return SDL_APP_FAILURE;
 		eos::log::initFromEnvironment();
 		eos::log::installNative();
 		eos::platform::sdl3::installLogBridge();
@@ -257,7 +287,32 @@ public:
 				outputTransform_ = outputTransform_ == 0 ? 1 : 0;
 				view_.outputTransform = outputTransform_;
 				EOS_LOG_INFO(kLogger, "output transform: {}", outputTransform_);
+			} else if (event.key.key == SDLK_R) {
+				resetCamera();
+			} else if (event.key.key == SDLK_LEFTBRACKET || event.key.key == SDLK_RIGHTBRACKET) {
+				const float step = event.key.key == SDLK_LEFTBRACKET ? -0.5f : 0.5f;
+				view_.camera.ev100 = std::clamp(view_.camera.ev100 + step, -10.0f, 30.0f);
+				EOS_LOG_INFO(kLogger, "EV100: {}", view_.camera.ev100);
 			}
+			return SDL_APP_CONTINUE;
+		case SDL_EVENT_MOUSE_BUTTON_DOWN:
+			if (event.button.button == SDL_BUTTON_LEFT)
+				orbiting_ = true;
+			return SDL_APP_CONTINUE;
+		case SDL_EVENT_MOUSE_BUTTON_UP:
+			if (event.button.button == SDL_BUTTON_LEFT)
+				orbiting_ = false;
+			return SDL_APP_CONTINUE;
+		case SDL_EVENT_MOUSE_MOTION:
+			if (orbiting_) {
+				orbitYaw_ -= event.motion.xrel * 0.005f;
+				orbitPitch_ = std::clamp(orbitPitch_ + event.motion.yrel * 0.005f, -1.5f, 1.5f);
+				updateCameraFromOrbit();
+			}
+			return SDL_APP_CONTINUE;
+		case SDL_EVENT_MOUSE_WHEEL:
+			orbitDistance_ = std::clamp(orbitDistance_ * std::exp(-event.wheel.y * 0.1f), 0.05f, 1.0e4f);
+			updateCameraFromOrbit();
 			return SDL_APP_CONTINUE;
 		default:
 			return SDL_APP_CONTINUE;
@@ -299,7 +354,7 @@ private:
 #if defined(__EMSCRIPTEN__)
 		const std::string path = "/assets/DamagedHelmet/DamagedHelmet.gltf";
 #else
-		const std::string path = EOS_DEFAULT_MODEL;
+		const std::string path = options_.model;
 #endif
 		auto asset = eos::assets::loadGltf(path);
 		if (!asset) {
@@ -307,7 +362,7 @@ private:
 			return false;
 		}
 
-		auto built = eos::samples::buildGltfScene(renderer_, *asset, 14.0f);
+		auto built = eos::samples::buildGltfScene(renderer_, *asset, options_.ev100);
 		if (!built) {
 			std::fprintf(stderr, "glTF scene setup failed: %s\n", built.error().message.c_str());
 			return false;
@@ -315,7 +370,38 @@ private:
 		scene_ = std::move(built->scene);
 		view_ = built->view;
 		view_.outputTransform = outputTransform_;
+		initOrbit();
 		return true;
+	}
+
+	void initOrbit() {
+		orbitTarget_ = view_.camera.target;
+		const eos::math::Vec3f offset = view_.camera.position - orbitTarget_;
+		orbitDistance_ = std::max(eos::math::length(offset), 1.0e-3f);
+		orbitYaw_ = std::atan2(offset.x, offset.z);
+		orbitPitch_ = std::asin(std::clamp(offset.y / orbitDistance_, -1.0f, 1.0f));
+		initialTarget_ = orbitTarget_;
+		initialDistance_ = orbitDistance_;
+		initialYaw_ = orbitYaw_;
+		initialPitch_ = orbitPitch_;
+	}
+
+	void updateCameraFromOrbit() {
+		const float cosPitch = std::cos(orbitPitch_);
+		view_.camera.position = orbitTarget_ + eos::math::Vec3f{
+												   orbitDistance_ * cosPitch * std::sin(orbitYaw_),
+												   orbitDistance_ * std::sin(orbitPitch_),
+												   orbitDistance_ * cosPitch * std::cos(orbitYaw_)};
+		view_.camera.target = orbitTarget_;
+	}
+
+	void resetCamera() {
+		orbitTarget_ = initialTarget_;
+		orbitDistance_ = initialDistance_;
+		orbitYaw_ = initialYaw_;
+		orbitPitch_ = initialPitch_;
+		updateCameraFromOrbit();
+		EOS_LOG_INFO(kLogger, "camera reset");
 	}
 
 #if defined(EOS_MATERIAL_JSON) && !defined(__EMSCRIPTEN__)
@@ -411,6 +497,7 @@ private:
 		return SDL_APP_CONTINUE;
 	}
 
+	ViewerOptions options_;
 	SDL_Window* window_ = nullptr;
 	wgpu::Instance instance_;
 	eos::gpu::Context context_;
@@ -429,6 +516,15 @@ private:
 	bool captureDone_ = false;
 	bool minimized_ = false;
 	uint32_t outputTransform_ = 1;
+	eos::math::Vec3f orbitTarget_{};
+	float orbitDistance_ = 1.0f;
+	float orbitYaw_ = 0.0f;
+	float orbitPitch_ = 0.0f;
+	eos::math::Vec3f initialTarget_{};
+	float initialDistance_ = 1.0f;
+	float initialYaw_ = 0.0f;
+	float initialPitch_ = 0.0f;
+	bool orbiting_ = false;
 	std::atomic<bool> suspendRequested_{false};
 	std::atomic<bool> resumeRequested_{false};
 #if defined(__EMSCRIPTEN__)

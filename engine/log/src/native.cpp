@@ -12,6 +12,7 @@
 #include <cstring>
 #include <iterator>
 #include <memory>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -47,6 +48,20 @@ namespace {
 		break;
 	}
 	return quill::LogLevel::None;
+}
+
+// Compatibility shim for the one quill entry point the facade needs. Public
+// quill log functions capture the caller's source location at the call site;
+// the facade has a runtime SourceLocation, which only quill::detail::log
+// accepts. Keeping the detail dependency here makes a quill upgrade a
+// one-function change.
+void logWithSourceLocation(
+	quill::Logger* logger,
+	const char* tags,
+	quill::LogLevel level,
+	const quill::SourceLocation& location,
+	std::string_view message) {
+	quill::detail::log(logger, tags, level, "{}", location, message);
 }
 
 // Direct stderr writer used when quill rejects a record (for example a closed
@@ -130,10 +145,7 @@ public:
 			static_cast<std::uint_least32_t>(record.location.line())};
 
 		try {
-			// detail::log is the runtime-metadata entry point underneath the
-			// public quill::log CTAD wrapper, and the only overload that takes a
-			// caller-provided SourceLocation.
-			quill::detail::log(logger_, tags, toQuill(record.level), "{}", location, record.message);
+			logWithSourceLocation(logger_, tags, toQuill(record.level), location, record.message);
 		} catch (...) {
 			writeFallback(record);
 		}

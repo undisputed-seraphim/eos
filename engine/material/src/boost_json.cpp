@@ -1,6 +1,10 @@
-// Single translation unit that provides Boost.JSON's definitions. The engine
-// is built without exceptions, so provide the user-defined Boost termination
-// hooks instead of linking Boost.Exception.
+// Boost.JSON definitions for eos_material. Included only when
+// EOS_MATERIAL_EMBED_BOOST_JSON is ON; a host that brings its own Boost.JSON
+// (or boost/json/src.hpp) turns the option off and supplies both the JSON
+// definitions and the termination hooks.
+//
+// The engine is built without exceptions, so provide the user-defined Boost
+// termination hooks instead of linking Boost.Exception.
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
