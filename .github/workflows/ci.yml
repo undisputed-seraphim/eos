@@ -181,3 +181,8 @@ jobs:
 
       - name: Build
         run: cmake --build --preset windows-release
+
+      # Image goldens are backend-specific (lavapipe/Chrome), so Windows runs
+      # the CPU-side unit suite only. The build still covers the full tree.
+      - name: Test (unit)
+        run: ctest --preset windows-release -L unit

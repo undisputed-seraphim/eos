@@ -1,0 +1,11 @@
+{
+  "name": "eos-vrm-reference",
+  "private": true,
+  "type": "module",
+  "description": "Pinned three-vrm reference renderer for M2 MToon conformance",
+  "dependencies": {
+    "@pixiv/three-vrm": "3.6.1",
+    "playwright-core": "1.61.0",
+    "three": "0.187.0"
+  }
+}
