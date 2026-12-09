@@ -55,12 +55,14 @@ struct PBCel : IShadingModel {
     typealias Surface = SurfaceData;
 
     float3 directLight(SurfaceData surface, LightSample light) {
-        // Three-band ramp on the geometric term. The light itself stays
-        // physical: albedo / pi * illuminance * ramp, pre-exposed before the
-        // fp16 store so bright scenes keep headroom.
-        float ramp = floor(light.ndl * 3.0 + 0.5) / 3.0;
+        // Three-band ramp on the geometric term. The shadow mask is a ramp
+        // input, not a post-ramp multiplier: a shadowed region selects the
+        // shade band instead of darkening the lit colour. The light itself
+        // stays physical: albedo / pi * illuminance * ramp, pre-exposed before
+        // the fp16 store so bright scenes keep headroom.
+        float ramp = floor(light.ndl * light.shadow * 3.0 + 0.5) / 3.0;
         float3 radiance = surface.baseColor * light.color *
-                          (ramp * light.illuminance * light.shadow * light.attenuation / 3.141592653589793);
+                          (ramp * light.illuminance * light.attenuation / 3.141592653589793);
         return radiance * view.cameraPosExposure.w;
     }
 

@@ -57,7 +57,7 @@ VSOut vsMain(
 [eosDepthWrite(1)]
 float4 fsMain(VSOut input) : SV_Target {
     float4 texel = albedoTex.Sample(albedoSampler, input.uv);
-    if (texel.a < params.alphaCutoff)
+    if (texel.a * params.baseColor.a < params.alphaCutoff)
         discard;
 
     SurfaceData surface;

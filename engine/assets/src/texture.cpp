@@ -1,36 +1,12 @@
 #include "eos/assets/texture.h"
 
 #include <algorithm>
-#include <array>
-#include <cmath>
 #include <utility>
+
+#include "srgb_tables.h"
 
 namespace eos::assets {
 namespace {
-
-struct SrgbTables {
-	std::array<uint16_t, 256> toLinear;
-	std::array<uint8_t, 4096> toSrgb;
-};
-
-[[nodiscard]] const SrgbTables& srgbTables() {
-	static const SrgbTables tables = [] {
-		SrgbTables result{};
-		for (size_t index = 0; index < result.toLinear.size(); ++index) {
-			const float encoded = static_cast<float>(index) / 255.0f;
-			const float linear = encoded <= 0.04045f ? encoded / 12.92f : std::pow((encoded + 0.055f) / 1.055f, 2.4f);
-			result.toLinear[index] = static_cast<uint16_t>(std::lround(linear * 65535.0f));
-		}
-		for (size_t index = 0; index < result.toSrgb.size(); ++index) {
-			const float linear = static_cast<float>(index) / 4095.0f;
-			const float encoded =
-				linear <= 0.0031308f ? linear * 12.92f : 1.055f * std::pow(linear, 1.0f / 2.4f) - 0.055f;
-			result.toSrgb[index] = static_cast<uint8_t>(std::lround(std::clamp(encoded, 0.0f, 1.0f) * 255.0f));
-		}
-		return result;
-	}();
-	return tables;
-}
 
 [[nodiscard]] std::vector<uint8_t> downsample(const TextureLevel& source, bool srgb) {
 	const uint32_t width = std::max(1u, source.width / 2);
@@ -50,10 +26,9 @@ struct SrgbTables {
 				const uint8_t d = source.rgba8[(static_cast<size_t>(y1) * source.width + x1) * 4 + channel];
 				uint8_t value;
 				if (srgb && channel < 3) {
-					const SrgbTables& tables = srgbTables();
-					const uint32_t sum = static_cast<uint32_t>(tables.toLinear[a]) + tables.toLinear[b] +
-										 tables.toLinear[c] + tables.toLinear[d];
-					value = tables.toSrgb[((sum + 2) / 4) >> 4];
+					const uint32_t sum = static_cast<uint32_t>(detail::kSrgbToLinear[a]) + detail::kSrgbToLinear[b] +
+										 detail::kSrgbToLinear[c] + detail::kSrgbToLinear[d];
+					value = detail::kLinearToSrgb[((sum + 2) / 4) >> 4];
 				} else {
 					value = static_cast<uint8_t>((static_cast<uint32_t>(a) + b + c + d + 2) / 4);
 				}

@@ -6,7 +6,8 @@
 namespace eos::math {
 
 // Small column-vector math types. Vec3 is 12 bytes; use alignas(16) structs in
-// uniform layouts, and the WGSL layout helpers in mat.h for padded blocks.
+// uniform layouts. Matrix types live in mat.h; Mat3 is tightly packed and must
+// be padded if it is ever placed in a WGSL uniform block.
 template <class T, size_t N>
 struct Vec;
 

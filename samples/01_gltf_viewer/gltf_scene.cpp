@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <vector>
 
+#include "eos/core/log.h"
+
 namespace eos::samples {
 namespace {
 
@@ -35,7 +37,14 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 
 	std::vector<eos::render::MaterialHandle> materials;
 	materials.reserve(asset.materials.size());
-	for (const eos::assets::Material& source : asset.materials) {
+	for (std::size_t materialIndex = 0; materialIndex < asset.materials.size(); ++materialIndex) {
+		const eos::assets::Material& source = asset.materials[materialIndex];
+		if (source.alphaMode == eos::assets::AlphaMode::Blend) {
+			EOS_LOG_WARN(
+				"eos.samples.gltf",
+				"material {} uses alphaMode BLEND; M1 renders it opaque until alpha blend lands in M2",
+				materialIndex);
+		}
 		std::vector<eos::render::TextureLevelView> levels;
 		bool srgb = true;
 		if (source.baseColorTexture < asset.textures.size()) {

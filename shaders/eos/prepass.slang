@@ -34,7 +34,7 @@ VSOut vsMain(
 [shader("fragment")]
 PSOut fsMain(VSOut input) {
     float4 texel = albedoTex.Sample(albedoSampler, input.uv);
-    if (texel.a < params.alphaCutoff)
+    if (texel.a * params.baseColor.a < params.alphaCutoff)
         discard;
 
     PSOut out;

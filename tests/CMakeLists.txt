@@ -53,7 +53,7 @@ if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
       -DICD=${EOS_TEST_ICD}
       -DWIDTH=256
       -DHEIGHT=256
-      "-DEXTRA=--variant 0"
+      "-DEXTRA=--variant 0 --tonemap 0"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
   set_tests_properties(lit_cube_unlit_native PROPERTIES
     LABELS "image;native"
@@ -206,6 +206,7 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
         --imgdiff $<TARGET_FILE:eos-imgdiff>
         --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/lit_cube_unlit_chrome_256.png"
         --variant 0
+        --tonemap 0
         --out "${CMAKE_BINARY_DIR}/tests/lit_cube_unlit_web.png")
     set_tests_properties(lit_cube_unlit_web PROPERTIES
       LABELS "image;web"

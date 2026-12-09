@@ -18,6 +18,7 @@ python3 -m py_compile tests/slang_gate/run_gate.py
 python3 -m py_compile scripts/fetch-deps.py
 python3 -m py_compile tools/eos-matc/eos_matc.py
 python3 -m py_compile scripts/fetch-assets.py
+python3 -m py_compile scripts/gen-srgb-tables.py
 if compgen -G "third_party/prebuilt/manifest-*.cmake" >/dev/null; then
   python3 scripts/fetch-deps.py --check >/dev/null
 fi

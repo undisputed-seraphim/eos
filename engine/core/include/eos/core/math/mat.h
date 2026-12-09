@@ -35,6 +35,8 @@ struct Mat {
 
 template <class T>
 using Mat2 = Mat<T, 2, 2>;
+// Tightly packed 3x3 (36 bytes). WGSL mat3x3 occupies 48 bytes (three vec4
+// columns), so pad it before uploading to a uniform block.
 template <class T>
 using Mat3 = Mat<T, 3, 3>;
 template <class T>
@@ -301,7 +303,7 @@ orthographicReverseZ(float left, float right, float bottom, float top, float nea
 	return result;
 }
 
-static_assert(sizeof(Mat3<float>) == 36);
+static_assert(sizeof(Mat3<float>) == 36); // tightly packed; pad for WGSL mat3x3
 static_assert(sizeof(Mat4<float>) == 64);
 
 } // namespace eos::math
