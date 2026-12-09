@@ -57,7 +57,8 @@ VSOut vsMain(
 [eosDepthWrite(1)]
 float4 fsMain(VSOut input) : SV_Target {
     float4 texel = albedoTex.Sample(albedoSampler, input.uv);
-    if (texel.a * params.baseColor.a < params.alphaCutoff)
+    float alpha = texel.a * params.baseColor.a;
+    if (alpha < params.alphaCutoff)
         discard;
 
     SurfaceData surface;
@@ -71,5 +72,7 @@ float4 fsMain(VSOut input) : SV_Target {
     PBCel model;
 #endif
 
-    return float4(shade(model, surface, surface.normal) * kGain, 1.0);
+    // Alpha blends use the material alpha; opaque and masked materials ignore it
+    // because their pipeline blend state is disabled.
+    return float4(shade(model, surface, surface.normal) * kGain, alpha);
 }

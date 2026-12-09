@@ -10,7 +10,7 @@ import {
 } from './harness.mjs';
 
 function parseArgs() {
-  const args = { out: null, updateGolden: false };
+  const args = { out: null, updateGolden: false, alpha: false };
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; ++i) {
     if (argv[i] === '--app') args.app = argv[++i];
@@ -18,12 +18,14 @@ function parseArgs() {
     else if (argv[i] === '--imgdiff') args.imgdiff = argv[++i];
     else if (argv[i] === '--golden') args.golden = argv[++i];
     else if (argv[i] === '--out') args.out = argv[++i];
+    else if (argv[i] === '--alpha') args.alpha = true;
     else if (argv[i] === '--update-golden') args.updateGolden = true;
     else throw new Error(`unknown argument: ${argv[i]}`);
   }
   if (!args.app || !args.root || !args.imgdiff || !args.golden) {
     throw new Error(
-      'usage: run_gltf_viewer.mjs --app FILE --root DIR --imgdiff FILE --golden FILE [--update-golden]'
+      'usage: run_gltf_viewer.mjs --app FILE --root DIR --imgdiff FILE --golden FILE ' +
+        '[--alpha] [--update-golden]'
     );
   }
   return args;
@@ -58,7 +60,9 @@ async function main() {
     const captureErrors = watchErrors(page, 'chrome');
 
     const relative = path.relative(args.root, args.app).split(path.sep).join('/');
-    await page.goto(`http://127.0.0.1:${port}/${relative}?capture=1`);
+    const query = new URLSearchParams({ capture: '1' });
+    if (args.alpha) query.set('model', 'alpha');
+    await page.goto(`http://127.0.0.1:${port}/${relative}?${query.toString()}`);
     await page.waitForFunction(() => window.eosCaptureDone === true, null, {
       timeout: 120000,
     });
@@ -94,7 +98,12 @@ async function main() {
     // Also exercise the real canvas path: configure, acquire, render, present.
     const canvasPage = await browser.newPage();
     const canvasErrors = watchErrors(canvasPage, 'canvas');
-    await canvasPage.goto(`http://127.0.0.1:${port}/${relative}`);
+    const canvasQuery = new URLSearchParams();
+    if (args.alpha) canvasQuery.set('model', 'alpha');
+    const canvasQueryString = canvasQuery.toString();
+    await canvasPage.goto(
+      `http://127.0.0.1:${port}/${relative}${canvasQueryString ? `?${canvasQueryString}` : ''}`
+    );
     await canvasPage.waitForFunction(() => window.eosReady === true, null, {
       timeout: 120000,
     });

@@ -3,8 +3,6 @@
 #include <algorithm>
 #include <vector>
 
-#include "eos/core/log.h"
-
 namespace eos::samples {
 namespace {
 
@@ -39,12 +37,6 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 	materials.reserve(asset.materials.size());
 	for (std::size_t materialIndex = 0; materialIndex < asset.materials.size(); ++materialIndex) {
 		const eos::assets::Material& source = asset.materials[materialIndex];
-		if (source.alphaMode == eos::assets::AlphaMode::Blend) {
-			EOS_LOG_WARN(
-				"eos.samples.gltf",
-				"material {} uses alphaMode BLEND; M1 renders it opaque until alpha blend lands in M2",
-				materialIndex);
-		}
 		std::vector<eos::render::TextureLevelView> levels;
 		bool srgb = true;
 		if (source.baseColorTexture < asset.textures.size()) {
@@ -65,6 +57,10 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 		description.baseColor = source.baseColor;
 		description.alphaCutoff = source.alphaMode == eos::assets::AlphaMode::Mask ? source.alphaCutoff : 0.0f;
 		description.doubleSided = source.doubleSided;
+		if (source.alphaMode == eos::assets::AlphaMode::Blend) {
+			description.overrideBlend = true;
+			description.blend = eos::material::BlendMode::Alpha;
+		}
 		description.textures = std::span<const eos::render::MaterialTexture>(&texture, 1);
 		auto handle = renderer.addMaterial(description);
 		if (!handle)

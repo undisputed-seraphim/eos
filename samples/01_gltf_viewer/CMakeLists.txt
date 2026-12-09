@@ -31,6 +31,7 @@ if(EOS_BUILD_WINDOWED)
       "-sEXIT_RUNTIME=0"
       "-sENVIRONMENT=web"
       "-sASSERTIONS=0"
-      "--preload-file=${CMAKE_SOURCE_DIR}/tests/assets/DamagedHelmet@/assets/DamagedHelmet")
+      "--preload-file=${CMAKE_SOURCE_DIR}/tests/assets/DamagedHelmet@/assets/DamagedHelmet"
+      "--preload-file=${CMAKE_SOURCE_DIR}/tests/assets/AlphaBlendModeTest@/assets/AlphaBlendModeTest")
   endif()
 endif()

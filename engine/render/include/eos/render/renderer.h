@@ -79,6 +79,10 @@ struct MaterialDesc {
 	eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
 	float alphaCutoff = 0.0f;
 	bool doubleSided = false;
+	// Runtime override for glTF alpha-mode BLEND and similar content. The
+	// material pack's per-pass state remains the default.
+	eos::material::BlendMode blend = eos::material::BlendMode::Opaque;
+	bool overrideBlend = false;
 	std::span<const MaterialTexture> textures;
 	std::span<const MaterialSampler> samplers;
 };
@@ -175,6 +179,8 @@ private:
 		uint32_t definition = UINT32_MAX;
 		uint32_t variant = 0;
 		bool doubleSided = false;
+		eos::material::BlendMode blend = eos::material::BlendMode::Opaque;
+		bool overrideBlend = false;
 		eos::material::RenderState renderState;
 		eos::material::RenderState prepassState;
 		wgpu::Buffer uniformBuffer;
@@ -263,6 +269,12 @@ private:
 
 	[[nodiscard]] uint64_t forwardPipelineKey(const MaterialInstance& material) const noexcept;
 	[[nodiscard]] uint64_t prepassPipelineKey(const MaterialInstance& material) const noexcept;
+	[[nodiscard]] static bool transparent(const MaterialInstance& material) noexcept {
+		return material.renderState.blend != eos::material::BlendMode::Opaque;
+	}
+	[[nodiscard]] static uint32_t pipelineGroup(const MaterialInstance& material) noexcept {
+		return material.definition * 4u + static_cast<uint32_t>(material.renderState.blend);
+	}
 
 	Result<void> requestOutputPipeline(wgpu::TextureFormat format);
 	Result<void> requestMaterialPipeline(const MaterialInstance& material);
@@ -288,6 +300,7 @@ private:
 	Result<void> ensureObjectBuffer(uint32_t count);
 	void buildBatches();
 	Result<void> updateFrameData(const Scene& scene, const View& view, uint32_t width, uint32_t height);
+	void sortRenderItems(std::span<const RenderItem> items);
 	void renderPrepass(PassContext& context, TextureHandle normal, TextureHandle id, TextureHandle depth);
 	void renderForward(PassContext& context, TextureHandle color, TextureHandle resolved, TextureHandle depth);
 	void renderOutput(PassContext& context, TextureHandle target, const wgpu::RenderPipeline& pipeline);
@@ -343,8 +356,10 @@ private:
 
 	std::vector<Mesh> meshes_;
 	std::vector<MaterialInstance> materials_;
-	std::vector<Batch> batches_;
+	std::vector<Batch> prepassBatches_;
+	std::vector<Batch> forwardBatches_;
 	std::vector<eos::render::RenderItem> renderItems_;
+	uint32_t opaqueItemCount_ = 0;
 	std::vector<ObjectData> objectData_;
 	uint32_t objectCapacity_ = 0;
 	std::vector<std::pair<std::string, double>> overrideValues_;

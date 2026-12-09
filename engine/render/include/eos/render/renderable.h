@@ -9,42 +9,75 @@
 
 namespace eos::render {
 
+// A renderable may override the material's queue/priority. UINT32_MAX means
+// "use the material value"; any other value is an explicit override.
 struct RenderableDesc {
 	uint32_t mesh = 0;
 	uint32_t material = UINT32_MAX;
-	uint32_t queue = 0;
-	uint32_t priority = 0;
+	uint32_t queue = UINT32_MAX;
+	uint32_t priority = UINT32_MAX;
 	bool visible = true;
 };
 
 struct Renderable {
 	uint32_t mesh = 0;
 	uint32_t material = UINT32_MAX;
-	uint32_t queue = 0;
-	uint32_t priority = 0;
+	uint32_t queue = UINT32_MAX;
+	uint32_t priority = UINT32_MAX;
 	bool visible = true;
 };
 
-// Ascending key: queue, priority, material, then a quantized front-to-back
-// depth. Lower queues sort first and higher priorities sort first (the priority
-// field is inverted). Pipeline grouping joins the low bits in M2 when a draw
-// pass has more than one pipeline.
-[[nodiscard]] constexpr uint64_t
-makeSortKey(uint32_t queue, uint32_t priority, uint32_t material, uint32_t depth) noexcept {
-	const uint64_t priorityBits = 0xFFu - static_cast<uint64_t>(priority > 0xFFu ? 0xFFu : priority);
-	return (static_cast<uint64_t>(queue & 0xFFu) << 56) | (priorityBits << 48) |
-		   (static_cast<uint64_t>(material & 0xFFFFu) << 32) | depth;
-}
-
 // One instance submitted to the renderer. objectId is written to the prepass ID
-// target and must be non-zero.
+// target and must be non-zero. depth is a quantized camera distance; the
+// renderer turns it into the per-pass sort direction.
 struct RenderItem {
 	eos::math::Mat4f transform = eos::math::Mat4f::identity();
 	uint32_t objectId = 1;
 	uint32_t mesh = UINT32_MAX;
 	uint32_t material = UINT32_MAX;
-	uint64_t sortKey = 0;
+	uint32_t depth = 0;
+	uint32_t queue = UINT32_MAX;
+	uint32_t priority = UINT32_MAX;
 };
+
+// Per-pass ordering. Keeping the fields unpacked avoids artificial field
+// widths; the comparator supplies the direction for each pass.
+struct SortKey {
+	uint32_t queue = 0;
+	uint32_t priority = 0;
+	uint32_t pipeline = 0;
+	uint32_t material = 0;
+	uint32_t depth = 0;
+};
+
+// Opaque order: queue, priority, pipeline, material, then front-to-back depth.
+// Lower queues sort first; higher priorities sort first.
+[[nodiscard]] constexpr bool opaqueLess(const SortKey& a, const SortKey& b) noexcept {
+	if (a.queue != b.queue)
+		return a.queue < b.queue;
+	if (a.priority != b.priority)
+		return a.priority > b.priority;
+	if (a.pipeline != b.pipeline)
+		return a.pipeline < b.pipeline;
+	if (a.material != b.material)
+		return a.material < b.material;
+	return a.depth < b.depth;
+}
+
+// Transparent order: queue, priority, pipeline, then back-to-front depth and
+// material. Depth comes before material so blending remains correct across
+// material changes.
+[[nodiscard]] constexpr bool transparentLess(const SortKey& a, const SortKey& b) noexcept {
+	if (a.queue != b.queue)
+		return a.queue < b.queue;
+	if (a.priority != b.priority)
+		return a.priority > b.priority;
+	if (a.pipeline != b.pipeline)
+		return a.pipeline < b.pipeline;
+	if (a.depth != b.depth)
+		return a.depth > b.depth;
+	return a.material < b.material;
+}
 
 class RenderableManager {
 public:

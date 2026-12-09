@@ -35,6 +35,10 @@
 EM_JS(int, eos_is_capture, (),
       { return new URLSearchParams(location.search).has('capture') ? 1 : 0; });
 
+EM_JS(int, eos_alpha_model_param, (), {
+  return new URLSearchParams(location.search).get('model') === 'alpha' ? 1 : 0;
+});
+
 EM_JS(void, eos_set_ready, (), { window.eosReady = true; });
 
 EM_JS(void, eos_publish_capture, (const unsigned char* data, int size), {
@@ -353,7 +357,8 @@ private:
 
 	bool configureScene() {
 #if defined(__EMSCRIPTEN__)
-		const std::string path = "/assets/DamagedHelmet/DamagedHelmet.gltf";
+		const std::string path = eos_alpha_model_param() != 0 ? "/assets/AlphaBlendModeTest/AlphaBlendModeTest.gltf"
+															  : "/assets/DamagedHelmet/DamagedHelmet.gltf";
 #else
 		const std::string path = options_.model;
 #endif

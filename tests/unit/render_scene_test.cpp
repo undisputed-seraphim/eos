@@ -8,7 +8,9 @@
 namespace {
 
 using eos::Entity;
-using eos::render::makeSortKey;
+using eos::render::opaqueLess;
+using eos::render::SortKey;
+using eos::render::transparentLess;
 
 BOOST_AUTO_TEST_SUITE(render_scene_suite)
 
@@ -71,18 +73,38 @@ BOOST_AUTO_TEST_CASE(renderable_components) {
 	BOOST_CHECK_EQUAL(renderables.size(), 0u);
 }
 
-BOOST_AUTO_TEST_CASE(sort_key_ordering) {
-	// Queue dominates; lower queues sort first.
-	BOOST_CHECK_LT(makeSortKey(0, 0, 0, 100), makeSortKey(1, 0, 0, 0));
+BOOST_AUTO_TEST_CASE(opaque_sort_ordering) {
+	const auto key = [](uint32_t queue, uint32_t priority, uint32_t pipeline, uint32_t material, uint32_t depth) {
+		return SortKey{queue, priority, pipeline, material, depth};
+	};
+	// Queue dominates; a material queue above 255 is representable.
+	BOOST_CHECK(opaqueLess(key(0, 0, 0, 0, 100), key(1, 0, 0, 0, 0)));
+	BOOST_CHECK(opaqueLess(key(2000, 0, 0, 0, 0), key(2001, 0, 0, 0, 0)));
 	// Higher priorities sort first.
-	BOOST_CHECK_LT(makeSortKey(0, 5, 0, 0), makeSortKey(0, 1, 0, 0));
+	BOOST_CHECK(opaqueLess(key(0, 5, 0, 0, 0), key(0, 1, 0, 0, 0)));
+	// Pipeline grouping.
+	BOOST_CHECK(opaqueLess(key(0, 0, 1, 0, 0), key(0, 0, 2, 0, 0)));
 	// Material grouping.
-	BOOST_CHECK_LT(makeSortKey(0, 0, 1, 0), makeSortKey(0, 0, 2, 0));
+	BOOST_CHECK(opaqueLess(key(0, 0, 0, 1, 0), key(0, 0, 0, 2, 0)));
 	// Front-to-back depth.
-	BOOST_CHECK_LT(makeSortKey(0, 0, 0, 10), makeSortKey(0, 0, 0, 20));
+	BOOST_CHECK(opaqueLess(key(0, 0, 0, 0, 10), key(0, 0, 0, 0, 20)));
 }
 
-BOOST_AUTO_TEST_CASE(scene_builds_sorted_visible_items) {
+BOOST_AUTO_TEST_CASE(transparent_sort_ordering) {
+	const auto key = [](uint32_t queue, uint32_t priority, uint32_t pipeline, uint32_t depth, uint32_t material) {
+		return SortKey{queue, priority, pipeline, material, depth};
+	};
+	// Queue, priority and pipeline still dominate.
+	BOOST_CHECK(transparentLess(key(0, 0, 0, 100, 0), key(1, 0, 0, 0, 0)));
+	BOOST_CHECK(transparentLess(key(0, 5, 0, 0, 0), key(0, 1, 0, 0, 0)));
+	BOOST_CHECK(transparentLess(key(0, 0, 1, 0, 0), key(0, 0, 2, 0, 0)));
+	// Back-to-front: the farther object sorts first.
+	BOOST_CHECK(transparentLess(key(0, 0, 0, 100, 0), key(0, 0, 0, 50, 0)));
+	// Depth dominates material within the same pipeline.
+	BOOST_CHECK(transparentLess(key(0, 0, 0, 100, 5), key(0, 0, 0, 50, 0)));
+}
+
+BOOST_AUTO_TEST_CASE(scene_builds_visible_items_with_depth) {
 	eos::render::Scene scene;
 	scene.camera.position = {0.0f, 0.0f, 10.0f};
 
@@ -98,9 +120,13 @@ BOOST_AUTO_TEST_CASE(scene_builds_sorted_visible_items) {
 
 	const std::span<const eos::render::RenderItem> items = scene.buildRenderItems();
 	BOOST_REQUIRE_EQUAL(items.size(), 2u);
-	BOOST_CHECK_LT(items[0].sortKey, items[1].sortKey);
 	BOOST_CHECK_EQUAL(items[0].objectId, nearEntity.index + 1);
 	BOOST_CHECK_EQUAL(items[1].objectId, farEntity.index + 1);
+	// Scene no longer sorts; it records depth and leaves ordering to the renderer.
+	BOOST_CHECK_GT(items[0].depth, 0u);
+	BOOST_CHECK_LT(items[0].depth, items[1].depth);
+	BOOST_CHECK_EQUAL(items[0].queue, UINT32_MAX);
+	BOOST_CHECK_EQUAL(items[0].priority, UINT32_MAX);
 
 	scene.destroy(nearEntity);
 	BOOST_CHECK(scene.renderables().get(nearEntity) == nullptr);

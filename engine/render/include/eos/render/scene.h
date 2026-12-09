@@ -71,8 +71,8 @@ public:
 	[[nodiscard]] RenderableManager& renderables() noexcept { return renderables_; }
 	[[nodiscard]] const RenderableManager& renderables() const noexcept { return renderables_; }
 
-	// Updates world transforms and returns the visible draw list sorted by
-	// sort key. The span stays valid until the next call.
+	// Updates world transforms and returns the visible draw list. The renderer
+	// sorts it per pass; the span stays valid until the next call.
 	[[nodiscard]] std::span<const RenderItem> buildRenderItems();
 	[[nodiscard]] std::span<const RenderItem> renderItems() const noexcept { return items_; }
 

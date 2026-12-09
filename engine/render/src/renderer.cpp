@@ -626,7 +626,17 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 	material.definition = definitionIndex;
 	material.variant = desc.variant;
 	material.doubleSided = desc.doubleSided;
+	material.overrideBlend = desc.overrideBlend;
+	material.blend = desc.overrideBlend ? desc.blend : eos::material::BlendMode::Opaque;
 	material.renderState = forward->renderState;
+	if (desc.overrideBlend)
+		material.renderState.blend = desc.blend;
+	// M2.2 policy: blended materials depth-test against opaque geometry but do
+	// not write depth, so the back-to-front order controls compositing.
+	if (material.renderState.blend != eos::material::BlendMode::Opaque) {
+		material.renderState.depthWrite = false;
+		material.renderState.depthTest = true;
+	}
 	material.baseColor = desc.baseColor;
 	material.alphaCutoff = desc.alphaCutoff;
 	if (desc.doubleSided)
@@ -634,6 +644,10 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 
 	const eos::material::PassDesc* prepass = prepassPass(definition);
 	material.prepassState = prepass != nullptr ? prepass->renderState : material.renderState;
+	if (desc.overrideBlend)
+		material.prepassState.blend = desc.blend;
+	if (material.renderState.blend != eos::material::BlendMode::Opaque)
+		material.prepassState.depthWrite = false;
 	if (desc.doubleSided)
 		material.prepassState.cull = wgpu::CullMode::None;
 
@@ -715,9 +729,11 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 		materials_.pop_back();
 		return makeError(result.error().message, result.error().code);
 	}
-	if (auto result = requestPrepassPipeline(materials_.back()); !result) {
-		materials_.pop_back();
-		return makeError(result.error().message, result.error().code);
+	if (!transparent(materials_.back())) {
+		if (auto result = requestPrepassPipeline(materials_.back()); !result) {
+			materials_.pop_back();
+			return makeError(result.error().message, result.error().code);
+		}
 	}
 
 	return MaterialHandle{static_cast<uint32_t>(materials_.size() - 1)};
@@ -890,6 +906,10 @@ Result<void> Renderer::bindMaterial(MaterialInstance& material) {
 		return makeError(bindGroup.error().message, bindGroup.error().code);
 	material.bindGroup = *bindGroup;
 
+	if (transparent(material)) {
+		material.prepassBindGroup = {};
+		return {};
+	}
 	if (prepassPass(definition) != nullptr) {
 		material.prepassBindGroup = material.bindGroup;
 	} else {
@@ -946,8 +966,10 @@ Result<void> Renderer::setOverride(std::string_view name, double value) {
 	for (const MaterialInstance& material : materials_) {
 		if (auto result = requestMaterialPipeline(material); !result)
 			return result;
-		if (auto result = requestPrepassPipeline(material); !result)
-			return result;
+		if (!transparent(material)) {
+			if (auto result = requestPrepassPipeline(material); !result)
+				return result;
+		}
 	}
 	return {};
 }
@@ -1206,8 +1228,10 @@ Result<void> Renderer::requestAllPipelines(wgpu::TextureFormat format) {
 	for (const MaterialInstance& material : materials_) {
 		if (auto result = requestMaterialPipeline(material); !result)
 			return result;
-		if (auto result = requestPrepassPipeline(material); !result)
-			return result;
+		if (!transparent(material)) {
+			if (auto result = requestPrepassPipeline(material); !result)
+				return result;
+		}
 	}
 	return {};
 }
@@ -1224,24 +1248,74 @@ bool Renderer::ready(wgpu::TextureFormat targetFormat) const {
 	for (const MaterialInstance& material : materials_) {
 		if (!pipelines_.get(forwardPipelineKey(material)))
 			return false;
-		if (!pipelines_.get(prepassPipelineKey(material)))
+		if (!transparent(material) && !pipelines_.get(prepassPipelineKey(material)))
 			return false;
 	}
 	return true;
 }
 
-void Renderer::buildBatches() {
-	batches_.clear();
-	for (uint32_t index = 0; index < renderItems_.size(); ++index) {
-		const RenderItem& item = renderItems_[index];
-		if (item.mesh >= meshes_.size() || item.material >= materials_.size())
+void Renderer::sortRenderItems(std::span<const RenderItem> items) {
+	struct Sortable {
+		size_t index = 0;
+		SortKey key;
+	};
+
+	std::vector<Sortable> opaque;
+	std::vector<Sortable> transparentItems;
+	opaque.reserve(items.size());
+	transparentItems.reserve(items.size());
+	for (size_t index = 0; index < items.size(); ++index) {
+		const RenderItem& item = items[index];
+		if (item.material >= materials_.size())
 			continue;
-		if (!batches_.empty() && batches_.back().mesh == item.mesh && batches_.back().material == item.material) {
-			++batches_.back().instanceCount;
-		} else {
-			batches_.push_back({item.mesh, item.material, index, 1});
-		}
+		const MaterialInstance& material = materials_[item.material];
+		const SortKey key{
+			item.queue != UINT32_MAX ? item.queue : material.renderState.queue,
+			item.priority != UINT32_MAX ? item.priority : material.renderState.priority,
+			pipelineGroup(material),
+			item.material,
+			item.depth,
+		};
+		if (transparent(material))
+			transparentItems.push_back({index, key});
+		else
+			opaque.push_back({index, key});
 	}
+
+	std::stable_sort(
+		opaque.begin(), opaque.end(), [](const Sortable& a, const Sortable& b) { return opaqueLess(a.key, b.key); });
+	std::stable_sort(transparentItems.begin(), transparentItems.end(), [](const Sortable& a, const Sortable& b) {
+		return transparentLess(a.key, b.key);
+	});
+
+	renderItems_.clear();
+	renderItems_.reserve(opaque.size() + transparentItems.size());
+	for (const Sortable& entry : opaque)
+		renderItems_.push_back(items[entry.index]);
+	opaqueItemCount_ = static_cast<uint32_t>(opaque.size());
+	for (const Sortable& entry : transparentItems)
+		renderItems_.push_back(items[entry.index]);
+}
+
+void Renderer::buildBatches() {
+	prepassBatches_.clear();
+	forwardBatches_.clear();
+
+	const auto addBatches = [&](size_t begin, size_t end, std::vector<Batch>& out) {
+		for (size_t index = begin; index < end; ++index) {
+			const RenderItem& item = renderItems_[index];
+			if (item.mesh >= meshes_.size() || item.material >= materials_.size())
+				continue;
+			if (!out.empty() && out.back().mesh == item.mesh && out.back().material == item.material) {
+				++out.back().instanceCount;
+			} else {
+				out.push_back({item.mesh, item.material, static_cast<uint32_t>(index), 1});
+			}
+		}
+	};
+
+	addBatches(0, opaqueItemCount_, prepassBatches_);
+	addBatches(0, renderItems_.size(), forwardBatches_);
 }
 
 Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uint32_t width, uint32_t height) {
@@ -1303,9 +1377,9 @@ Result<void> Renderer::render(
 		return makeError("no materials were added", "eos.render");
 
 	const std::span<const RenderItem> items = scene.buildRenderItems();
-	renderItems_.assign(items.begin(), items.end());
+	sortRenderItems(items);
 	buildBatches();
-	if (batches_.empty())
+	if (forwardBatches_.empty())
 		return makeError("no drawable render items", "eos.render");
 
 	if (auto result = prepare(targetFormat); !result)
@@ -1434,7 +1508,7 @@ void Renderer::renderPrepass(
 	pass.SetBindGroup(0, viewBindGroup_);
 	pass.SetBindGroup(3, objectBindGroup_);
 	++stats_.passes;
-	for (const Batch& batch : batches_) {
+	for (const Batch& batch : prepassBatches_) {
 		const MaterialInstance& material = materials_[batch.material];
 		const Mesh& mesh = meshes_[batch.mesh];
 		if (!mesh.indexCount)
@@ -1484,7 +1558,7 @@ void Renderer::renderForward(
 	pass.SetBindGroup(0, viewBindGroup_);
 	pass.SetBindGroup(3, objectBindGroup_);
 	++stats_.passes;
-	for (const Batch& batch : batches_) {
+	for (const Batch& batch : forwardBatches_) {
 		const MaterialInstance& material = materials_[batch.material];
 		const Mesh& mesh = meshes_[batch.mesh];
 		if (!mesh.indexCount)
@@ -1658,7 +1732,17 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 		if (forward == nullptr)
 			return makeError("reloaded material has no forward pass", "eos.render");
 		material.renderState = forward->renderState;
+		if (material.overrideBlend)
+			material.renderState.blend = material.blend;
+		if (material.renderState.blend != eos::material::BlendMode::Opaque) {
+			material.renderState.depthWrite = false;
+			material.renderState.depthTest = true;
+		}
 		material.prepassState = prepass != nullptr ? prepass->renderState : material.renderState;
+		if (material.overrideBlend)
+			material.prepassState.blend = material.blend;
+		if (material.renderState.blend != eos::material::BlendMode::Opaque)
+			material.prepassState.depthWrite = false;
 		if (material.doubleSided) {
 			material.renderState.cull = wgpu::CullMode::None;
 			material.prepassState.cull = wgpu::CullMode::None;
@@ -1669,8 +1753,10 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 			return result;
 		if (auto result = requestMaterialPipeline(material); !result)
 			return result;
-		if (auto result = requestPrepassPipeline(material); !result)
-			return result;
+		if (!transparent(material)) {
+			if (auto result = requestPrepassPipeline(material); !result)
+				return result;
+		}
 	}
 	return {};
 }
@@ -1720,8 +1806,10 @@ void Renderer::shutdown() {
 	requestedOutputFormats_.clear();
 	meshes_.clear();
 	materials_.clear();
-	batches_.clear();
+	prepassBatches_.clear();
+	forwardBatches_.clear();
 	renderItems_.clear();
+	opaqueItemCount_ = 0;
 	objectData_.clear();
 	objectCapacity_ = 0;
 	overrideValues_.clear();

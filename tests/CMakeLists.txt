@@ -192,6 +192,22 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos-imgdiff)
     LABELS "image;native"
     TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME alpha_blend_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_gltf_viewer_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/alpha_blend_${EOS_GOLDEN_BACKEND}_512.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/alpha_blend_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=512
+      -DHEIGHT=512
+      "-DEXTRA=--model ${CMAKE_SOURCE_DIR}/tests/assets/AlphaBlendModeTest/AlphaBlendModeTest.gltf"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(alpha_blend_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
 endif()
 
 # Native-only synthetic scale scene: manager path plus instanced draw stats.
@@ -333,6 +349,21 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
         --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/gltf_damaged_helmet_chrome_512.png"
         --out "${CMAKE_BINARY_DIR}/tests/gltf_viewer_web.png")
     set_tests_properties(gltf_viewer_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 240
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME alpha_blend_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_gltf_viewer.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/01_gltf_viewer/eos_gltf_viewer.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/01_gltf_viewer"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/alpha_blend_chrome_512.png"
+        --alpha
+        --out "${CMAKE_BINARY_DIR}/tests/alpha_blend_web.png")
+    set_tests_properties(alpha_blend_web PROPERTIES
       LABELS "image;web"
       TIMEOUT 240
       ENVIRONMENT "${_eos_web_test_env}"
