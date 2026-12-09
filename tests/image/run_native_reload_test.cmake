@@ -35,11 +35,17 @@ else()
   message(WARNING "no test ICD configured; using the default Vulkan device")
 endif()
 
+set(extra_args)
+if(DEFINED EXTRA AND NOT EXTRA STREQUAL "")
+  separate_arguments(extra_args UNIX_COMMAND "${EXTRA}")
+endif()
+
 execute_process(
   COMMAND "${EXE}"
     --output "${OUT}"
     --width "${WIDTH}"
     --height "${HEIGHT}"
+    ${extra_args}
     --reload-material-path "${patched_material}"
   RESULT_VARIABLE run_result)
 if(NOT run_result EQUAL 0)

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include <boost/json.hpp>
 
@@ -50,33 +51,6 @@ namespace {
 	return &value->as_object();
 }
 
-[[nodiscard]] bool parseFormatMajor(std::string_view version, uint32_t& major) noexcept {
-	uint32_t components[3]{};
-	size_t index = 0;
-	for (int part = 0; part < 3; ++part) {
-		if (index >= version.size() || version[index] < '0' || version[index] > '9')
-			return false;
-		uint64_t value = 0;
-		while (index < version.size() && version[index] >= '0' && version[index] <= '9') {
-			value = value * 10 + static_cast<uint64_t>(version[index] - '0');
-			if (value > UINT32_MAX)
-				return false;
-			++index;
-		}
-		components[part] = static_cast<uint32_t>(value);
-		if (part < 2) {
-			if (index >= version.size() || version[index] != '.')
-				return false;
-			++index;
-		}
-	}
-	// Allow an optional pre-release/build suffix, but no other trailing text.
-	if (index < version.size() && version[index] != '-' && version[index] != '+')
-		return false;
-	major = components[0];
-	return true;
-}
-
 [[nodiscard]] BindingKind parseBindingKind(std::string_view text) {
 	if (text == "texture")
 		return BindingKind::Texture;
@@ -85,6 +59,30 @@ namespace {
 	if (text == "storageBuffer")
 		return BindingKind::StorageBuffer;
 	return BindingKind::UniformBuffer;
+}
+
+[[nodiscard]] PassKind parsePassKind(std::string_view text) {
+	if (text == "forward" || text == "main")
+		return PassKind::Forward;
+	if (text == "prepass" || text == "depth")
+		return PassKind::Prepass;
+	if (text == "shadow")
+		return PassKind::Shadow;
+	if (text == "outline")
+		return PassKind::Outline;
+	if (text == "overlay")
+		return PassKind::Overlay;
+	return PassKind::Custom;
+}
+
+[[nodiscard]] BlendMode parseBlendMode(std::string_view text) {
+	if (text == "alpha")
+		return BlendMode::Alpha;
+	if (text == "additive")
+		return BlendMode::Additive;
+	if (text == "premultiplied")
+		return BlendMode::Premultiplied;
+	return BlendMode::Opaque;
 }
 
 [[nodiscard]] wgpu::CullMode parseCullMode(std::string_view text) noexcept {
@@ -127,9 +125,83 @@ namespace {
 	return wgpu::SamplerBindingType::Filtering;
 }
 
+[[nodiscard]] wgpu::CompareFunction parseCompareFunction(std::string_view text) noexcept {
+	if (text == "never")
+		return wgpu::CompareFunction::Never;
+	if (text == "less")
+		return wgpu::CompareFunction::Less;
+	if (text == "equal")
+		return wgpu::CompareFunction::Equal;
+	if (text == "less-equal" || text == "lessEqual")
+		return wgpu::CompareFunction::LessEqual;
+	if (text == "greater")
+		return wgpu::CompareFunction::Greater;
+	if (text == "not-equal" || text == "notEqual")
+		return wgpu::CompareFunction::NotEqual;
+	if (text == "greater-equal" || text == "greaterEqual")
+		return wgpu::CompareFunction::GreaterEqual;
+	return wgpu::CompareFunction::Always;
+}
+
+[[nodiscard]] wgpu::StencilOperation parseStencilOperation(std::string_view text) noexcept {
+	if (text == "zero")
+		return wgpu::StencilOperation::Zero;
+	if (text == "replace")
+		return wgpu::StencilOperation::Replace;
+	if (text == "invert")
+		return wgpu::StencilOperation::Invert;
+	if (text == "increment-clamp" || text == "incrementClamp")
+		return wgpu::StencilOperation::IncrementClamp;
+	if (text == "decrement-clamp" || text == "decrementClamp")
+		return wgpu::StencilOperation::DecrementClamp;
+	if (text == "increment-wrap" || text == "incrementWrap")
+		return wgpu::StencilOperation::IncrementWrap;
+	if (text == "decrement-wrap" || text == "decrementWrap")
+		return wgpu::StencilOperation::DecrementWrap;
+	return wgpu::StencilOperation::Keep;
+}
+
+void parseStencilFace(const boost::json::object& object, StencilFaceState& out) {
+	out.compare = parseCompareFunction(getString(object, "compare"));
+	out.failOp = parseStencilOperation(getString(object, "failOp"));
+	out.depthFailOp = parseStencilOperation(getString(object, "depthFailOp"));
+	out.passOp = parseStencilOperation(getString(object, "passOp"));
+}
+
+void parseRenderState(const boost::json::object& object, RenderState& out) {
+	out.queue = static_cast<uint32_t>(getInt(object, "queue", 0));
+	out.priority = static_cast<uint32_t>(getInt(object, "priority", 0));
+	if (const boost::json::value* cull = object.if_contains("cull"); cull != nullptr && cull->is_string())
+		out.cull = parseCullMode(cull->as_string());
+	out.depthTest = getBool(object, "depthTest", true);
+	out.depthWrite = getBool(object, "depthWrite", true);
+	out.blend = parseBlendMode(getString(object, "blend"));
+
+	if (const boost::json::object* shadow = getObject(object, "shadow")) {
+		out.castShadow = getBool(*shadow, "cast", true);
+		out.receiveShadow = getBool(*shadow, "receive", true);
+		out.selfShadow = getBool(*shadow, "self", true);
+	}
+
+	if (const boost::json::object* stencil = getObject(object, "stencil")) {
+		out.stencil.readMask = static_cast<uint32_t>(getInt(*stencil, "readMask", 0xFF));
+		out.stencil.writeMask = static_cast<uint32_t>(getInt(*stencil, "writeMask", 0xFF));
+		out.stencil.reference = static_cast<uint32_t>(getInt(*stencil, "reference", 0));
+		if (const boost::json::object* front = getObject(*stencil, "front"))
+			parseStencilFace(*front, out.stencil.front);
+		if (const boost::json::object* back = getObject(*stencil, "back"))
+			parseStencilFace(*back, out.stencil.back);
+	}
+}
+
+[[nodiscard]] std::string
+materialGroupBindingError(const std::string& materialName, uint32_t binding, std::string_view reason) {
+	return "material '" + materialName + "' group 2 binding " + std::to_string(binding) + ": " + std::string(reason);
+}
+
 } // namespace
 
-const VariantDesc* MaterialDesc::findVariant(uint32_t key) const noexcept {
+const VariantDesc* PassDesc::findVariant(uint32_t key) const noexcept {
 	for (const VariantDesc& variant : variants) {
 		if (variant.key == key)
 			return &variant;
@@ -137,81 +209,95 @@ const VariantDesc* MaterialDesc::findVariant(uint32_t key) const noexcept {
 	return nullptr;
 }
 
+const PassDesc* MaterialDesc::findPass(PassKind expected) const noexcept {
+	for (const PassDesc& pass : passes) {
+		if (pass.kind == expected)
+			return &pass;
+	}
+	return nullptr;
+}
+
+const PassDesc* MaterialDesc::findPass(std::string_view expected) const noexcept {
+	for (const PassDesc& pass : passes) {
+		if (pass.name == expected)
+			return &pass;
+	}
+	return nullptr;
+}
+
+const PassDesc* MaterialDesc::findForwardPass() const noexcept { return findPass(PassKind::Forward); }
+
 Result<Library> Library::fromJson(std::string_view json) {
 	boost::system::error_code errorCode;
 	boost::json::value document = boost::json::parse(json, errorCode);
-	if (errorCode) {
+	if (errorCode)
 		return makeError("material JSON parse failed: " + errorCode.message(), "eos.material");
-	}
 	if (!document.is_object())
 		return makeError("material JSON root is not an object", "eos.material");
 
 	const boost::json::object& root = document.as_object();
-	const std::string version = getString(root, "formatVersion");
-	uint32_t major = 0;
-	if (!parseFormatMajor(version, major) || major != 1)
-		return makeError("unsupported material formatVersion: " + version, "eos.material");
-
 	const boost::json::array* materials = getArray(root, "materials");
 	if (materials == nullptr)
 		return makeError("material JSON has no materials array", "eos.material");
 
 	Library library;
+	library.name_ = getString(root, "name");
+
 	for (const boost::json::value& item : *materials) {
 		if (!item.is_object())
-			continue;
+			return makeError("material JSON contains a non-object material", "eos.material");
 		const boost::json::object& object = item.as_object();
 
 		MaterialDesc material;
 		material.name = getString(object, "name");
+		if (material.name.empty())
+			return makeError("material JSON contains a material without a name", "eos.material");
 
-		if (const boost::json::object* state = getObject(object, "renderState")) {
-			material.renderState.queue = static_cast<uint32_t>(getInt(*state, "queue", 0));
-			if (const boost::json::value* cull = state->if_contains("cull")) {
-				if (cull->is_string()) {
-					material.renderState.cull = parseCullMode(cull->as_string());
-				} else if (cull->is_int64() || cull->is_uint64()) {
-					const int64_t value = cull->is_int64() ? cull->as_int64() : static_cast<int64_t>(cull->as_uint64());
-					EOS_LOG_WARN(
-						"eos.material", "legacy numeric cull mode in material '{}'; use a string", material.name);
-					switch (value) {
-					case 1:
-						material.renderState.cull = wgpu::CullMode::None;
-						break;
-					case 2:
-						material.renderState.cull = wgpu::CullMode::Front;
-						break;
-					default:
-						material.renderState.cull = wgpu::CullMode::Back;
-						break;
+		if (const boost::json::array* passes = getArray(object, "passes")) {
+			for (const boost::json::value& passValue : *passes) {
+				if (!passValue.is_object())
+					return makeError("material '" + material.name + "' has a non-object pass", "eos.material");
+				const boost::json::object& passObject = passValue.as_object();
+				PassDesc pass;
+				pass.name = getString(passObject, "name");
+				if (pass.name.empty())
+					pass.name = "main";
+				pass.kind = parsePassKind(getString(passObject, "kind"));
+				if (const boost::json::object* state = getObject(passObject, "renderState"))
+					parseRenderState(*state, pass.renderState);
+
+				if (const boost::json::array* variants = getArray(passObject, "variants")) {
+					for (const boost::json::value& variantValue : *variants) {
+						if (!variantValue.is_object())
+							return makeError(
+								"material '" + material.name + "' pass '" + pass.name + "' has a non-object variant",
+								"eos.material");
+						const boost::json::object& variantObject = variantValue.as_object();
+						VariantDesc variant;
+						variant.key = static_cast<uint32_t>(getInt(variantObject, "key", 0));
+						variant.vertexEntry = getString(variantObject, "vertexEntry");
+						variant.fragmentEntry = getString(variantObject, "fragmentEntry");
+						variant.vertexWgsl = getString(variantObject, "vertexWgsl");
+						variant.fragmentWgsl = getString(variantObject, "fragmentWgsl");
+						pass.variants.push_back(std::move(variant));
 					}
 				}
-			}
-			material.renderState.depthTest = getBool(*state, "depthTest", true);
-			material.renderState.depthWrite = getBool(*state, "depthWrite", true);
-		}
-
-		if (const boost::json::array* variants = getArray(object, "variants")) {
-			for (const boost::json::value& variantValue : *variants) {
-				if (!variantValue.is_object())
-					continue;
-				const boost::json::object& variantObject = variantValue.as_object();
-				VariantDesc variant;
-				variant.key = static_cast<uint32_t>(getInt(variantObject, "key", 0));
-				variant.vertexEntry = getString(variantObject, "vertexEntry");
-				variant.fragmentEntry = getString(variantObject, "fragmentEntry");
-				variant.vertexWgsl = getString(variantObject, "vertexWgsl");
-				variant.fragmentWgsl = getString(variantObject, "fragmentWgsl");
-				material.variants.push_back(std::move(variant));
+				if (pass.variants.empty())
+					return makeError(
+						"material '" + material.name + "' pass '" + pass.name + "' has no variants", "eos.material");
+				material.passes.push_back(std::move(pass));
 			}
 		}
+		if (material.passes.empty())
+			return makeError("material '" + material.name + "' has no passes", "eos.material");
 
 		if (const boost::json::array* bindings = getArray(object, "bindings")) {
 			for (const boost::json::value& bindingValue : *bindings) {
 				if (!bindingValue.is_object())
-					continue;
+					return makeError("material '" + material.name + "' has a non-object binding", "eos.material");
 				const boost::json::object& bindingObject = bindingValue.as_object();
 				BindingDesc binding;
+				binding.name = getString(bindingObject, "name");
 				binding.group = static_cast<uint32_t>(getInt(bindingObject, "group", 0));
 				binding.binding = static_cast<uint32_t>(getInt(bindingObject, "binding", 0));
 				binding.kind = parseBindingKind(getString(bindingObject, "kind"));
@@ -222,6 +308,10 @@ Result<Library> Library::fromJson(std::string_view json) {
 				binding.viewDimension = parseViewDimension(getString(bindingObject, "viewDimension"));
 				binding.multisampled = getBool(bindingObject, "multisampled", false);
 				binding.samplerType = parseSamplerType(getString(bindingObject, "samplerType"));
+				if (binding.group == 2 && binding.name.empty())
+					return makeError(
+						materialGroupBindingError(material.name, binding.binding, "the binding has no name"),
+						"eos.material");
 				material.bindings.push_back(std::move(binding));
 			}
 		}
@@ -257,6 +347,10 @@ Result<Library> Library::fromJson(std::string_view json) {
 		library.materials_.push_back(std::move(material));
 	}
 
+	if (library.materials_.empty())
+		return makeError("material JSON has no materials", "eos.material");
+	if (library.name_.empty())
+		library.name_ = library.materials_.front().name;
 	return library;
 }
 
@@ -268,40 +362,54 @@ const MaterialDesc* Library::find(std::string_view name) const noexcept {
 	return nullptr;
 }
 
-Result<void> validateSharedLayouts(const MaterialDesc& material, const MaterialDesc& prepass) {
-	for (uint32_t group = 0; group < 4; ++group) {
-		std::vector<const BindingDesc*> left;
-		std::vector<const BindingDesc*> right;
-		for (const BindingDesc& binding : material.bindings) {
-			if (binding.group == group)
-				left.push_back(&binding);
-		}
-		for (const BindingDesc& binding : prepass.bindings) {
-			if (binding.group == group)
-				right.push_back(&binding);
-		}
-		const auto byBinding = [](const BindingDesc* a, const BindingDesc* b) { return a->binding < b->binding; };
-		std::sort(left.begin(), left.end(), byBinding);
-		std::sort(right.begin(), right.end(), byBinding);
+Result<void>
+validateGroupLayout(const MaterialDesc& material, uint32_t group, std::span<const LayoutBinding> engineBindings) {
+	for (const BindingDesc& binding : material.bindings) {
+		if (binding.group != group)
+			continue;
 
-		if (left.size() != right.size()) {
-			return makeError(
-				"material '" + material.name + "' group " + std::to_string(group) + " does not match the prepass pack",
-				"eos.material");
-		}
-		for (size_t index = 0; index < left.size(); ++index) {
-			const BindingDesc& a = *left[index];
-			const BindingDesc& b = *right[index];
-			if (a.binding != b.binding || a.kind != b.kind || a.visibility != b.visibility ||
-				a.minBindingSize != b.minBindingSize || a.readOnly != b.readOnly || a.sampleType != b.sampleType ||
-				a.viewDimension != b.viewDimension || a.multisampled != b.multisampled ||
-				a.samplerType != b.samplerType) {
-				return makeError(
-					"material '" + material.name + "' group " + std::to_string(group) + " binding " +
-						std::to_string(a.binding) + " does not match the prepass pack",
-					"eos.material");
+		const LayoutBinding* engine = nullptr;
+		for (const LayoutBinding& candidate : engineBindings) {
+			if (candidate.binding == binding.binding) {
+				engine = &candidate;
+				break;
 			}
 		}
+		if (engine == nullptr) {
+			return makeError(
+				"material '" + material.name + "' group " + std::to_string(group) + " binding " +
+					std::to_string(binding.binding) + " is not declared by the engine layout",
+				"eos.material");
+		}
+
+		const auto mismatch = [&](std::string_view field) {
+			return makeError(
+				"material '" + material.name + "' group " + std::to_string(group) + " binding " +
+					std::to_string(binding.binding) + " does not match the engine layout (" + std::string(field) + ")",
+				"eos.material");
+		};
+
+		if (binding.kind != engine->kind)
+			return mismatch("kind");
+		if (binding.readOnly != engine->readOnly)
+			return mismatch("readOnly");
+		if (binding.sampleType != engine->sampleType)
+			return mismatch("sampleType");
+		if (binding.viewDimension != engine->viewDimension)
+			return mismatch("viewDimension");
+		if (binding.multisampled != engine->multisampled)
+			return mismatch("multisampled");
+		if (binding.samplerType != engine->samplerType)
+			return mismatch("samplerType");
+		if ((binding.visibility & ~engine->visibility) != 0) {
+			return makeError(
+				"material '" + material.name + "' group " + std::to_string(group) + " binding " +
+					std::to_string(binding.binding) + " visibility " + std::to_string(binding.visibility) +
+					" is not a subset of engine visibility " + std::to_string(engine->visibility),
+				"eos.material");
+		}
+		if (engine->minBindingSize != 0 && binding.minBindingSize > engine->minBindingSize)
+			return mismatch("minBindingSize");
 	}
 	return {};
 }

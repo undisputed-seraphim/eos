@@ -128,7 +128,8 @@ int main(int argc, char** argv) {
 
 	const eos::samples::MaterialAssets assets = eos::samples::materialAssets();
 	eos::render::RendererConfig config;
-	config.materialJson = assets.materialJson;
+	for (const eos::samples::MaterialPack& pack : assets.materialPacks)
+		config.materialPacks.push_back({std::string(pack.name), pack.json});
 	config.outputJson = assets.outputJson;
 	config.prepassJson = assets.prepassJson;
 	eos::render::Renderer renderer;
@@ -167,7 +168,7 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 	if (options.reloadMaterial) {
-		if (auto result = renderer.reloadMaterialFromFile(options.reloadMaterialPath); !result) {
+		if (auto result = renderer.reloadMaterialPackFromFile(options.reloadMaterialPath); !result) {
 			std::fprintf(stderr, "material reload failed: %s\n", result.error().message.c_str());
 			return 1;
 		}

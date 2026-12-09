@@ -3,6 +3,7 @@
 #include <array>
 
 #include "lit_default_material.h"
+#include "lit_flat_material.h"
 #include "lit_output_material.h"
 #include "lit_prepass_material.h"
 
@@ -49,9 +50,18 @@ constexpr uint16_t kCubeIndices[] = {
 
 } // namespace
 
+namespace {
+
+constexpr MaterialPack kMaterialPacks[] = {
+	{"lit_default", eos::generated::kLitDefaultMaterialJson},
+	{"lit_flat", eos::generated::kLitFlatMaterialJson},
+};
+
+} // namespace
+
 MaterialAssets materialAssets() {
 	return {
-		eos::generated::kLitDefaultMaterialJson,
+		kMaterialPacks,
 		eos::generated::kLitOutputMaterialJson,
 		eos::generated::kLitPrepassMaterialJson,
 	};
@@ -160,6 +170,33 @@ void configureMultiMaterialScene(
 	addCube({-1.6f, 0.0f, -1.4f}, 0.9f);
 	addQuad({1.5f, 0.0f, 0.6f}, -0.35f);
 	addQuad({1.5f, 0.0f, -1.5f}, 0.25f);
+}
+
+void configureMultiDefinitionScene(
+	eos::render::Scene& scene,
+	uint32_t cubeMesh,
+	uint32_t defaultMaterial,
+	uint32_t flatMaterial) {
+	scene.clear();
+	scene.camera.position = {3.4f, 2.6f, 5.0f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.camera.fovYRadians = eos::math::radians(45.0f);
+	scene.camera.ev100 = 14.0f;
+	scene.light.direction = {0.5f, 0.8f, 0.5f};
+	scene.light.color = {1.0f, 0.96f, 0.9f};
+	scene.light.illuminance = 100000.0f;
+
+	const auto addCube = [&](const eos::math::Vec3f& position, float angle, uint32_t material) {
+		const eos::render::Entity entity = scene.create();
+		scene.transforms().setLocal(
+			entity,
+			eos::math::translationMatrix(position) *
+				eos::math::rotationMatrix(eos::math::fromEuler(0.0f, angle, 0.0f)));
+		scene.renderables().add(entity, {.mesh = cubeMesh, .material = material});
+	};
+
+	addCube({-1.1f, 0.0f, 0.0f}, 0.45f, defaultMaterial);
+	addCube({1.1f, 0.0f, 0.0f}, -0.45f, flatMaterial);
 }
 
 } // namespace eos::samples

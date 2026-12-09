@@ -8,7 +8,7 @@ find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(EOS_MATC "${CMAKE_SOURCE_DIR}/tools/eos-matc/eos_matc.py")
 
 function(eos_add_shader_pack name)
-  cmake_parse_arguments(ARG "" "SOURCE;OUT_DIR;VARIANTS" "INCLUDES;DEFINES" ${ARGN})
+  cmake_parse_arguments(ARG "" "SOURCE;OUT_DIR;VARIANTS;PASS_NAME;PASS_KIND" "INCLUDES;DEFINES" ${ARGN})
 
   if(NOT ARG_SOURCE)
     message(FATAL_ERROR "eos_add_shader_pack(${name}): SOURCE is required")
@@ -36,6 +36,14 @@ function(eos_add_shader_pack name)
     list(APPEND _define_args --define "${define}")
   endforeach()
 
+  set(_pass_args)
+  if(ARG_PASS_NAME)
+    list(APPEND _pass_args --pass-name "${ARG_PASS_NAME}")
+  endif()
+  if(ARG_PASS_KIND)
+    list(APPEND _pass_args --pass-kind "${ARG_PASS_KIND}")
+  endif()
+
   set(_header "${ARG_OUT_DIR}/${name}_material.h")
   set(_json "${ARG_OUT_DIR}/${name}.json")
 
@@ -51,6 +59,7 @@ function(eos_add_shader_pack name)
       --out "${ARG_OUT_DIR}"
       ${_include_args}
       ${_define_args}
+      ${_pass_args}
     DEPENDS
       "${ARG_SOURCE}"
       "${EOS_MATC}"

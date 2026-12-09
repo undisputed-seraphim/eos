@@ -57,13 +57,15 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 			levels.push_back({kWhite, 1, 1});
 		}
 
+		const eos::render::MaterialTexture texture{
+			"albedoTex", std::span<const eos::render::TextureLevelView>(levels), srgb};
 		eos::render::MaterialDesc description;
+		description.definition = "lit_default";
 		description.variant = 1;
 		description.baseColor = source.baseColor;
 		description.alphaCutoff = source.alphaMode == eos::assets::AlphaMode::Mask ? source.alphaCutoff : 0.0f;
 		description.doubleSided = source.doubleSided;
-		description.levels = levels;
-		description.srgb = srgb;
+		description.textures = std::span<const eos::render::MaterialTexture>(&texture, 1);
 		auto handle = renderer.addMaterial(description);
 		if (!handle)
 			return eos::makeError(handle.error().message, handle.error().code);
@@ -73,9 +75,12 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 	eos::render::MaterialHandle defaultMaterial;
 	if (asset.materials.empty()) {
 		const eos::render::TextureLevelView level{kWhite, 1, 1};
+		const eos::render::MaterialTexture texture{
+			"albedoTex", std::span<const eos::render::TextureLevelView>(&level, 1), true};
 		eos::render::MaterialDesc description;
+		description.definition = "lit_default";
 		description.variant = 1;
-		description.levels = std::span<const eos::render::TextureLevelView>(&level, 1);
+		description.textures = std::span<const eos::render::MaterialTexture>(&texture, 1);
 		auto handle = renderer.addMaterial(description);
 		if (!handle)
 			return eos::makeError(handle.error().message, handle.error().code);

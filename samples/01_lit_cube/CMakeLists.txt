@@ -1,14 +1,26 @@
 eos_add_shader_pack(lit_default
   SOURCE "${CMAKE_SOURCE_DIR}/materials/default.slang"
   VARIANTS 2
+  PASS_NAME main
+  PASS_KIND forward
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
 eos_add_shader_pack(lit_output
   SOURCE "${CMAKE_SOURCE_DIR}/shaders/eos/output.slang"
   VARIANTS 1
+  PASS_NAME output
+  PASS_KIND custom
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
 eos_add_shader_pack(lit_prepass
   SOURCE "${CMAKE_SOURCE_DIR}/shaders/eos/prepass.slang"
   VARIANTS 1
+  PASS_NAME prepass
+  PASS_KIND prepass
+  INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
+eos_add_shader_pack(lit_flat
+  SOURCE "${CMAKE_SOURCE_DIR}/materials/flat.slang"
+  VARIANTS 1
+  PASS_NAME main
+  PASS_KIND forward
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
 
 add_library(eos_lit_cube_content STATIC
@@ -19,13 +31,15 @@ target_include_directories(eos_lit_cube_content PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${EOS_SHADER_lit_default_OUT_DIR}"
   "${EOS_SHADER_lit_output_OUT_DIR}"
-  "${EOS_SHADER_lit_prepass_OUT_DIR}")
+  "${EOS_SHADER_lit_prepass_OUT_DIR}"
+  "${EOS_SHADER_lit_flat_OUT_DIR}")
 target_link_libraries(eos_lit_cube_content PUBLIC
   eos::render)
 add_dependencies(eos_lit_cube_content
   eos_shader_pack_lit_default
   eos_shader_pack_lit_output
-  eos_shader_pack_lit_prepass)
+  eos_shader_pack_lit_prepass
+  eos_shader_pack_lit_flat)
 
 if(NOT EMSCRIPTEN)
   add_executable(eos_lit_cube_headless headless.cpp)

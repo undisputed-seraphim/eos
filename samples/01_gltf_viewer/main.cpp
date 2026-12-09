@@ -177,7 +177,8 @@ public:
 		if (!renderer_.initialized()) {
 			const eos::samples::MaterialAssets assets = eos::samples::materialAssets();
 			eos::render::RendererConfig config;
-			config.materialJson = assets.materialJson;
+			for (const eos::samples::MaterialPack& pack : assets.materialPacks)
+				config.materialPacks.push_back({std::string(pack.name), pack.json});
 			config.outputJson = assets.outputJson;
 			config.prepassJson = assets.prepassJson;
 			if (auto result = renderer_.initialize(context_, config); !result) {
@@ -413,7 +414,7 @@ private:
 		if (writeTime == lastMaterialWrite_)
 			return;
 		lastMaterialWrite_ = writeTime;
-		if (auto result = renderer_.reloadMaterialFromFile(EOS_MATERIAL_JSON); !result) {
+		if (auto result = renderer_.reloadMaterialPackFromFile(EOS_MATERIAL_JSON); !result) {
 			EOS_LOG_WARN(kLogger, "hot reload failed: {}", result.error().message);
 		}
 	}

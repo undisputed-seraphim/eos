@@ -52,6 +52,9 @@ EM_JS(double, eos_gain_param, (), {
 EM_JS(int, eos_multi_material_param, (),
       { return new URLSearchParams(location.search).has('multi') ? 1 : 0; });
 
+EM_JS(int, eos_multi_definition_param, (),
+      { return new URLSearchParams(location.search).has('multi_definition') ? 1 : 0; });
+
 EM_JS(void, eos_set_ready, (), { window.eosReady = true; });
 
 EM_JS(void, eos_publish_capture, (const unsigned char* data, int size), {
@@ -166,7 +169,8 @@ public:
 		if (!renderer_.initialized()) {
 			const eos::samples::MaterialAssets assets = eos::samples::materialAssets();
 			eos::render::RendererConfig config;
-			config.materialJson = assets.materialJson;
+			for (const eos::samples::MaterialPack& pack : assets.materialPacks)
+				config.materialPacks.push_back({std::string(pack.name), pack.json});
 			config.outputJson = assets.outputJson;
 			config.prepassJson = assets.prepassJson;
 			if (auto result = renderer_.initialize(context_, config); !result) {
@@ -182,22 +186,26 @@ public:
 			}
 			auto checker = eos::samples::makeCheckerTexture();
 			const eos::render::TextureLevelView checkerLevel{checker.data(), 16, 16};
+			const eos::render::MaterialTexture checkerTexture{
+				"albedoTex", std::span<const eos::render::TextureLevelView>(&checkerLevel, 1), true};
 #if defined(__EMSCRIPTEN__)
 			const uint32_t variant = static_cast<uint32_t>(eos_variant_param());
 			const uint32_t tonemap = static_cast<uint32_t>(eos_tonemap_param());
 			const double gain = eos_gain_param();
 			const bool multiMaterial = eos_multi_material_param() != 0;
+			const bool multiDefinition = eos_multi_definition_param() != 0;
 #else
 			const uint32_t variant = 1;
 			const uint32_t tonemap = 1;
 			const double gain = 1.0;
 			const bool multiMaterial = false;
+			const bool multiDefinition = false;
 #endif
 			eos::render::MaterialDesc opaque;
+			opaque.definition = "lit_default";
 			opaque.variant = variant;
 			opaque.baseColor = {1.0f, 0.6f, 0.45f, 1.0f};
-			opaque.levels = std::span<const eos::render::TextureLevelView>(&checkerLevel, 1);
-			opaque.srgb = true;
+			opaque.textures = std::span<const eos::render::MaterialTexture>(&checkerTexture, 1);
 			auto opaqueMaterial = renderer_.addMaterial(opaque);
 			if (!opaqueMaterial) {
 				std::fprintf(stderr, "material setup failed: %s\n", opaqueMaterial.error().message.c_str());
@@ -208,7 +216,35 @@ public:
 				return SDL_APP_FAILURE;
 			}
 
-			if (multiMaterial) {
+			if (multiDefinition) {
+				const uint8_t white[4] = {255, 255, 255, 255};
+				const eos::render::TextureLevelView whiteLevel{white, 1, 1};
+				const eos::render::MaterialTexture whiteTexture{
+					"albedoTex", std::span<const eos::render::TextureLevelView>(&whiteLevel, 1), true};
+				const eos::render::MaterialSampler flatSampler{
+					"albedoSampler",
+					wgpu::AddressMode::ClampToEdge,
+					wgpu::AddressMode::ClampToEdge,
+					wgpu::AddressMode::ClampToEdge,
+					wgpu::FilterMode::Nearest,
+					wgpu::FilterMode::Nearest,
+					wgpu::MipmapFilterMode::Nearest,
+					1.0f,
+					wgpu::CompareFunction::Undefined};
+				eos::render::MaterialDesc flat;
+				flat.definition = "lit_flat";
+				flat.variant = 0;
+				flat.baseColor = {0.2f, 0.85f, 0.75f, 1.0f};
+				flat.textures = std::span<const eos::render::MaterialTexture>(&whiteTexture, 1);
+				flat.samplers = std::span<const eos::render::MaterialSampler>(&flatSampler, 1);
+				auto flatMaterial = renderer_.addMaterial(flat);
+				if (!flatMaterial) {
+					std::fprintf(stderr, "flat material setup failed: %s\n", flatMaterial.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				eos::samples::configureMultiDefinitionScene(
+					scene_, cubeMesh->index, opaqueMaterial->index, flatMaterial->index);
+			} else if (multiMaterial) {
 				auto quad = eos::samples::makeQuadMesh();
 				auto quadMesh = renderer_.addMesh(quad.vertices, quad.indices);
 				if (!quadMesh) {
@@ -217,13 +253,15 @@ public:
 				}
 				auto alphaTexture = eos::samples::makeAlphaCheckerTexture();
 				const eos::render::TextureLevelView alphaLevel{alphaTexture.data(), 16, 16};
+				const eos::render::MaterialTexture alphaTextureBinding{
+					"albedoTex", std::span<const eos::render::TextureLevelView>(&alphaLevel, 1), true};
 				eos::render::MaterialDesc alpha;
+				alpha.definition = "lit_default";
 				alpha.variant = 1;
 				alpha.baseColor = {0.55f, 0.8f, 1.0f, 1.0f};
 				alpha.alphaCutoff = 0.5f;
 				alpha.doubleSided = true;
-				alpha.levels = std::span<const eos::render::TextureLevelView>(&alphaLevel, 1);
-				alpha.srgb = true;
+				alpha.textures = std::span<const eos::render::MaterialTexture>(&alphaTextureBinding, 1);
 				auto alphaMaterial = renderer_.addMaterial(alpha);
 				if (!alphaMaterial) {
 					std::fprintf(stderr, "alpha material setup failed: %s\n", alphaMaterial.error().message.c_str());
@@ -379,7 +417,7 @@ private:
 		if (writeTime == lastMaterialWrite_)
 			return;
 		lastMaterialWrite_ = writeTime;
-		if (auto result = renderer_.reloadMaterialFromFile(EOS_MATERIAL_JSON); !result) {
+		if (auto result = renderer_.reloadMaterialPackFromFile(EOS_MATERIAL_JSON); !result) {
 			EOS_LOG_WARN(kLogger, "hot reload failed: {}", result.error().message);
 		}
 	}

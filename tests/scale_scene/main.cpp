@@ -136,7 +136,8 @@ int main(int argc, char** argv) {
 
 	const eos::samples::MaterialAssets assets = eos::samples::materialAssets();
 	eos::render::RendererConfig config;
-	config.materialJson = assets.materialJson;
+	for (const eos::samples::MaterialPack& pack : assets.materialPacks)
+		config.materialPacks.push_back({std::string(pack.name), pack.json});
 	config.outputJson = assets.outputJson;
 	config.prepassJson = assets.prepassJson;
 
@@ -154,11 +155,13 @@ int main(int argc, char** argv) {
 	// The scale golden uses a flat albedo to avoid checker moire.
 	const uint8_t flat[4] = {255, 255, 255, 255};
 	const eos::render::TextureLevelView level{flat, 1, 1};
+	const eos::render::MaterialTexture texture{
+		"albedoTex", std::span<const eos::render::TextureLevelView>(&level, 1), true};
 	eos::render::MaterialDesc material;
+	material.definition = "lit_default";
 	material.variant = 1;
 	material.baseColor = {1.0f, 0.6f, 0.45f, 1.0f};
-	material.levels = std::span<const eos::render::TextureLevelView>(&level, 1);
-	material.srgb = true;
+	material.textures = std::span<const eos::render::MaterialTexture>(&texture, 1);
 	auto materialHandle = renderer.addMaterial(material);
 	if (!materialHandle) {
 		std::fprintf(stderr, "material setup failed: %s\n", materialHandle.error().message.c_str());

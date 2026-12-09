@@ -16,7 +16,6 @@ import sys
 import time
 from pathlib import Path
 
-FORMAT_VERSION = "1.1.0"
 RAW_DELIMITER = "EOSMATERIALJSON"
 
 
@@ -132,6 +131,7 @@ def collect_bindings(reflection: dict, stage_flag: int) -> dict[tuple[int, int],
 
         if kind == "constantBuffer":
             entry = {
+                "name": parameter.get("name", ""),
                 "group": group,
                 "binding": index,
                 "kind": "uniformBuffer",
@@ -140,9 +140,16 @@ def collect_bindings(reflection: dict, stage_flag: int) -> dict[tuple[int, int],
         elif kind == "samplerState":
             # Comparison samplers and filtering samplers reflect identically;
             # the material marks comparison sampler usage with a future attribute.
-            entry = {"group": group, "binding": index, "kind": "sampler", "samplerType": "filtering"}
+            entry = {
+                "name": parameter.get("name", ""),
+                "group": group,
+                "binding": index,
+                "kind": "sampler",
+                "samplerType": "filtering",
+            }
         elif kind == "resource" and shape == "structuredBuffer":
             entry = {
+                "name": parameter.get("name", ""),
                 "group": group,
                 "binding": index,
                 "kind": "storageBuffer",
@@ -150,6 +157,7 @@ def collect_bindings(reflection: dict, stage_flag: int) -> dict[tuple[int, int],
             }
         elif kind == "resource" and isinstance(shape, str) and shape.startswith("texture"):
             entry = {
+                "name": parameter.get("name", ""),
                 "group": group,
                 "binding": index,
                 "kind": "texture",
@@ -220,7 +228,7 @@ def merge_bindings(target: dict, source: dict) -> None:
         if existing is None:
             target[key] = entry
             continue
-        for field in ("kind", "sampleType", "viewDimension", "samplerType", "readOnly"):
+        for field in ("name", "kind", "sampleType", "viewDimension", "samplerType", "readOnly"):
             if existing.get(field) != entry.get(field):
                 raise MatcError(f"binding {key} differs between stages or variants ({field})")
         existing["visibility"] |= entry["visibility"]
@@ -341,18 +349,22 @@ def compile_pack(args: argparse.Namespace) -> None:
                 "cull": cull_value,
                 "depthTest": bool(depth_test[0]),
                 "depthWrite": bool(depth_write[0]),
-                "models": int(models[0]),
             }
 
     bindings = sorted(merged_bindings.values(), key=lambda item: (item["group"], item["binding"]))
     document = {
-        "formatVersion": FORMAT_VERSION,
         "name": args.name,
         "materials": [
             {
                 "name": args.name,
-                "renderState": render_state,
-                "variants": variant_entries,
+                "passes": [
+                    {
+                        "name": args.pass_name,
+                        "kind": args.pass_kind,
+                        "renderState": render_state,
+                        "variants": variant_entries,
+                    }
+                ],
                 "bindings": bindings,
                 "parameters": parameters,
                 "overrides": overrides,
@@ -400,6 +412,8 @@ def main() -> int:
     parser.add_argument("--variants", type=int, default=1)
     parser.add_argument("--vertex-entry", default="vsMain")
     parser.add_argument("--fragment-entry", default="fsMain")
+    parser.add_argument("--pass-name", default="main")
+    parser.add_argument("--pass-kind", default="forward")
     parser.add_argument("--include", dest="includes", action="append", default=[])
     parser.add_argument("--define", dest="defines", action="append", default=[])
     parser.add_argument("--watch", action="store_true")

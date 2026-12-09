@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -15,8 +16,13 @@ struct MeshData {
 	std::vector<uint32_t> indices;
 };
 
+struct MaterialPack {
+	std::string_view name;
+	std::string_view json;
+};
+
 struct MaterialAssets {
-	std::string_view materialJson;
+	std::span<const MaterialPack> materialPacks;
 	std::string_view outputJson;
 	std::string_view prepassJson;
 };
@@ -46,5 +52,12 @@ void configureMultiMaterialScene(
 	uint32_t quadMesh,
 	uint32_t opaqueMaterial,
 	uint32_t alphaMaterial);
+
+// Builds a two-cube scene that uses two distinct material definitions.
+void configureMultiDefinitionScene(
+	eos::render::Scene& scene,
+	uint32_t cubeMesh,
+	uint32_t defaultMaterial,
+	uint32_t flatMaterial);
 
 } // namespace eos::samples

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,7 +21,52 @@ enum class BindingKind {
 	StorageBuffer,
 };
 
+enum class PassKind {
+	Forward,
+	Prepass,
+	Shadow,
+	Outline,
+	Overlay,
+	Custom,
+};
+
+enum class BlendMode {
+	Opaque,
+	Alpha,
+	Additive,
+	Premultiplied,
+};
+
+struct StencilFaceState {
+	wgpu::CompareFunction compare = wgpu::CompareFunction::Always;
+	wgpu::StencilOperation failOp = wgpu::StencilOperation::Keep;
+	wgpu::StencilOperation depthFailOp = wgpu::StencilOperation::Keep;
+	wgpu::StencilOperation passOp = wgpu::StencilOperation::Keep;
+};
+
+struct StencilState {
+	uint32_t readMask = 0xFF;
+	uint32_t writeMask = 0xFF;
+	uint32_t reference = 0;
+	StencilFaceState front{};
+	StencilFaceState back{};
+};
+
+struct RenderState {
+	uint32_t queue = 0;
+	uint32_t priority = 0;
+	wgpu::CullMode cull = wgpu::CullMode::Back;
+	bool depthTest = true;
+	bool depthWrite = true;
+	BlendMode blend = BlendMode::Opaque;
+	bool castShadow = true;
+	bool receiveShadow = true;
+	bool selfShadow = true;
+	StencilState stencil{};
+};
+
 struct BindingDesc {
+	std::string name;
 	uint32_t group = 0;
 	uint32_t binding = 0;
 	BindingKind kind = BindingKind::UniformBuffer;
@@ -53,43 +99,63 @@ struct VariantDesc {
 	std::string fragmentWgsl;
 };
 
-struct RenderState {
-	uint32_t queue = 0;
-	wgpu::CullMode cull = wgpu::CullMode::Back;
-	bool depthTest = true;
-	bool depthWrite = true;
+struct PassDesc {
+	std::string name = "main";
+	PassKind kind = PassKind::Forward;
+	RenderState renderState;
+	std::vector<VariantDesc> variants;
+
+	[[nodiscard]] const VariantDesc* findVariant(uint32_t key) const noexcept;
 };
 
 struct MaterialDesc {
 	std::string name;
-	RenderState renderState;
-	std::vector<VariantDesc> variants;
+	std::vector<PassDesc> passes;
 	std::vector<BindingDesc> bindings;
 	std::vector<ParameterDesc> parameters;
 	std::vector<OverrideDesc> overrides;
 
-	[[nodiscard]] const VariantDesc* findVariant(uint32_t key) const noexcept;
+	[[nodiscard]] const PassDesc* findPass(PassKind kind) const noexcept;
+	[[nodiscard]] const PassDesc* findPass(std::string_view name) const noexcept;
+	[[nodiscard]] const PassDesc* findForwardPass() const noexcept;
 };
 
 class Library {
 public:
 	static Result<Library> fromJson(std::string_view json);
 
+	[[nodiscard]] std::string_view name() const noexcept { return name_; }
 	[[nodiscard]] const MaterialDesc* find(std::string_view name) const noexcept;
 	[[nodiscard]] const std::vector<MaterialDesc>& materials() const noexcept { return materials_; }
 
 private:
+	std::string name_;
 	std::vector<MaterialDesc> materials_;
 };
 
-// Compares the reflected bindings shared by the material and prepass pipelines
-// (groups 0-3). The renderer uses the same bind-group objects in both passes, so
-// the two layouts must be group-equivalent even though each pack reflects its
-// own shader.
-[[nodiscard]] Result<void> validateSharedLayouts(const MaterialDesc& material, const MaterialDesc& prepass);
+// One binding in an engine-owned layout (group 0, 1 or 3). Material packs may
+// use a subset of these bindings, but every binding they declare must match the
+// engine's kind, visibility and resource type.
+struct LayoutBinding {
+	uint32_t binding = 0;
+	BindingKind kind = BindingKind::UniformBuffer;
+	uint32_t visibility = 0;
+	bool readOnly = true;
+	uint64_t minBindingSize = 0;
+	wgpu::TextureSampleType sampleType = wgpu::TextureSampleType::Float;
+	wgpu::TextureViewDimension viewDimension = wgpu::TextureViewDimension::e2D;
+	bool multisampled = false;
+	wgpu::SamplerBindingType samplerType = wgpu::SamplerBindingType::Filtering;
+};
 
-// Typed view over a material's reflected parameter block. M1 copies values into
-// a CPU byte buffer; the renderer uploads it to the material UBO.
+// Validates the material's bindings in `group` against an engine-owned layout.
+// Missing engine bindings are allowed (the shader simply does not use them);
+// unknown, mismatched or over-broad bindings are rejected.
+[[nodiscard]] Result<void>
+validateGroupLayout(const MaterialDesc& material, uint32_t group, std::span<const LayoutBinding> engineBindings);
+
+// Typed view over a material's reflected parameter block. The renderer copies
+// values into a CPU byte buffer and uploads it to the material UBO.
 class ParameterBlock {
 public:
 	explicit ParameterBlock(const MaterialDesc& material);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -49,13 +50,37 @@ struct TextureLevelView {
 	uint32_t height = 0;
 };
 
+// A named texture resource. The name must match a texture binding in the
+// selected material definition's group 2.
+struct MaterialTexture {
+	std::string_view name;
+	std::span<const TextureLevelView> levels;
+	bool srgb = true;
+};
+
+// A named sampler resource. Missing sampler resources fall back to a linear
+// repeat sampler with the binding's declared sampler type.
+struct MaterialSampler {
+	std::string_view name;
+	wgpu::AddressMode addressU = wgpu::AddressMode::Repeat;
+	wgpu::AddressMode addressV = wgpu::AddressMode::Repeat;
+	wgpu::AddressMode addressW = wgpu::AddressMode::Repeat;
+	wgpu::FilterMode magFilter = wgpu::FilterMode::Linear;
+	wgpu::FilterMode minFilter = wgpu::FilterMode::Linear;
+	wgpu::MipmapFilterMode mipmapFilter = wgpu::MipmapFilterMode::Linear;
+	float maxAnisotropy = 1.0f;
+	wgpu::CompareFunction compare = wgpu::CompareFunction::Undefined;
+};
+
 struct MaterialDesc {
-	uint32_t variant = 1;
+	// Empty selects the first loaded material definition.
+	std::string definition;
+	uint32_t variant = 0;
 	eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
 	float alphaCutoff = 0.0f;
 	bool doubleSided = false;
-	std::span<const TextureLevelView> levels;
-	bool srgb = true;
+	std::span<const MaterialTexture> textures;
+	std::span<const MaterialSampler> samplers;
 };
 
 struct View {
@@ -64,11 +89,15 @@ struct View {
 	float ambientFraction = 0.05f;
 };
 
+struct MaterialPackSource {
+	std::string name;
+	std::string_view json;
+};
+
 struct RendererConfig {
-	std::string_view materialJson;
+	std::vector<MaterialPackSource> materialPacks;
 	std::string_view outputJson;
 	std::string_view prepassJson;
-	std::string_view materialName = "lit_default";
 	std::string_view outputName = "lit_output";
 	std::string_view prepassName = "lit_prepass";
 };
@@ -85,8 +114,9 @@ struct ObjectData {
 
 static_assert(sizeof(ObjectData) == 144);
 
-// Engine renderer: instanced forward rendering with a material library, mesh
-// registry, depth/normal/ID prepass, 4x MSAA and an explicit output transform.
+// Engine renderer: instanced forward rendering with a material-definition
+// registry, mesh registry, depth/normal/ID prepass, 4x MSAA and an explicit
+// output transform.
 class Renderer {
 public:
 	Renderer() = default;
@@ -105,8 +135,10 @@ public:
 	Result<void> setMaterialAlphaCutoff(MaterialHandle handle, float cutoff);
 	Result<void> setOverride(std::string_view name, double value);
 
-	Result<void> reloadMaterial(std::string_view json);
-	Result<void> reloadMaterialFromFile(const std::string& path);
+	// Reloads every definition in a pack. Bindings and parameters must stay
+	// compatible; a layout or uniform-size change requires a restart in M2.1.
+	Result<void> reloadMaterialPack(std::string_view json);
+	Result<void> reloadMaterialPackFromFile(const std::string& path);
 
 	Result<void> render(
 		Scene& scene,
@@ -128,17 +160,47 @@ private:
 		uint32_t indexCount = 0;
 	};
 
-	struct MaterialInstance {
-		uint32_t variant = 1;
-		eos::material::RenderState renderState;
-		bool doubleSided = false;
-		wgpu::Buffer uniformBuffer;
-		uint64_t uniformSize = 0;
+	struct TextureResource {
+		std::string name;
 		wgpu::Texture texture;
 		wgpu::TextureView view;
+	};
+
+	struct SamplerResource {
+		std::string name;
+		wgpu::Sampler sampler;
+	};
+
+	struct MaterialInstance {
+		uint32_t definition = UINT32_MAX;
+		uint32_t variant = 0;
+		bool doubleSided = false;
+		eos::material::RenderState renderState;
+		eos::material::RenderState prepassState;
+		wgpu::Buffer uniformBuffer;
+		uint64_t uniformSize = 0;
+		std::vector<TextureResource> textures;
+		std::vector<SamplerResource> samplers;
 		wgpu::BindGroup bindGroup;
+		wgpu::BindGroup prepassBindGroup;
 		eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
 		float alphaCutoff = 0.0f;
+	};
+
+	struct PassModules {
+		const eos::material::PassDesc* desc = nullptr;
+		std::vector<wgpu::ShaderModule> vertex;
+		std::vector<wgpu::ShaderModule> fragment;
+	};
+
+	struct MaterialDefinition {
+		std::string name;
+		size_t libraryIndex = 0;
+		const eos::material::MaterialDesc* desc = nullptr;
+		std::vector<PassModules> passes;
+		wgpu::BindGroupLayout materialLayout;
+		wgpu::PipelineLayout pipelineLayout;
+		std::vector<uint64_t> pipelineKeys;
 	};
 
 	struct Batch {
@@ -148,9 +210,19 @@ private:
 		uint32_t instanceCount = 0;
 	};
 
-	[[nodiscard]] static uint64_t outputPipelineKey(wgpu::TextureFormat format) noexcept {
-		return kOutputPipelineBase + static_cast<uint64_t>(format);
-	}
+	struct SamplerKey {
+		wgpu::AddressMode addressU = wgpu::AddressMode::Repeat;
+		wgpu::AddressMode addressV = wgpu::AddressMode::Repeat;
+		wgpu::AddressMode addressW = wgpu::AddressMode::Repeat;
+		wgpu::FilterMode magFilter = wgpu::FilterMode::Linear;
+		wgpu::FilterMode minFilter = wgpu::FilterMode::Linear;
+		wgpu::MipmapFilterMode mipmapFilter = wgpu::MipmapFilterMode::Linear;
+		float maxAnisotropy = 1.0f;
+		wgpu::CompareFunction compare = wgpu::CompareFunction::Undefined;
+
+		[[nodiscard]] friend bool operator==(const SamplerKey&, const SamplerKey&) = default;
+	};
+
 	[[nodiscard]] static uint32_t cullIndex(wgpu::CullMode cull) noexcept {
 		switch (cull) {
 		case wgpu::CullMode::None:
@@ -164,23 +236,54 @@ private:
 		return 0;
 	}
 	[[nodiscard]] static uint64_t renderStateKey(const eos::material::RenderState& state) noexcept {
-		return (static_cast<uint64_t>(cullIndex(state.cull)) << 2) | (state.depthTest ? 2u : 0u) |
-			   (state.depthWrite ? 1u : 0u);
+		uint64_t key = static_cast<uint64_t>(cullIndex(state.cull));
+		key |= state.depthTest ? 2u : 0u;
+		key |= state.depthWrite ? 1u : 0u;
+		key |= static_cast<uint64_t>(state.blend) << 4;
+		return key;
 	}
-	[[nodiscard]] static uint64_t
-	materialPipelineKey(uint32_t variant, const eos::material::RenderState& state) noexcept {
-		return kMaterialPipelineBase + (static_cast<uint64_t>(variant) << 6) + renderStateKey(state);
+	[[nodiscard]] static uint64_t materialPipelineKey(
+		uint32_t definition,
+		uint32_t pass,
+		uint32_t variant,
+		const eos::material::RenderState& state) noexcept {
+		return (uint64_t{1} << 60) | (uint64_t{definition & 0xFFF} << 48) | (uint64_t{pass & 0xF} << 44) |
+			   (uint64_t{variant & 0xFF} << 36) | (renderStateKey(state) << 8);
 	}
-	[[nodiscard]] static uint64_t prepassPipelineKey(const eos::material::RenderState& state) noexcept {
-		return kPrepassPipelineBase + renderStateKey(state);
+	[[nodiscard]] static uint64_t fallbackPrepassPipelineKey(const eos::material::RenderState& state) noexcept {
+		return (uint64_t{2} << 60) | (renderStateKey(state) << 8);
 	}
+	[[nodiscard]] static uint64_t outputPipelineKey(wgpu::TextureFormat format) noexcept {
+		return (uint64_t{3} << 60) | static_cast<uint64_t>(format);
+	}
+
+	[[nodiscard]] const eos::material::PassDesc* forwardPass(const MaterialDefinition& definition) const noexcept;
+	[[nodiscard]] const eos::material::PassDesc* prepassPass(const MaterialDefinition& definition) const noexcept;
+	[[nodiscard]] uint32_t passIndex(const MaterialDefinition& definition, eos::material::PassKind kind) const noexcept;
+
+	[[nodiscard]] uint64_t forwardPipelineKey(const MaterialInstance& material) const noexcept;
+	[[nodiscard]] uint64_t prepassPipelineKey(const MaterialInstance& material) const noexcept;
 
 	Result<void> requestOutputPipeline(wgpu::TextureFormat format);
 	Result<void> requestMaterialPipeline(const MaterialInstance& material);
-	Result<void> requestPrepassPipeline(const eos::material::RenderState& state);
+	Result<void> requestPrepassPipeline(const MaterialInstance& material);
 	Result<void> requestAllPipelines(wgpu::TextureFormat format);
-	Result<void> createMaterialBindGroup(MaterialInstance& material);
+	Result<void> createEngineLayouts();
+	Result<MaterialDefinition> buildDefinition(size_t libraryIndex, const eos::material::MaterialDesc& description);
+	Result<void> loadMaterialPacks(const RendererConfig& config);
 	Result<void> uploadMaterialUniform(const MaterialInstance& material);
+	Result<wgpu::BindGroup> createBindGroup(
+		wgpu::BindGroupLayout layout,
+		const eos::material::MaterialDesc& layoutSource,
+		uint32_t group,
+		const MaterialInstance& material,
+		const char* label);
+	Result<wgpu::Sampler> getSampler(const MaterialSampler& sampler, wgpu::SamplerBindingType type);
+	Result<wgpu::Sampler> getDefaultSampler(wgpu::SamplerBindingType type);
+	Result<void> createTexture(const MaterialTexture& texture, TextureResource& out);
+	Result<void> bindMaterial(MaterialInstance& material);
+	Result<MaterialDefinition>
+	rebuildDefinition(const MaterialDefinition& definition, const eos::material::MaterialDesc& description);
 	Result<void> ensureHdrBindGroup(const wgpu::TextureView& view);
 	Result<void> ensureObjectBuffer(uint32_t count);
 	void buildBatches();
@@ -189,39 +292,31 @@ private:
 	void renderForward(PassContext& context, TextureHandle color, TextureHandle resolved, TextureHandle depth);
 	void renderOutput(PassContext& context, TextureHandle target, const wgpu::RenderPipeline& pipeline);
 
-	static constexpr uint64_t kPrepassPipelineBase = 0x200;
-	static constexpr uint64_t kMaterialPipelineBase = 0x300;
-	static constexpr uint64_t kOutputPipelineBase = 0x400;
-
 	wgpu::Device device_;
 	wgpu::Queue queue_;
 
-	eos::material::Library materialLibrary_;
+	std::vector<std::shared_ptr<eos::material::Library>> materialLibraries_;
+	std::vector<MaterialDefinition> definitions_;
+
 	eos::material::Library outputLibrary_;
 	eos::material::Library prepassLibrary_;
-	const eos::material::MaterialDesc* material_ = nullptr;
 	const eos::material::MaterialDesc* output_ = nullptr;
 	const eos::material::MaterialDesc* prepass_ = nullptr;
-	std::string materialName_;
+	const eos::material::PassDesc* outputPass_ = nullptr;
+	const eos::material::PassDesc* prepassPass_ = nullptr;
 
-	std::vector<wgpu::ShaderModule> materialVertexModules_;
-	std::vector<wgpu::ShaderModule> materialFragmentModules_;
-	wgpu::ShaderModule outputVertexModule_;
-	wgpu::ShaderModule outputFragmentModule_;
-	wgpu::ShaderModule prepassVertexModule_;
-	wgpu::ShaderModule prepassFragmentModule_;
+	std::vector<wgpu::ShaderModule> outputVertexModules_;
+	std::vector<wgpu::ShaderModule> outputFragmentModules_;
+	std::vector<wgpu::ShaderModule> prepassVertexModules_;
+	std::vector<wgpu::ShaderModule> prepassFragmentModules_;
 
 	wgpu::BindGroupLayout viewLayout_;
-	wgpu::BindGroupLayout emptyLayout_;
-	wgpu::BindGroupLayout materialLayout_;
+	wgpu::BindGroupLayout passLayout_;
 	wgpu::BindGroupLayout objectLayout_;
-	wgpu::BindGroupLayout prepassViewLayout_;
 	wgpu::BindGroupLayout prepassMaterialLayout_;
-	wgpu::BindGroupLayout prepassObjectLayout_;
 	wgpu::BindGroupLayout outputGroup0Layout_;
 	wgpu::BindGroupLayout outputGroup1Layout_;
 
-	wgpu::PipelineLayout materialPipelineLayout_;
 	wgpu::PipelineLayout prepassPipelineLayout_;
 	wgpu::PipelineLayout outputPipelineLayout_;
 
@@ -233,8 +328,8 @@ private:
 	wgpu::Buffer objectBuffer_;
 	wgpu::Buffer outputBuffer_;
 
-	wgpu::Sampler baseColorSampler_;
 	wgpu::Sampler hdrSampler_;
+	std::vector<std::pair<SamplerKey, wgpu::Sampler>> samplerCache_;
 
 	wgpu::BindGroup viewBindGroup_;
 	wgpu::BindGroup objectBindGroup_;
