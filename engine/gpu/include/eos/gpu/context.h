@@ -53,9 +53,10 @@ public:
 	void begin(const wgpu::Instance& instance, const Options& options);
 	void begin(const wgpu::Instance& instance) { begin(instance, Options{}); }
 
-	// Releases the device, queue and adapter. Call after renderers and surfaces
-	// have been destroyed; the app object should still be alive so callbacks can
-	// safely observe device destruction.
+	// Releases the device, queue and adapter. Release external holders of those
+	// handles (renderers, surface configurations, application-owned devices)
+	// before reset()/destruction: device error/lost callbacks carry a raw
+	// pointer into the context's retired callback state.
 	void reset();
 
 	// Native only: pump Dawn callbacks. Safe to call on the web (no-op).

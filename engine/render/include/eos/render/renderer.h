@@ -184,7 +184,7 @@ private:
 	Result<void> ensureHdrBindGroup(const wgpu::TextureView& view);
 	Result<void> ensureObjectBuffer(uint32_t count);
 	void buildBatches();
-	void updateFrameData(const Scene& scene, const View& view, uint32_t width, uint32_t height);
+	Result<void> updateFrameData(const Scene& scene, const View& view, uint32_t width, uint32_t height);
 	void renderPrepass(PassContext& context, TextureHandle normal, TextureHandle id, TextureHandle depth);
 	void renderForward(PassContext& context, TextureHandle color, TextureHandle resolved, TextureHandle depth);
 	void renderOutput(PassContext& context, TextureHandle target, const wgpu::RenderPipeline& pipeline);

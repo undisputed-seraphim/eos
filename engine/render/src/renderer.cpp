@@ -725,7 +725,7 @@ void Renderer::buildBatches() {
 	}
 }
 
-void Renderer::updateFrameData(const Scene& scene, const View& view, uint32_t width, uint32_t height) {
+Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uint32_t width, uint32_t height) {
 	const Camera& camera = view.camera;
 	const float aspect = static_cast<float>(width) / static_cast<float>(height);
 	const float exposure = camera.exposure();
@@ -741,7 +741,7 @@ void Renderer::updateFrameData(const Scene& scene, const View& view, uint32_t wi
 	viewParams.cameraPosExposure = {camera.position, exposure};
 	viewParams.ambient = {scene.light.color * (scene.light.illuminance * ambientFraction), 0.0f};
 	if (auto result = upload_.write(viewBuffer_, 0, &viewParams, sizeof(viewParams)); !result)
-		return;
+		return result;
 
 	objectData_.resize(renderItems_.size());
 	for (size_t index = 0; index < renderItems_.size(); ++index) {
@@ -754,14 +754,15 @@ void Renderer::updateFrameData(const Scene& scene, const View& view, uint32_t wi
 	if (!objectData_.empty()) {
 		if (auto result = upload_.write(objectBuffer_, 0, objectData_.data(), objectData_.size() * sizeof(ObjectData));
 			!result)
-			return;
+			return result;
 	}
 
 	OutputParams output{};
 	output.exposure = 1.0f;
 	output.tonemap = view.outputTransform;
 	if (auto result = upload_.write(outputBuffer_, 0, &output, sizeof(output)); !result)
-		return;
+		return result;
+	return {};
 }
 
 Result<void> Renderer::render(
@@ -790,12 +791,13 @@ Result<void> Renderer::render(
 
 	if (auto result = prepare(targetFormat); !result)
 		return result;
-	if (!ready(targetFormat))
-		return makeError("pipelines are not ready", "eos.render");
+	const wgpu::RenderPipeline outputPipeline = pipelines_.get(outputPipelineKey(targetFormat));
+	if (!outputPipeline)
+		return makeError("output pipeline is not ready", "eos.render");
 	if (auto result = ensureObjectBuffer(static_cast<uint32_t>(renderItems_.size())); !result)
 		return result;
-
-	updateFrameData(scene, view, width, height);
+	if (auto result = updateFrameData(scene, view, width, height); !result)
+		return result;
 	frameGraph_.beginFrame();
 
 	const auto createTexture = [&](uint64_t key,
@@ -849,8 +851,6 @@ Result<void> Renderer::render(
 
 	frameGraph_.preserve(prepassNormal);
 	frameGraph_.preserve(prepassId);
-
-	const wgpu::RenderPipeline outputPipeline = pipelines_.get(outputPipelineKey(targetFormat));
 
 	frameGraph_.addPass("prepass")
 		.write(prepassDepth)
@@ -920,7 +920,12 @@ void Renderer::renderPrepass(
 		const Mesh& mesh = meshes_[batch.mesh];
 		if (!mesh.indexCount)
 			continue;
-		pass.SetPipeline(pipelines_.get(prepassPipelineKey(material.renderState)));
+		const wgpu::RenderPipeline prepassPipeline = pipelines_.get(prepassPipelineKey(material.renderState));
+		const wgpu::RenderPipeline colorPipeline =
+			pipelines_.get(materialPipelineKey(material.variant, material.renderState));
+		if (!prepassPipeline || !colorPipeline)
+			continue;
+		pass.SetPipeline(prepassPipeline);
 		pass.SetBindGroup(2, material.bindGroup);
 		pass.SetVertexBuffer(0, mesh.vertexBuffer);
 		pass.SetIndexBuffer(mesh.indexBuffer, wgpu::IndexFormat::Uint32);
@@ -966,7 +971,12 @@ void Renderer::renderForward(
 		const Mesh& mesh = meshes_[batch.mesh];
 		if (!mesh.indexCount)
 			continue;
-		pass.SetPipeline(pipelines_.get(materialPipelineKey(material.variant, material.renderState)));
+		const wgpu::RenderPipeline prepassPipeline = pipelines_.get(prepassPipelineKey(material.renderState));
+		const wgpu::RenderPipeline colorPipeline =
+			pipelines_.get(materialPipelineKey(material.variant, material.renderState));
+		if (!prepassPipeline || !colorPipeline)
+			continue;
+		pass.SetPipeline(colorPipeline);
 		pass.SetBindGroup(2, material.bindGroup);
 		pass.SetVertexBuffer(0, mesh.vertexBuffer);
 		pass.SetIndexBuffer(mesh.indexBuffer, wgpu::IndexFormat::Uint32);

@@ -32,6 +32,7 @@ struct Options {
 	float ev100 = 14.0f;
 	uint32_t tonemap = 1;
 	bool reloadMaterial = false;
+	std::string reloadMaterialPath = EOS_MATERIAL_JSON;
 };
 
 bool parseU32(std::string_view text, uint32_t& out) {
@@ -69,6 +70,9 @@ bool parseArgs(int argc, char** argv, Options& options) {
 				return false;
 		} else if (arg == "--reload-material") {
 			options.reloadMaterial = true;
+		} else if (arg == "--reload-material-path" && i + 1 < argc) {
+			options.reloadMaterial = true;
+			options.reloadMaterialPath = argv[++i];
 		} else {
 			std::fprintf(stderr, "unknown argument: %.*s\n", static_cast<int>(arg.size()), arg.data());
 			return false;
@@ -85,7 +89,8 @@ int main(int argc, char** argv) {
 		std::fprintf(
 			stderr,
 			"usage: eos_gltf_viewer_headless [--model FILE] [--output FILE] "
-			"[--width N] [--height N] [--ev EV100] [--tonemap N] [--reload-material]\n");
+			"[--width N] [--height N] [--ev EV100] [--tonemap N] "
+			"[--reload-material] [--reload-material-path FILE]\n");
 		return 2;
 	}
 
@@ -162,7 +167,7 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 	if (options.reloadMaterial) {
-		if (auto result = renderer.reloadMaterialFromFile(EOS_MATERIAL_JSON); !result) {
+		if (auto result = renderer.reloadMaterialFromFile(options.reloadMaterialPath); !result) {
 			std::fprintf(stderr, "material reload failed: %s\n", result.error().message.c_str());
 			return 1;
 		}

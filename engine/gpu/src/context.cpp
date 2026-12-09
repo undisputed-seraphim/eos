@@ -330,8 +330,9 @@ void Context::reset() {
 		callbacks_ = nullptr;
 	}
 
-	// The queue must go before the device, and external device holders
-	// (renderers, surface configurations) must be released by the caller first.
+	// The queue must go before the device, and external device/adapter/instance
+	// holders (renderers, surface configurations) must be released by the caller
+	// first: device callbacks carry a raw pointer into the retired state above.
 	queue_ = nullptr;
 	device_ = nullptr;
 	adapter_ = nullptr;

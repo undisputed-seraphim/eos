@@ -142,6 +142,23 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos-imgdiff)
     LABELS "image;native"
     TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME gltf_reload_changed_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_gltf_viewer_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/gltf_reload_front_${EOS_GOLDEN_BACKEND}_512.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/gltf_reload_changed_native.png
+      -DMATERIAL=${CMAKE_BINARY_DIR}/samples/01_lit_cube/shaders/lit_default/lit_default.json
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=512
+      -DHEIGHT=512
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_reload_test.cmake")
+
+  set_tests_properties(gltf_reload_changed_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
 endif()
 
 # Native-only synthetic scale scene: manager path plus instanced draw stats.
