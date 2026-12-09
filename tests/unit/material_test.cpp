@@ -108,6 +108,48 @@ BOOST_AUTO_TEST_CASE(parses_string_enums_and_binding_types) {
 	BOOST_CHECK_EQUAL(material->overrides[0].stage, "vertex");
 }
 
+BOOST_AUTO_TEST_CASE(shared_layouts_must_match) {
+	const auto makeBindings = [] {
+		std::vector<eos::material::BindingDesc> bindings;
+		const auto add = [&](uint32_t group, uint32_t binding, eos::material::BindingKind kind) {
+			eos::material::BindingDesc desc;
+			desc.group = group;
+			desc.binding = binding;
+			desc.kind = kind;
+			desc.visibility = 3;
+			desc.minBindingSize = kind == eos::material::BindingKind::UniformBuffer ? 16 : 0;
+			bindings.push_back(desc);
+		};
+		add(0, 0, eos::material::BindingKind::UniformBuffer);
+		add(2, 0, eos::material::BindingKind::UniformBuffer);
+		add(2, 1, eos::material::BindingKind::Texture);
+		add(2, 2, eos::material::BindingKind::Sampler);
+		add(3, 0, eos::material::BindingKind::StorageBuffer);
+		return bindings;
+	};
+
+	eos::material::MaterialDesc material;
+	material.name = "material";
+	material.bindings = makeBindings();
+	eos::material::MaterialDesc prepass;
+	prepass.name = "prepass";
+	prepass.bindings = makeBindings();
+
+	BOOST_CHECK(eos::material::validateSharedLayouts(material, prepass));
+
+	eos::material::BindingDesc extra;
+	extra.group = 2;
+	extra.binding = 3;
+	extra.kind = eos::material::BindingKind::Texture;
+	extra.visibility = 3;
+	prepass.bindings.push_back(extra);
+	BOOST_CHECK(!eos::material::validateSharedLayouts(material, prepass));
+
+	prepass.bindings = makeBindings();
+	prepass.bindings[0].visibility = 1;
+	BOOST_CHECK(!eos::material::validateSharedLayouts(material, prepass));
+}
+
 BOOST_AUTO_TEST_CASE(parameter_block) {
 	auto library = eos::material::Library::fromJson(kMaterialJson);
 	BOOST_REQUIRE(library);

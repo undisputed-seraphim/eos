@@ -82,6 +82,12 @@ private:
 	std::vector<MaterialDesc> materials_;
 };
 
+// Compares the reflected bindings shared by the material and prepass pipelines
+// (groups 0-3). The renderer uses the same bind-group objects in both passes, so
+// the two layouts must be group-equivalent even though each pack reflects its
+// own shader.
+[[nodiscard]] Result<void> validateSharedLayouts(const MaterialDesc& material, const MaterialDesc& prepass);
+
 // Typed view over a material's reflected parameter block. M1 copies values into
 // a CPU byte buffer; the renderer uploads it to the material UBO.
 class ParameterBlock {

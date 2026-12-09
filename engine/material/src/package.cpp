@@ -268,6 +268,44 @@ const MaterialDesc* Library::find(std::string_view name) const noexcept {
 	return nullptr;
 }
 
+Result<void> validateSharedLayouts(const MaterialDesc& material, const MaterialDesc& prepass) {
+	for (uint32_t group = 0; group < 4; ++group) {
+		std::vector<const BindingDesc*> left;
+		std::vector<const BindingDesc*> right;
+		for (const BindingDesc& binding : material.bindings) {
+			if (binding.group == group)
+				left.push_back(&binding);
+		}
+		for (const BindingDesc& binding : prepass.bindings) {
+			if (binding.group == group)
+				right.push_back(&binding);
+		}
+		const auto byBinding = [](const BindingDesc* a, const BindingDesc* b) { return a->binding < b->binding; };
+		std::sort(left.begin(), left.end(), byBinding);
+		std::sort(right.begin(), right.end(), byBinding);
+
+		if (left.size() != right.size()) {
+			return makeError(
+				"material '" + material.name + "' group " + std::to_string(group) + " does not match the prepass pack",
+				"eos.material");
+		}
+		for (size_t index = 0; index < left.size(); ++index) {
+			const BindingDesc& a = *left[index];
+			const BindingDesc& b = *right[index];
+			if (a.binding != b.binding || a.kind != b.kind || a.visibility != b.visibility ||
+				a.minBindingSize != b.minBindingSize || a.readOnly != b.readOnly || a.sampleType != b.sampleType ||
+				a.viewDimension != b.viewDimension || a.multisampled != b.multisampled ||
+				a.samplerType != b.samplerType) {
+				return makeError(
+					"material '" + material.name + "' group " + std::to_string(group) + " binding " +
+						std::to_string(a.binding) + " does not match the prepass pack",
+					"eos.material");
+			}
+		}
+	}
+	return {};
+}
+
 ParameterBlock::ParameterBlock(const MaterialDesc& material)
 	: material_(&material) {
 	size_t size = 0;

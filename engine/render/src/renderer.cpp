@@ -87,6 +87,15 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 	if (material_ == nullptr || output_ == nullptr || prepass_ == nullptr)
 		return makeError("material pack is missing a required material", "eos.render");
 	materialName_ = material_->name;
+	if (auto result = eos::material::validateSharedLayouts(*material_, *prepass_); !result)
+		return makeError(result.error().message, result.error().code);
+	if (material_->renderState.queue != 2000) {
+		EOS_LOG_WARN(
+			kLogger,
+			"material '{}' declares queue {}; M1 sorts by material/depth and consumes queues in M2",
+			material_->name,
+			material_->renderState.queue);
+	}
 
 	uint32_t variantCount = 0;
 	for (const eos::material::VariantDesc& variant : material_->variants)
@@ -338,7 +347,10 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 
 	MaterialInstance material;
 	material.variant = desc.variant;
-	material.cull = desc.doubleSided ? wgpu::CullMode::None : wgpu::CullMode::Back;
+	material.doubleSided = desc.doubleSided;
+	material.renderState = material_->renderState;
+	if (desc.doubleSided)
+		material.renderState.cull = wgpu::CullMode::None;
 	material.baseColor = desc.baseColor;
 	material.alphaCutoff = desc.alphaCutoff;
 	material.uniformSize = materialUniformSize(*material_);
@@ -398,7 +410,7 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 
 	if (auto result = requestMaterialPipeline(materials_.back()); !result)
 		return makeError(result.error().message, result.error().code);
-	if (auto result = requestPrepassPipeline(materials_.back().cull); !result)
+	if (auto result = requestPrepassPipeline(materials_.back().renderState); !result)
 		return makeError(result.error().message, result.error().code);
 
 	return MaterialHandle{static_cast<uint32_t>(materials_.size() - 1)};
@@ -485,12 +497,12 @@ Result<void> Renderer::setOverride(std::string_view name, double value) {
 		overrideValues_.emplace_back(std::string(name), value);
 
 	for (const MaterialInstance& material : materials_)
-		pipelines_.erase(materialPipelineKey(material.variant, material.cull));
+		pipelines_.erase(materialPipelineKey(material.variant, material.renderState));
 	return {};
 }
 
 Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material) {
-	const uint64_t key = materialPipelineKey(material.variant, material.cull);
+	const uint64_t key = materialPipelineKey(material.variant, material.renderState);
 	if (pipelines_.get(key) || pipelines_.pending(key))
 		return {};
 	if (pipelines_.failed(key))
@@ -558,8 +570,9 @@ Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material)
 
 	wgpu::DepthStencilState depth{};
 	depth.format = wgpu::TextureFormat::Depth32Float;
-	depth.depthWriteEnabled = true;
-	depth.depthCompare = wgpu::CompareFunction::Greater;
+	depth.depthWriteEnabled = material.renderState.depthWrite;
+	depth.depthCompare =
+		material.renderState.depthTest ? wgpu::CompareFunction::Greater : wgpu::CompareFunction::Always;
 
 	wgpu::RenderPipelineDescriptor descriptor{};
 	descriptor.label = "material pipeline";
@@ -574,7 +587,7 @@ Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material)
 	}
 	descriptor.primitive.topology = wgpu::PrimitiveTopology::TriangleList;
 	descriptor.primitive.frontFace = wgpu::FrontFace::CCW;
-	descriptor.primitive.cullMode = material.cull;
+	descriptor.primitive.cullMode = material.renderState.cull;
 	descriptor.depthStencil = &depth;
 	descriptor.multisample.count = 4;
 	descriptor.fragment = &fragment;
@@ -582,8 +595,8 @@ Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material)
 	return {};
 }
 
-Result<void> Renderer::requestPrepassPipeline(wgpu::CullMode cull) {
-	const uint64_t key = prepassPipelineKey(cull);
+Result<void> Renderer::requestPrepassPipeline(const eos::material::RenderState& state) {
+	const uint64_t key = prepassPipelineKey(state);
 	if (pipelines_.get(key) || pipelines_.pending(key))
 		return {};
 	if (pipelines_.failed(key))
@@ -618,8 +631,8 @@ Result<void> Renderer::requestPrepassPipeline(wgpu::CullMode cull) {
 
 	wgpu::DepthStencilState depth{};
 	depth.format = wgpu::TextureFormat::Depth32Float;
-	depth.depthWriteEnabled = true;
-	depth.depthCompare = wgpu::CompareFunction::Greater;
+	depth.depthWriteEnabled = state.depthWrite;
+	depth.depthCompare = state.depthTest ? wgpu::CompareFunction::Greater : wgpu::CompareFunction::Always;
 
 	wgpu::RenderPipelineDescriptor descriptor{};
 	descriptor.label = "prepass pipeline";
@@ -630,7 +643,7 @@ Result<void> Renderer::requestPrepassPipeline(wgpu::CullMode cull) {
 	descriptor.vertex.buffers = &vertexLayout;
 	descriptor.primitive.topology = wgpu::PrimitiveTopology::TriangleList;
 	descriptor.primitive.frontFace = wgpu::FrontFace::CCW;
-	descriptor.primitive.cullMode = cull;
+	descriptor.primitive.cullMode = state.cull;
 	descriptor.depthStencil = &depth;
 	descriptor.multisample.count = 1;
 	descriptor.fragment = &fragment;
@@ -674,7 +687,7 @@ Result<void> Renderer::requestAllPipelines(wgpu::TextureFormat format) {
 	for (const MaterialInstance& material : materials_) {
 		if (auto result = requestMaterialPipeline(material); !result)
 			return result;
-		if (auto result = requestPrepassPipeline(material.cull); !result)
+		if (auto result = requestPrepassPipeline(material.renderState); !result)
 			return result;
 	}
 	return {};
@@ -690,9 +703,9 @@ bool Renderer::ready(wgpu::TextureFormat targetFormat) const {
 	if (!initialized() || !pipelines_.get(outputPipelineKey(targetFormat)))
 		return false;
 	for (const MaterialInstance& material : materials_) {
-		if (!pipelines_.get(materialPipelineKey(material.variant, material.cull)))
+		if (!pipelines_.get(materialPipelineKey(material.variant, material.renderState)))
 			return false;
-		if (!pipelines_.get(prepassPipelineKey(material.cull)))
+		if (!pipelines_.get(prepassPipelineKey(material.renderState)))
 			return false;
 	}
 	return true;
@@ -907,7 +920,7 @@ void Renderer::renderPrepass(
 		const Mesh& mesh = meshes_[batch.mesh];
 		if (!mesh.indexCount)
 			continue;
-		pass.SetPipeline(pipelines_.get(prepassPipelineKey(material.cull)));
+		pass.SetPipeline(pipelines_.get(prepassPipelineKey(material.renderState)));
 		pass.SetBindGroup(2, material.bindGroup);
 		pass.SetVertexBuffer(0, mesh.vertexBuffer);
 		pass.SetIndexBuffer(mesh.indexBuffer, wgpu::IndexFormat::Uint32);
@@ -953,7 +966,7 @@ void Renderer::renderForward(
 		const Mesh& mesh = meshes_[batch.mesh];
 		if (!mesh.indexCount)
 			continue;
-		pass.SetPipeline(pipelines_.get(materialPipelineKey(material.variant, material.cull)));
+		pass.SetPipeline(pipelines_.get(materialPipelineKey(material.variant, material.renderState)));
 		pass.SetBindGroup(2, material.bindGroup);
 		pass.SetVertexBuffer(0, mesh.vertexBuffer);
 		pass.SetIndexBuffer(mesh.indexBuffer, wgpu::IndexFormat::Uint32);
@@ -1034,6 +1047,15 @@ Result<void> Renderer::reloadMaterial(std::string_view json) {
 		variantCount = std::max(variantCount, variant.key + 1);
 	if (variantCount == 0)
 		return makeError("reloaded pack has no variants", "eos.render");
+	if (auto result = eos::material::validateSharedLayouts(*material, *prepass_); !result)
+		return makeError(result.error().message, result.error().code);
+	if (material->renderState.queue != 2000) {
+		EOS_LOG_WARN(
+			kLogger,
+			"material '{}' declares queue {}; M1 sorts by material/depth and consumes queues in M2",
+			material->name,
+			material->renderState.queue);
+	}
 
 	std::vector<wgpu::ShaderModule> vertexModules(variantCount);
 	std::vector<wgpu::ShaderModule> fragmentModules(variantCount);
@@ -1115,17 +1137,26 @@ Result<void> Renderer::reloadMaterial(std::string_view json) {
 	materialPipelineLayout_ = pipelineLayout;
 
 	for (size_t index = 0; index < materials_.size(); ++index) {
-		materials_[index].uniformBuffer = uniforms[index];
-		materials_[index].uniformSize = uniformSize;
-		materials_[index].bindGroup = bindGroups[index];
-		if (auto result = uploadMaterialUniform(materials_[index]); !result)
-			return result;
+		MaterialInstance& instance = materials_[index];
+		const eos::material::RenderState oldState = instance.renderState;
 		for (uint32_t variant = 0; variant < materialVertexModules_.size(); ++variant)
-			pipelines_.erase(materialPipelineKey(variant, materials_[index].cull));
+			pipelines_.erase(materialPipelineKey(variant, oldState));
+		pipelines_.erase(prepassPipelineKey(oldState));
+
+		instance.uniformBuffer = uniforms[index];
+		instance.uniformSize = uniformSize;
+		instance.bindGroup = bindGroups[index];
+		instance.renderState = material_->renderState;
+		if (instance.doubleSided)
+			instance.renderState.cull = wgpu::CullMode::None;
+		if (auto result = uploadMaterialUniform(instance); !result)
+			return result;
 	}
 
 	for (const MaterialInstance& instance : materials_) {
 		if (auto result = requestMaterialPipeline(instance); !result)
+			return result;
+		if (auto result = requestPrepassPipeline(instance.renderState); !result)
 			return result;
 	}
 	return {};

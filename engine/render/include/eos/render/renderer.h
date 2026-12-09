@@ -130,7 +130,8 @@ private:
 
 	struct MaterialInstance {
 		uint32_t variant = 1;
-		wgpu::CullMode cull = wgpu::CullMode::Back;
+		eos::material::RenderState renderState;
+		bool doubleSided = false;
 		wgpu::Buffer uniformBuffer;
 		uint64_t uniformSize = 0;
 		wgpu::Texture texture;
@@ -151,18 +152,32 @@ private:
 		return kOutputPipelineBase + static_cast<uint64_t>(format);
 	}
 	[[nodiscard]] static uint32_t cullIndex(wgpu::CullMode cull) noexcept {
-		return cull == wgpu::CullMode::None ? 1u : 0u;
+		switch (cull) {
+		case wgpu::CullMode::None:
+			return 2;
+		case wgpu::CullMode::Front:
+			return 1;
+		case wgpu::CullMode::Back:
+		case wgpu::CullMode::Undefined:
+			break;
+		}
+		return 0;
 	}
-	[[nodiscard]] static uint64_t materialPipelineKey(uint32_t variant, wgpu::CullMode cull) noexcept {
-		return kMaterialPipelineBase + static_cast<uint64_t>(variant) * 4 + cullIndex(cull);
+	[[nodiscard]] static uint64_t renderStateKey(const eos::material::RenderState& state) noexcept {
+		return (static_cast<uint64_t>(cullIndex(state.cull)) << 2) | (state.depthTest ? 2u : 0u) |
+			   (state.depthWrite ? 1u : 0u);
 	}
-	[[nodiscard]] static uint64_t prepassPipelineKey(wgpu::CullMode cull) noexcept {
-		return kPrepassPipelineBase + cullIndex(cull);
+	[[nodiscard]] static uint64_t
+	materialPipelineKey(uint32_t variant, const eos::material::RenderState& state) noexcept {
+		return kMaterialPipelineBase + (static_cast<uint64_t>(variant) << 6) + renderStateKey(state);
+	}
+	[[nodiscard]] static uint64_t prepassPipelineKey(const eos::material::RenderState& state) noexcept {
+		return kPrepassPipelineBase + renderStateKey(state);
 	}
 
 	Result<void> requestOutputPipeline(wgpu::TextureFormat format);
 	Result<void> requestMaterialPipeline(const MaterialInstance& material);
-	Result<void> requestPrepassPipeline(wgpu::CullMode cull);
+	Result<void> requestPrepassPipeline(const eos::material::RenderState& state);
 	Result<void> requestAllPipelines(wgpu::TextureFormat format);
 	Result<void> createMaterialBindGroup(MaterialInstance& material);
 	Result<void> uploadMaterialUniform(const MaterialInstance& material);
