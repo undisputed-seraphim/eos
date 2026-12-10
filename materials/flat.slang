@@ -7,6 +7,10 @@ struct eosQueue {
     int value;
 };
 [__AttributeUsage(_AttributeTargets.Function)]
+struct eosPriority {
+    int value;
+};
+[__AttributeUsage(_AttributeTargets.Function)]
 struct eosCull {
     string value;
 };

@@ -89,6 +89,9 @@ struct OverrideDesc {
 	std::string name;
 	uint32_t id = 0;
 	std::string stage = "fragment";
+	// UINT32_MAX means the override applies to every pass or variant.
+	uint32_t pass = UINT32_MAX;
+	uint32_t variant = UINT32_MAX;
 };
 
 struct VariantDesc {

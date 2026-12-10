@@ -1,5 +1,6 @@
 #include <boost/test/unit_test.hpp>
 
+#include <cstring>
 #include <span>
 #include <string>
 #include <string_view>
@@ -7,6 +8,8 @@
 
 #include "eos/core/math.h"
 #include "eos/material/package.h"
+#include "eos/render/engine_layouts.h"
+#include "eos/render/renderer.h"
 
 namespace {
 
@@ -106,29 +109,6 @@ constexpr std::string_view kTypedJson = R"json({
     }
   ]
 })json";
-
-[[nodiscard]] std::vector<eos::material::LayoutBinding> engineGroup0() {
-	std::vector<eos::material::LayoutBinding> bindings;
-	eos::material::LayoutBinding view;
-	view.binding = 0;
-	view.kind = eos::material::BindingKind::UniformBuffer;
-	view.visibility = 3;
-	view.minBindingSize = 192;
-	bindings.push_back(view);
-	return bindings;
-}
-
-[[nodiscard]] std::vector<eos::material::LayoutBinding> engineGroup3() {
-	std::vector<eos::material::LayoutBinding> bindings;
-	eos::material::LayoutBinding objects;
-	objects.binding = 0;
-	objects.kind = eos::material::BindingKind::StorageBuffer;
-	objects.visibility = 3;
-	objects.readOnly = true;
-	objects.minBindingSize = 144;
-	bindings.push_back(objects);
-	return bindings;
-}
 
 BOOST_AUTO_TEST_SUITE(material_suite)
 
@@ -507,8 +487,8 @@ BOOST_AUTO_TEST_CASE(validates_engine_bindings_as_a_subset) {
 	add(0, 0, eos::material::BindingKind::UniformBuffer);
 	add(3, 0, eos::material::BindingKind::StorageBuffer);
 
-	const std::vector<eos::material::LayoutBinding> group0 = engineGroup0();
-	const std::vector<eos::material::LayoutBinding> group3 = engineGroup3();
+	const std::span<const eos::material::LayoutBinding> group0 = eos::render::engineGroup0Bindings();
+	const std::span<const eos::material::LayoutBinding> group3 = eos::render::engineGroup3Bindings();
 	BOOST_CHECK(eos::material::validateGroupLayout(material, 0, group0));
 	BOOST_CHECK(eos::material::validateGroupLayout(material, 3, group3));
 
@@ -535,7 +515,7 @@ BOOST_AUTO_TEST_CASE(validates_engine_bindings_as_a_subset) {
 
 	eos::material::MaterialDesc wrongVisibility = material;
 	wrongVisibility.bindings[0].visibility = 1;
-	std::vector<eos::material::LayoutBinding> fragmentOnly = group0;
+	std::vector<eos::material::LayoutBinding> fragmentOnly(group0.begin(), group0.end());
 	fragmentOnly[0].visibility = 2;
 	BOOST_CHECK(!eos::material::validateGroupLayout(wrongVisibility, 0, fragmentOnly));
 
@@ -576,6 +556,174 @@ BOOST_AUTO_TEST_CASE(parameter_block) {
 	BOOST_CHECK(block.set("baseColor", color));
 	BOOST_CHECK(!block.set("missing", color));
 	BOOST_CHECK_EQUAL(block.bytes().size(), 16u);
+}
+
+BOOST_AUTO_TEST_CASE(applies_toon_material_parameters_by_name) {
+	eos::material::MaterialDesc description;
+	description.name = "toon";
+	const auto add = [&](std::string_view name, uint32_t offset, uint32_t size) {
+		description.parameters.push_back({std::string(name), offset, size});
+	};
+	add("baseColor", 0, 16);
+	add("alphaCutoff", 16, 4);
+	add("shadingShift", 20, 4);
+	add("shadingToony", 24, 4);
+	add("specularIntensity", 28, 4);
+	add("shadeColor", 32, 16);
+	add("specularColor", 48, 16);
+	add("rimColor", 64, 16);
+	add("rimIntensity", 80, 4);
+	add("rimFresnelPower", 84, 4);
+	add("rimLift", 88, 4);
+	add("rimThreshold", 92, 4);
+	add("matcapColor", 96, 16);
+	add("matcapIntensity", 112, 4);
+	add("normalScale", 116, 4);
+	add("occlusionStrength", 120, 4);
+	add("nonPhysical", 124, 4);
+	add("emissive", 128, 16);
+	add("outlineColor", 144, 16);
+	add("outlineWidth", 160, 4);
+	add("rampMode", 164, 4);
+	add("rampSteps", 168, 4);
+	add("specularThreshold", 172, 4);
+	add("specularShininess", 176, 4);
+	add("hairIntensity", 180, 4);
+	add("hairShift", 184, 4);
+	add("hairColor", 192, 16);
+	add("keyLightNormalization", 208, 4);
+
+	eos::material::ParameterBlock block(description);
+	const auto& bytes = block.bytes();
+	const auto readVec = [&](std::string_view name) {
+		eos::math::Vec4f value{};
+		const eos::material::ParameterDesc* parameter = block.find(name);
+		BOOST_REQUIRE(parameter != nullptr);
+		std::memcpy(&value, bytes.data() + parameter->offset, sizeof(value));
+		return value;
+	};
+	const auto readFloat = [&](std::string_view name) {
+		float value = 0.0f;
+		const eos::material::ParameterDesc* parameter = block.find(name);
+		BOOST_REQUIRE(parameter != nullptr);
+		std::memcpy(&value, bytes.data() + parameter->offset, sizeof(value));
+		return value;
+	};
+
+	eos::render::MaterialDesc values;
+	values.baseColor = {0.1f, 0.2f, 0.3f, 0.4f};
+	values.alphaCutoff = 0.35f;
+	values.shadeColor = {0.05f, 0.06f, 0.07f, 1.0f};
+	values.shadingShift = 0.15f;
+	values.shadingToony = 0.85f;
+	values.specularColor = {0.9f, 0.8f, 0.7f, 1.0f};
+	values.specularIntensity = 0.75f;
+	values.specularThreshold = 0.4f;
+	values.specularShininess = 24.0f;
+	values.rimColor = {0.2f, 0.8f, 0.9f, 1.0f};
+	values.rimIntensity = 0.65f;
+	values.rimFresnelPower = 2.5f;
+	values.rimLift = 0.1f;
+	values.rimThreshold = 0.3f;
+	values.matcapColor = {0.3f, 0.4f, 0.5f, 1.0f};
+	values.matcapIntensity = 0.55f;
+	values.normalScale = 1.5f;
+	values.occlusionStrength = 0.7f;
+	values.nonPhysical = true;
+	values.emissive = {1.0f, 0.5f, 0.25f, 1.0f};
+	values.outlineColor = {0.01f, 0.02f, 0.03f, 1.0f};
+	values.outlineWidth = 0.02f;
+	values.rampTexture = true;
+	values.rampSteps = 4.0f;
+	values.hairColor = {1.0f, 0.75f, 0.25f, 1.0f};
+	values.hairIntensity = 0.45f;
+	values.hairShift = 12.0f;
+	values.keyLightNormalization = true;
+
+	eos::render::applyMaterialParameters(values, block);
+
+	BOOST_CHECK(readVec("baseColor") == values.baseColor);
+	BOOST_CHECK_CLOSE(readFloat("alphaCutoff"), values.alphaCutoff, 0.001f);
+	BOOST_CHECK(readVec("shadeColor") == values.shadeColor);
+	BOOST_CHECK_CLOSE(readFloat("shadingShift"), values.shadingShift, 0.001f);
+	BOOST_CHECK_CLOSE(readFloat("shadingToony"), values.shadingToony, 0.001f);
+	BOOST_CHECK(readVec("specularColor") == values.specularColor);
+	BOOST_CHECK_CLOSE(readFloat("specularIntensity"), values.specularIntensity, 0.001f);
+	BOOST_CHECK_CLOSE(readFloat("specularThreshold"), values.specularThreshold, 0.001f);
+	BOOST_CHECK_CLOSE(readFloat("specularShininess"), values.specularShininess, 0.001f);
+	BOOST_CHECK(readVec("rimColor") == values.rimColor);
+	BOOST_CHECK_CLOSE(readFloat("rimIntensity"), values.rimIntensity, 0.001f);
+	BOOST_CHECK_CLOSE(readFloat("rimFresnelPower"), values.rimFresnelPower, 0.001f);
+	BOOST_CHECK_CLOSE(readFloat("rimLift"), values.rimLift, 0.001f);
+	BOOST_CHECK_CLOSE(readFloat("rimThreshold"), values.rimThreshold, 0.001f);
+	BOOST_CHECK(readVec("matcapColor") == values.matcapColor);
+	BOOST_CHECK_CLOSE(readFloat("matcapIntensity"), values.matcapIntensity, 0.001f);
+	BOOST_CHECK_CLOSE(readFloat("normalScale"), values.normalScale, 0.001f);
+	BOOST_CHECK_CLOSE(readFloat("occlusionStrength"), values.occlusionStrength, 0.001f);
+	BOOST_CHECK_CLOSE(readFloat("nonPhysical"), 1.0f, 0.001f);
+	BOOST_CHECK(readVec("emissive") == values.emissive);
+	BOOST_CHECK(readVec("outlineColor") == values.outlineColor);
+	BOOST_CHECK_CLOSE(readFloat("outlineWidth"), values.outlineWidth, 0.001f);
+	BOOST_CHECK_CLOSE(readFloat("rampMode"), 1.0f, 0.001f);
+	BOOST_CHECK_CLOSE(readFloat("rampSteps"), values.rampSteps, 0.001f);
+	BOOST_CHECK(readVec("hairColor") == values.hairColor);
+	BOOST_CHECK_CLOSE(readFloat("hairIntensity"), values.hairIntensity, 0.001f);
+	BOOST_CHECK_CLOSE(readFloat("hairShift"), values.hairShift, 0.001f);
+	BOOST_CHECK_CLOSE(readFloat("keyLightNormalization"), 1.0f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(parses_multi_pass_overrides) {
+	constexpr std::string_view json = R"json({
+  "materials": [{
+    "name": "m",
+    "overrides": [
+      {"name": "kA", "id": 1, "stage": "fragment", "pass": 0, "variant": 2},
+      {"name": "kB", "id": 2, "stage": "vertex", "pass": 1}
+    ],
+    "passes": [
+      {"name": "main", "kind": "forward", "variants": [{"key": 2, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]},
+      {"name": "prepass", "kind": "prepass", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]}
+    ]
+  }]
+})json";
+	auto library = eos::material::Library::fromJson(json);
+	BOOST_REQUIRE(library);
+	const eos::material::MaterialDesc* material = library->find("m");
+	BOOST_REQUIRE(material != nullptr);
+	BOOST_REQUIRE_EQUAL(material->overrides.size(), 2u);
+	BOOST_CHECK_EQUAL(material->overrides[0].pass, 0u);
+	BOOST_CHECK_EQUAL(material->overrides[0].variant, 2u);
+	BOOST_CHECK_EQUAL(material->overrides[1].pass, 1u);
+	BOOST_CHECK_EQUAL(material->overrides[1].variant, UINT32_MAX);
+	BOOST_CHECK(material->findForwardPass() != nullptr);
+	BOOST_CHECK(material->findPass(eos::material::PassKind::Prepass) != nullptr);
+}
+
+BOOST_AUTO_TEST_CASE(shared_prepass_layout_matches_engine_table) {
+	const std::span<const eos::material::LayoutBinding> group2 = eos::render::prepassGroup2Bindings();
+	BOOST_REQUIRE_EQUAL(group2.size(), 3u);
+	BOOST_CHECK_EQUAL(group2[0].binding, 0u);
+	BOOST_CHECK_EQUAL(group2[1].binding, 1u);
+	BOOST_CHECK_EQUAL(group2[2].binding, 2u);
+
+	eos::material::MaterialDesc material;
+	material.name = "prepass_compatible";
+	material.bindings.push_back(
+		{.name = "params",
+		 .group = 2,
+		 .binding = 0,
+		 .kind = eos::material::BindingKind::UniformBuffer,
+		 .minBindingSize = 32,
+		 .visibility = 2});
+	material.bindings.push_back(
+		{.name = "albedoTex", .group = 2, .binding = 1, .kind = eos::material::BindingKind::Texture, .visibility = 2});
+	material.bindings.push_back(
+		{.name = "albedoSampler",
+		 .group = 2,
+		 .binding = 2,
+		 .kind = eos::material::BindingKind::Sampler,
+		 .visibility = 2});
+	BOOST_CHECK(eos::material::validateGroupLayout(material, 2, group2));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

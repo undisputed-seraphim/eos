@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "eos/core/log.h"
+#include "eos/render/engine_layouts.h"
 
 namespace eos::render {
 namespace {
@@ -53,32 +54,6 @@ createBuffer(const wgpu::Device& device, uint64_t size, wgpu::BufferUsage usage,
 	if (!buffer)
 		return makeError("failed to create buffer", "eos.render");
 	return buffer;
-}
-
-constexpr uint32_t kVertexFragmentStage =
-	static_cast<uint32_t>(wgpu::ShaderStage::Vertex) | static_cast<uint32_t>(wgpu::ShaderStage::Fragment);
-
-[[nodiscard]] std::vector<eos::material::LayoutBinding> engineGroup0Bindings() {
-	std::vector<eos::material::LayoutBinding> bindings;
-	eos::material::LayoutBinding view;
-	view.binding = 0;
-	view.kind = eos::material::BindingKind::UniformBuffer;
-	view.visibility = kVertexFragmentStage;
-	view.minBindingSize = sizeof(ViewParams);
-	bindings.push_back(view);
-	return bindings;
-}
-
-[[nodiscard]] std::vector<eos::material::LayoutBinding> engineGroup3Bindings() {
-	std::vector<eos::material::LayoutBinding> bindings;
-	eos::material::LayoutBinding objects;
-	objects.binding = 0;
-	objects.kind = eos::material::BindingKind::StorageBuffer;
-	objects.visibility = kVertexFragmentStage;
-	objects.readOnly = true;
-	objects.minBindingSize = sizeof(ObjectData);
-	bindings.push_back(objects);
-	return bindings;
 }
 
 [[nodiscard]] bool isDefaultStencil(const eos::material::StencilState& stencil) noexcept {
@@ -194,6 +169,42 @@ validatePrepassResources(const eos::material::MaterialDesc& material, const eos:
 
 } // namespace
 
+void applyMaterialParameters(const MaterialDesc& description, eos::material::ParameterBlock& parameters) {
+	const auto set = [&](std::string_view name, const auto& value) {
+		if (parameters.find(name) != nullptr)
+			(void)parameters.set(name, value);
+	};
+
+	set("baseColor", description.baseColor);
+	set("alphaCutoff", description.alphaCutoff);
+	set("shadeColor", description.shadeColor);
+	set("shadingShift", description.shadingShift);
+	set("shadingToony", description.shadingToony);
+	set("specularColor", description.specularColor);
+	set("specularIntensity", description.specularIntensity);
+	set("specularThreshold", description.specularThreshold);
+	set("specularShininess", description.specularShininess);
+	set("rimColor", description.rimColor);
+	set("rimIntensity", description.rimIntensity);
+	set("rimFresnelPower", description.rimFresnelPower);
+	set("rimLift", description.rimLift);
+	set("rimThreshold", description.rimThreshold);
+	set("matcapColor", description.matcapColor);
+	set("matcapIntensity", description.matcapIntensity);
+	set("normalScale", description.normalScale);
+	set("occlusionStrength", description.occlusionStrength);
+	set("nonPhysical", description.nonPhysical ? 1.0f : 0.0f);
+	set("emissive", description.emissive);
+	set("hairColor", description.hairColor);
+	set("hairIntensity", description.hairIntensity);
+	set("hairShift", description.hairShift);
+	set("rampMode", description.rampTexture ? 1.0f : 0.0f);
+	set("rampSteps", description.rampSteps);
+	set("keyLightNormalization", description.keyLightNormalization ? 1.0f : 0.0f);
+	set("outlineColor", description.outlineColor);
+	set("outlineWidth", description.outlineWidth);
+}
+
 Result<void> Renderer::initialize(const gpu::Context& context, const RendererConfig& config) {
 	if (!context.ready())
 		return makeError("cannot initialize a renderer without a ready context", "eos.render");
@@ -230,8 +241,8 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 	if (auto result = createEngineLayouts(); !result)
 		return result;
 
-	const std::vector<eos::material::LayoutBinding> group0 = engineGroup0Bindings();
-	const std::vector<eos::material::LayoutBinding> group3 = engineGroup3Bindings();
+	const std::span<const eos::material::LayoutBinding> group0 = engineGroup0Bindings();
+	const std::span<const eos::material::LayoutBinding> group3 = engineGroup3Bindings();
 	const std::span<const eos::material::LayoutBinding> empty;
 	if (auto result = eos::material::validateGroupLayout(*prepass_, 0, group0); !result)
 		return result;
@@ -398,8 +409,8 @@ Result<void> Renderer::createEngineLayouts() {
 }
 
 Result<void> Renderer::loadMaterialPacks(const RendererConfig& config) {
-	const std::vector<eos::material::LayoutBinding> group0 = engineGroup0Bindings();
-	const std::vector<eos::material::LayoutBinding> group3 = engineGroup3Bindings();
+	const std::span<const eos::material::LayoutBinding> group0 = engineGroup0Bindings();
+	const std::span<const eos::material::LayoutBinding> group3 = engineGroup3Bindings();
 	const std::span<const eos::material::LayoutBinding> empty;
 
 	for (const MaterialPackSource& source : config.materialPacks) {
@@ -689,10 +700,7 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 	}
 	{
 		eos::material::ParameterBlock parameters(*definition.desc);
-		if (parameters.find("baseColor") != nullptr)
-			parameters.set("baseColor", desc.baseColor);
-		if (parameters.find("alphaCutoff") != nullptr)
-			parameters.set("alphaCutoff", desc.alphaCutoff);
+		applyMaterialParameters(desc, parameters);
 		material.parameters = parameters.bytes();
 	}
 
@@ -717,10 +725,12 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 			std::find_if(material.textures.begin(), material.textures.end(), [&](const TextureResource& resource) {
 				return resource.name == binding.name;
 			});
-		if (found == material.textures.end()) {
-			return makeError(
-				"material definition '" + definition.name + "' requires texture '" + binding.name + "'", "eos.render");
-		}
+		if (found != material.textures.end())
+			continue;
+		auto defaulted = ensureDefaultTexture(binding.name);
+		if (!defaulted)
+			return makeError(defaulted.error().message, defaulted.error().code);
+		material.textures.push_back(**defaulted);
 	}
 
 	for (const MaterialSampler& sampler : desc.samplers) {
@@ -747,7 +757,7 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 			});
 		if (found != material.samplers.end())
 			continue;
-		auto created = getDefaultSampler(binding.samplerType);
+		auto created = getDefaultSampler(binding.name, binding.samplerType);
 		if (!created)
 			return makeError(created.error().message, created.error().code);
 		material.samplers.push_back({binding.name, *created});
@@ -861,11 +871,59 @@ Result<wgpu::Sampler> Renderer::getSampler(const MaterialSampler& sampler, wgpu:
 	return created;
 }
 
-Result<wgpu::Sampler> Renderer::getDefaultSampler(wgpu::SamplerBindingType type) {
+Result<wgpu::Sampler> Renderer::getDefaultSampler(std::string_view name, wgpu::SamplerBindingType type) {
 	MaterialSampler sampler;
+	if (name == "rampSampler") {
+		sampler.addressU = wgpu::AddressMode::ClampToEdge;
+		sampler.addressV = wgpu::AddressMode::ClampToEdge;
+		sampler.addressW = wgpu::AddressMode::ClampToEdge;
+		sampler.magFilter = wgpu::FilterMode::Nearest;
+		sampler.minFilter = wgpu::FilterMode::Nearest;
+		sampler.mipmapFilter = wgpu::MipmapFilterMode::Nearest;
+	}
 	if (type == wgpu::SamplerBindingType::Comparison)
 		sampler.compare = wgpu::CompareFunction::LessEqual;
 	return getSampler(sampler, type);
+}
+
+Result<const Renderer::TextureResource*> Renderer::ensureDefaultTexture(std::string_view name) {
+	for (const TextureResource& texture : defaultTextures_) {
+		if (texture.name == name)
+			return &texture;
+	}
+
+	std::vector<uint8_t> pixels;
+	uint32_t width = 1;
+	uint32_t height = 1;
+	bool srgb = false;
+	if (name == "normalTex") {
+		pixels = {128, 128, 255, 255};
+	} else if (name == "emissiveTex") {
+		pixels = {0, 0, 0, 255};
+	} else if (name == "albedoTex" || name == "matcapTex" || name == "occlusionTex") {
+		pixels = {255, 255, 255, 255};
+	} else if (name == "rampTex") {
+		width = 64;
+		pixels.resize(static_cast<size_t>(width) * 4);
+		for (uint32_t index = 0; index < width; ++index) {
+			const uint8_t value = index < width / 3 ? 0 : (index < 2 * width / 3 ? 128 : 255);
+			const size_t offset = static_cast<size_t>(index) * 4;
+			pixels[offset + 0] = value;
+			pixels[offset + 1] = value;
+			pixels[offset + 2] = value;
+			pixels[offset + 3] = 255;
+		}
+	} else {
+		return makeError("material requires unsupported default texture '" + std::string(name) + "'", "eos.render");
+	}
+
+	const TextureLevelView level{pixels.data(), width, height};
+	const MaterialTexture texture{name, std::span<const TextureLevelView>(&level, 1), srgb};
+	TextureResource resource;
+	if (auto result = createTexture(texture, resource); !result)
+		return makeError(result.error().message, result.error().code);
+	defaultTextures_.push_back(std::move(resource));
+	return &defaultTextures_.back();
 }
 
 Result<void> Renderer::uploadMaterialUniform(const MaterialInstance& material) {
@@ -934,29 +992,37 @@ Result<wgpu::BindGroup> Renderer::createBindGroup(
 	return bindGroup;
 }
 
-Result<void> Renderer::bindMaterial(MaterialInstance& material) {
-	if (material.definition >= definitions_.size())
-		return makeError("material instance has no definition", "eos.render");
-	MaterialDefinition& definition = definitions_[material.definition];
-	auto bindGroup = createBindGroup(definition.materialLayout, *definition.desc, 2, material, "material bind group");
-	if (!bindGroup)
-		return makeError(bindGroup.error().message, bindGroup.error().code);
-	material.bindGroup = *bindGroup;
+Result<void> Renderer::buildMaterialBindGroups(
+	const MaterialDefinition& definition,
+	const MaterialInstance& material,
+	wgpu::BindGroup& bindGroup,
+	wgpu::BindGroup& prepassBindGroup) {
+	auto created = createBindGroup(definition.materialLayout, *definition.desc, 2, material, "material bind group");
+	if (!created)
+		return makeError(created.error().message, created.error().code);
+	bindGroup = *created;
 
 	if (!prepassEligible(material)) {
-		material.prepassBindGroup = {};
+		prepassBindGroup = {};
 		return {};
 	}
 	if (prepassPass(definition) != nullptr) {
-		material.prepassBindGroup = material.bindGroup;
+		prepassBindGroup = bindGroup;
 	} else {
-		auto prepassBindGroup =
+		auto createdPrepass =
 			createBindGroup(prepassMaterialLayout_, *prepass_, 2, material, "prepass material bind group");
-		if (!prepassBindGroup)
-			return makeError(prepassBindGroup.error().message, prepassBindGroup.error().code);
-		material.prepassBindGroup = *prepassBindGroup;
+		if (!createdPrepass)
+			return makeError(createdPrepass.error().message, createdPrepass.error().code);
+		prepassBindGroup = *createdPrepass;
 	}
 	return {};
+}
+
+Result<void> Renderer::bindMaterial(MaterialInstance& material) {
+	if (material.definition >= definitions_.size())
+		return makeError("material instance has no definition", "eos.render");
+	return buildMaterialBindGroups(
+		definitions_[material.definition], material, material.bindGroup, material.prepassBindGroup);
 }
 
 Result<void>
@@ -1115,6 +1181,10 @@ Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material)
 	vertexKeys.reserve(definition.desc->overrides.size());
 	fragmentKeys.reserve(definition.desc->overrides.size());
 	for (const eos::material::OverrideDesc& override : definition.desc->overrides) {
+		if (override.pass != UINT32_MAX && override.pass != forwardIndex)
+			continue;
+		if (override.variant != UINT32_MAX && override.variant != material.variant)
+			continue;
 		const auto value = std::find_if(overrideValues_.begin(), overrideValues_.end(), [&](const auto& entry) {
 			return entry.first == override.name;
 		});
@@ -1235,6 +1305,46 @@ Result<void> Renderer::requestPrepassPipeline(const MaterialInstance& material) 
 	fragment.targetCount = 2;
 	fragment.targets = targets;
 
+	std::vector<std::string> vertexKeys;
+	std::vector<std::string> fragmentKeys;
+	std::vector<wgpu::ConstantEntry> vertexConstants;
+	std::vector<wgpu::ConstantEntry> fragmentConstants;
+	if (usesDefinitionPass) {
+		vertexKeys.reserve(definition.desc->overrides.size());
+		fragmentKeys.reserve(definition.desc->overrides.size());
+		for (const eos::material::OverrideDesc& override : definition.desc->overrides) {
+			if (override.pass != UINT32_MAX && override.pass != index)
+				continue;
+			if (override.variant != UINT32_MAX && override.variant != material.variant)
+				continue;
+			const auto value = std::find_if(overrideValues_.begin(), overrideValues_.end(), [&](const auto& entry) {
+				return entry.first == override.name;
+			});
+			if (value == overrideValues_.end())
+				continue;
+			const bool inVertex = override.stage == "vertex" || override.stage == "both";
+			const bool inFragment = override.stage == "fragment" || override.stage == "both";
+			if (inVertex) {
+				vertexKeys.push_back(std::to_string(override.id));
+				wgpu::ConstantEntry entry{};
+				entry.key = std::string_view(vertexKeys.back());
+				entry.value = value->second;
+				vertexConstants.push_back(entry);
+			}
+			if (inFragment) {
+				fragmentKeys.push_back(std::to_string(override.id));
+				wgpu::ConstantEntry entry{};
+				entry.key = std::string_view(fragmentKeys.back());
+				entry.value = value->second;
+				fragmentConstants.push_back(entry);
+			}
+		}
+	}
+	if (!fragmentConstants.empty()) {
+		fragment.constantCount = static_cast<uint32_t>(fragmentConstants.size());
+		fragment.constants = fragmentConstants.data();
+	}
+
 	wgpu::DepthStencilState depth{};
 	depth.format = wgpu::TextureFormat::Depth32Float;
 	depth.depthWriteEnabled = material.prepassState.depthWrite;
@@ -1251,6 +1361,10 @@ Result<void> Renderer::requestPrepassPipeline(const MaterialInstance& material) 
 	descriptor.vertex.entryPoint = wgpu::StringView(variant->vertexEntry);
 	descriptor.vertex.bufferCount = 1;
 	descriptor.vertex.buffers = &vertexLayout;
+	if (!vertexConstants.empty()) {
+		descriptor.vertex.constantCount = static_cast<uint32_t>(vertexConstants.size());
+		descriptor.vertex.constants = vertexConstants.data();
+	}
 	descriptor.primitive.topology = wgpu::PrimitiveTopology::TriangleList;
 	descriptor.primitive.frontFace = wgpu::FrontFace::CCW;
 	descriptor.primitive.cullMode = material.prepassState.cull;
@@ -1783,8 +1897,8 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 	if (library->materials().size() != affected.size())
 		return makeError("hot reload cannot add or remove definitions; restart the renderer", "eos.render");
 
-	const std::vector<eos::material::LayoutBinding> group0 = engineGroup0Bindings();
-	const std::vector<eos::material::LayoutBinding> group3 = engineGroup3Bindings();
+	const std::span<const eos::material::LayoutBinding> group0 = engineGroup0Bindings();
+	const std::span<const eos::material::LayoutBinding> group3 = engineGroup3Bindings();
 	const std::span<const eos::material::LayoutBinding> empty;
 	for (const eos::material::MaterialDesc& material : library->materials()) {
 		if (auto result = eos::material::validateGroupLayout(material, 0, group0); !result)
@@ -1812,6 +1926,69 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 		pending.push_back({index, std::move(*rebuilt)});
 	}
 
+	std::vector<MaterialDefinition*> pendingByIndex(definitions_.size(), nullptr);
+	for (PendingDefinition& entry : pending)
+		pendingByIndex[entry.index] = &entry.definition;
+
+	struct PendingMaterial {
+		size_t index = 0;
+		eos::material::RenderState renderState;
+		eos::material::RenderState prepassState;
+		wgpu::BindGroup bindGroup;
+		wgpu::BindGroup prepassBindGroup;
+	};
+	std::vector<PendingMaterial> pendingMaterials;
+	for (size_t materialIndex = 0; materialIndex < materials_.size(); ++materialIndex) {
+		const MaterialInstance& material = materials_[materialIndex];
+		if (material.definition >= definitions_.size())
+			continue;
+		if (definitions_[material.definition].libraryIndex != libraryIndex)
+			continue;
+		const MaterialDefinition& definition = *pendingByIndex[material.definition];
+		const eos::material::PassDesc* forward = forwardPass(definition);
+		const eos::material::PassDesc* prepass = prepassPass(definition);
+		if (forward == nullptr)
+			return makeError("reloaded material has no forward pass", "eos.render");
+		if (forward->findVariant(material.variant) == nullptr)
+			return makeError("reloaded material is missing the requested variant", "eos.render");
+
+		MaterialInstance candidate = material;
+		candidate.renderState = forward->renderState;
+		if (candidate.overrideBlend) {
+			candidate.renderState.blend = candidate.blend;
+			if (candidate.blend != eos::material::BlendMode::Opaque) {
+				candidate.renderState.depthWrite = false;
+				candidate.renderState.depthTest = true;
+			}
+		}
+		candidate.prepassState = prepass != nullptr ? prepass->renderState : candidate.renderState;
+		if (candidate.overrideBlend) {
+			candidate.prepassState.blend = candidate.blend;
+			if (candidate.blend != eos::material::BlendMode::Opaque)
+				candidate.prepassState.depthWrite = false;
+		}
+		if (candidate.doubleSided) {
+			candidate.renderState.cull = wgpu::CullMode::None;
+			candidate.prepassState.cull = wgpu::CullMode::None;
+		}
+		if (!isDefaultStencil(candidate.renderState.stencil) || !isDefaultStencil(candidate.prepassState.stencil))
+			return makeError("stencil state requires a depth-stencil attachment", "eos.render");
+		if (prepass != nullptr && prepassEligible(candidate) && prepass->findVariant(candidate.variant) == nullptr)
+			return makeError("reloaded material is missing the requested prepass variant", "eos.render");
+
+		PendingMaterial entry;
+		entry.index = materialIndex;
+		entry.renderState = candidate.renderState;
+		entry.prepassState = candidate.prepassState;
+		if (auto result = buildMaterialBindGroups(definition, candidate, entry.bindGroup, entry.prepassBindGroup);
+			!result) {
+			return makeError(result.error().message, result.error().code);
+		}
+		pendingMaterials.push_back(entry);
+	}
+
+	// All replacement bind groups and states are ready; only now commit the
+	// definition swap so a mid-reload failure leaves the old set intact.
 	for (size_t index : affected) {
 		for (uint64_t key : definitions_[index].pipelineKeys)
 			pipelines_.erase(key);
@@ -1821,36 +1998,12 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 	for (PendingDefinition& entry : pending)
 		definitions_[entry.index] = std::move(entry.definition);
 
-	for (MaterialInstance& material : materials_) {
-		if (material.definition >= definitions_.size())
-			continue;
-		if (definitions_[material.definition].libraryIndex != libraryIndex)
-			continue;
-		const MaterialDefinition& definition = definitions_[material.definition];
-		const eos::material::PassDesc* forward = forwardPass(definition);
-		const eos::material::PassDesc* prepass = prepassPass(definition);
-		if (forward == nullptr)
-			return makeError("reloaded material has no forward pass", "eos.render");
-		material.renderState = forward->renderState;
-		if (material.overrideBlend) {
-			material.renderState.blend = material.blend;
-			if (material.blend != eos::material::BlendMode::Opaque) {
-				material.renderState.depthWrite = false;
-				material.renderState.depthTest = true;
-			}
-		}
-		material.prepassState = prepass != nullptr ? prepass->renderState : material.renderState;
-		if (material.overrideBlend) {
-			material.prepassState.blend = material.blend;
-			if (material.blend != eos::material::BlendMode::Opaque)
-				material.prepassState.depthWrite = false;
-		}
-		if (material.doubleSided) {
-			material.renderState.cull = wgpu::CullMode::None;
-			material.prepassState.cull = wgpu::CullMode::None;
-		}
-		if (auto result = bindMaterial(material); !result)
-			return result;
+	for (const PendingMaterial& entry : pendingMaterials) {
+		MaterialInstance& material = materials_[entry.index];
+		material.renderState = entry.renderState;
+		material.prepassState = entry.prepassState;
+		material.bindGroup = entry.bindGroup;
+		material.prepassBindGroup = entry.prepassBindGroup;
 		if (auto result = uploadMaterialUniform(material); !result)
 			return result;
 		if (auto result = requestMaterialPipeline(material); !result)
@@ -1882,6 +2035,7 @@ void Renderer::shutdown() {
 	hdrView_ = {};
 	hdrSampler_ = {};
 	samplerCache_.clear();
+	defaultTextures_.clear();
 	viewBuffer_ = {};
 	objectBuffer_ = {};
 	outputBuffer_ = {};

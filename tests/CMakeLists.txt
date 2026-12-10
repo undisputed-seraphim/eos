@@ -140,6 +140,35 @@ if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
     LABELS "image;native"
     TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME mtoon_cards_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/mtoon_cards_${EOS_GOLDEN_BACKEND}_512.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/mtoon_cards_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=512
+      -DHEIGHT=512
+      "-DEXTRA=--mtoon-cards --tonemap 0"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(mtoon_cards_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME mtoon_normalization_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DOUT=${CMAKE_BINARY_DIR}/tests/mtoon_normalization_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_invariance_test.cmake")
+  set_tests_properties(mtoon_normalization_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
 endif()
 
 if(TARGET eos_gltf_viewer_headless AND TARGET eos-imgdiff)
@@ -335,6 +364,22 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
         --multi-definition
         --out "${CMAKE_BINARY_DIR}/tests/multi_definition_web.png")
     set_tests_properties(multi_definition_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 180
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME mtoon_cards_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_lit_cube.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube/eos_lit_cube.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/mtoon_cards_chrome_512.png"
+        --mtoon
+        --tonemap 0
+        --out "${CMAKE_BINARY_DIR}/tests/mtoon_cards_web.png")
+    set_tests_properties(mtoon_cards_web PROPERTIES
       LABELS "image;web"
       TIMEOUT 180
       ENVIRONMENT "${_eos_web_test_env}"

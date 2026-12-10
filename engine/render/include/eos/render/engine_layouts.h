@@ -1,0 +1,72 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <span>
+
+#include "eos/material/package.h"
+
+namespace eos::render {
+
+inline constexpr uint32_t kVertexFragmentStage =
+	static_cast<uint32_t>(wgpu::ShaderStage::Vertex) | static_cast<uint32_t>(wgpu::ShaderStage::Fragment);
+inline constexpr uint32_t kFragmentStage = static_cast<uint32_t>(wgpu::ShaderStage::Fragment);
+
+// Engine-owned group 0: the view/shadow uniform block. Materials may use a
+// subset of this binding, but cannot change its kind, size or visibility.
+inline constexpr std::array<eos::material::LayoutBinding, 1> kEngineGroup0Bindings{{
+	{
+		.binding = 0,
+		.kind = eos::material::BindingKind::UniformBuffer,
+		.visibility = kVertexFragmentStage,
+		.minBindingSize = 192,
+	},
+}};
+
+// Engine-owned group 3: one ObjectData entry per instance.
+inline constexpr std::array<eos::material::LayoutBinding, 1> kEngineGroup3Bindings{{
+	{
+		.binding = 0,
+		.kind = eos::material::BindingKind::StorageBuffer,
+		.visibility = kVertexFragmentStage,
+		.readOnly = true,
+		.minBindingSize = 144,
+	},
+}};
+
+// Shared prepass group 2: the engine-owned prepass material contract.
+inline constexpr std::array<eos::material::LayoutBinding, 3> kPrepassGroup2Bindings{{
+	{
+		.binding = 0,
+		.kind = eos::material::BindingKind::UniformBuffer,
+		.visibility = kFragmentStage,
+		.minBindingSize = 32,
+	},
+	{
+		.binding = 1,
+		.kind = eos::material::BindingKind::Texture,
+		.visibility = kFragmentStage,
+		.sampleType = wgpu::TextureSampleType::Float,
+		.viewDimension = wgpu::TextureViewDimension::e2D,
+	},
+	{
+		.binding = 2,
+		.kind = eos::material::BindingKind::Sampler,
+		.visibility = kFragmentStage,
+		.samplerType = wgpu::SamplerBindingType::Filtering,
+	},
+}};
+
+[[nodiscard]] constexpr std::span<const eos::material::LayoutBinding> engineGroup0Bindings() noexcept {
+	return kEngineGroup0Bindings;
+}
+
+[[nodiscard]] constexpr std::span<const eos::material::LayoutBinding> engineGroup3Bindings() noexcept {
+	return kEngineGroup3Bindings;
+}
+
+[[nodiscard]] constexpr std::span<const eos::material::LayoutBinding> prepassGroup2Bindings() noexcept {
+	return kPrepassGroup2Bindings;
+}
+
+} // namespace eos::render

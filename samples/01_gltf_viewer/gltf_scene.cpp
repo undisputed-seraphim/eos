@@ -37,31 +37,54 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 	materials.reserve(asset.materials.size());
 	for (std::size_t materialIndex = 0; materialIndex < asset.materials.size(); ++materialIndex) {
 		const eos::assets::Material& source = asset.materials[materialIndex];
-		std::vector<eos::render::TextureLevelView> levels;
-		bool srgb = true;
-		if (source.baseColorTexture < asset.textures.size()) {
-			const eos::assets::Texture& texture = asset.textures[source.baseColorTexture];
-			srgb = texture.srgb;
+		std::vector<eos::render::TextureLevelView> baseLevels;
+		std::vector<eos::render::TextureLevelView> normalLevels;
+		std::vector<eos::render::TextureLevelView> emissiveLevels;
+		std::vector<eos::render::TextureLevelView> occlusionLevels;
+		std::vector<eos::render::MaterialTexture> textures;
+		const eos::render::TextureLevelView whiteEmissiveLevel{kWhite, 1, 1};
+
+		const auto addTexture = [&](std::string_view name,
+									uint32_t textureIndex,
+									bool srgb,
+									std::vector<eos::render::TextureLevelView>& levels) {
+			if (textureIndex >= asset.textures.size())
+				return;
+			const eos::assets::Texture& texture = asset.textures[textureIndex];
 			levels.reserve(texture.levels.size());
 			for (const eos::assets::TextureLevel& level : texture.levels)
 				levels.push_back({level.rgba8.data(), level.width, level.height});
-		} else {
-			levels.push_back({kWhite, 1, 1});
-		}
+			textures.push_back({name, levels, srgb});
+		};
 
-		const eos::render::MaterialTexture texture{
-			"albedoTex", std::span<const eos::render::TextureLevelView>(levels), srgb};
+		if (source.baseColorTexture < asset.textures.size()) {
+			addTexture("albedoTex", source.baseColorTexture, asset.textures[source.baseColorTexture].srgb, baseLevels);
+		}
+		addTexture("normalTex", source.normalTexture, false, normalLevels);
+		if (source.emissiveTexture < asset.textures.size()) {
+			addTexture("emissiveTex", source.emissiveTexture, true, emissiveLevels);
+		} else if (source.emissive.x > 0.0f || source.emissive.y > 0.0f || source.emissive.z > 0.0f) {
+			// A factor-only emissive material needs a white map so the factor
+			// reaches the shader; the default emissive map is black.
+			textures.push_back(
+				{"emissiveTex", std::span<const eos::render::TextureLevelView>(&whiteEmissiveLevel, 1), true});
+		}
+		addTexture("occlusionTex", source.occlusionTexture, false, occlusionLevels);
+
 		eos::render::MaterialDesc description;
 		description.definition = "lit_default";
 		description.variant = 1;
 		description.baseColor = source.baseColor;
 		description.alphaCutoff = source.alphaMode == eos::assets::AlphaMode::Mask ? source.alphaCutoff : 0.0f;
 		description.doubleSided = source.doubleSided;
+		description.emissive = {source.emissive, 1.0f};
+		description.normalScale = source.normalScale;
+		description.occlusionStrength = source.occlusionStrength;
 		if (source.alphaMode == eos::assets::AlphaMode::Blend) {
 			description.overrideBlend = true;
 			description.blend = eos::material::BlendMode::Alpha;
 		}
-		description.textures = std::span<const eos::render::MaterialTexture>(&texture, 1);
+		description.textures = std::span<const eos::render::MaterialTexture>(textures);
 		auto handle = renderer.addMaterial(description);
 		if (!handle)
 			return eos::makeError(handle.error().message, handle.error().code);

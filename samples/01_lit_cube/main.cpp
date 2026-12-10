@@ -56,6 +56,9 @@ EM_JS(int, eos_multi_material_param, (),
 EM_JS(int, eos_multi_definition_param, (),
       { return new URLSearchParams(location.search).has('multi_definition') ? 1 : 0; });
 
+EM_JS(int, eos_mtoon_cards_param, (),
+      { return new URLSearchParams(location.search).has('mtoon') ? 1 : 0; });
+
 EM_JS(void, eos_set_ready, (), { window.eosReady = true; });
 
 EM_JS(void, eos_publish_capture, (const unsigned char* data, int size), {
@@ -195,12 +198,14 @@ public:
 			const double gain = eos_gain_param();
 			const bool multiMaterial = eos_multi_material_param() != 0;
 			const bool multiDefinition = eos_multi_definition_param() != 0;
+			const bool mtoonCards = eos_mtoon_cards_param() != 0;
 #else
 			const uint32_t variant = 1;
 			const uint32_t tonemap = 1;
 			const double gain = 1.0;
 			const bool multiMaterial = false;
 			const bool multiDefinition = false;
+			const bool mtoonCards = false;
 #endif
 			eos::render::MaterialDesc opaque;
 			opaque.definition = "lit_default";
@@ -217,7 +222,24 @@ public:
 				return SDL_APP_FAILURE;
 			}
 
-			if (multiDefinition) {
+			if (mtoonCards) {
+				auto sphere = eos::samples::makeSphereMesh();
+				auto sphereMesh = renderer_.addMesh(sphere.vertices, sphere.indices);
+				if (!sphereMesh) {
+					std::fprintf(stderr, "sphere mesh setup failed: %s\n", sphereMesh.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				auto cards = eos::samples::createMToonCards(renderer_);
+				if (!cards) {
+					std::fprintf(stderr, "MToon card setup failed: %s\n", cards.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				std::vector<uint32_t> cardMaterials;
+				cardMaterials.reserve(cards->size());
+				for (const eos::render::MaterialHandle handle : *cards)
+					cardMaterials.push_back(handle.index);
+				eos::samples::configureMToonCardsScene(scene_, sphereMesh->index, cardMaterials);
+			} else if (multiDefinition) {
 				const uint8_t white[4] = {255, 255, 255, 255};
 				const eos::render::TextureLevelView whiteLevel{white, 1, 1};
 				const uint8_t tintPixels[2 * 2 * 4] = {

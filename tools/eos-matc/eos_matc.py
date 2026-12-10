@@ -48,9 +48,14 @@ def entry_point(reflection: dict) -> dict:
 
 
 def compile_stage(
-    args: argparse.Namespace, variant: int, entry: str, stage: str, out_dir: Path
+    args: argparse.Namespace,
+    pass_name: str,
+    variant: int,
+    entry: str,
+    stage: str,
+    out_dir: Path,
 ) -> tuple[str, dict]:
-    stem = f"{args.name}.{variant}.{stage}"
+    stem = f"{args.name}.{pass_name}.{variant}.{stage}"
     wgsl_path = out_dir / f"{stem}.wgsl"
     reflection_path = out_dir / f"{stem}.json"
     command = [
@@ -293,63 +298,117 @@ def write_header(path: Path, name: str, document: dict) -> None:
     write_atomic(path, content)
 
 
+PASS_KIND_ALIASES = {
+    "main": "forward",
+    "depth": "prepass",
+}
+PASS_KINDS = {"forward", "prepass", "shadow", "outline", "overlay", "custom"}
+
+
+def pass_specs(args: argparse.Namespace) -> list[tuple[str, str, str, str]]:
+    specs = args.passes
+    if not specs:
+        specs = [
+            f"{args.pass_name}:{args.pass_kind}:{args.vertex_entry}:{args.fragment_entry}"
+        ]
+
+    result: list[tuple[str, str, str, str]] = []
+    for spec in specs:
+        parts = [part.strip() for part in spec.split(":")]
+        if len(parts) != 4 or not all(parts):
+            raise MatcError(
+                f"invalid pass spec '{spec}'; expected name:kind:vertex-entry:fragment-entry"
+            )
+        name, kind, vertex_entry, fragment_entry = parts
+        kind = PASS_KIND_ALIASES.get(kind, kind)
+        if kind not in PASS_KINDS:
+            raise MatcError(f"unknown pass kind: {kind}")
+        result.append((name, kind, vertex_entry, fragment_entry))
+    return result
+
+
 def compile_pack(args: argparse.Namespace) -> None:
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     variants = max(1, args.variants)
-    variant_entries: list[dict] = []
+    specs = pass_specs(args)
     merged_bindings: dict[tuple[int, int], dict] = {}
     parameters: list[dict] = []
     overrides: list[dict] = []
-    render_state: dict = {}
+    passes: list[dict] = []
 
-    for variant in range(variants):
-        vertex_wgsl, vertex_reflection = compile_stage(
-            args, variant, args.vertex_entry, "vertex", out_dir
-        )
-        fragment_wgsl, fragment_reflection = compile_stage(
-            args, variant, args.fragment_entry, "fragment", out_dir
-        )
-        variant_entries.append(
+    for pass_index, (pass_name, pass_kind, vertex_entry, fragment_entry) in enumerate(specs):
+        variant_entries: list[dict] = []
+        render_state: dict = {}
+
+        for variant in range(variants):
+            vertex_wgsl, vertex_reflection = compile_stage(
+                args, pass_name, variant, vertex_entry, "vertex", out_dir
+            )
+            fragment_wgsl, fragment_reflection = compile_stage(
+                args, pass_name, variant, fragment_entry, "fragment", out_dir
+            )
+            variant_entries.append(
+                {
+                    "key": variant,
+                    "vertexEntry": vertex_entry,
+                    "fragmentEntry": fragment_entry,
+                    "vertexWgsl": vertex_wgsl,
+                    "fragmentWgsl": fragment_wgsl,
+                }
+            )
+
+            # Collect from both stages and every variant so a parameter or
+            # binding used only in the vertex stage or a non-default variant is
+            # not lost.
+            merge_bindings(merged_bindings, collect_bindings(vertex_reflection, 1))
+            merge_bindings(merged_bindings, collect_bindings(fragment_reflection, 2))
+            merge_parameters(parameters, collect_parameters(vertex_reflection))
+            merge_parameters(parameters, collect_parameters(fragment_reflection))
+
+            # Overrides are scoped to the pass and variant that actually
+            # declares them. The runtime filters by these fields when building
+            # pipelines.
+            pass_overrides: list[dict] = []
+            merge_overrides(pass_overrides, collect_overrides(vertex_reflection, "vertex", vertex_wgsl))
+            merge_overrides(pass_overrides, collect_overrides(fragment_reflection, "fragment", fragment_wgsl))
+            for override in pass_overrides:
+                override["pass"] = pass_index
+                override["variant"] = variant
+                overrides.append(override)
+
+            if variant == 0:
+                entry = entry_point(fragment_reflection)
+                queue = attribute(entry, "eosQueue") or [0]
+                priority = attribute(entry, "eosPriority") or [0]
+                cull = attribute(entry, "eosCull") or ["back"]
+                cull_value = str(cull[0]).lower()
+                if cull_value not in ("none", "front", "back"):
+                    raise MatcError(f"unknown eosCull value: {cull_value}")
+                depth_test = attribute(entry, "eosDepthTest") or [1]
+                depth_write = attribute(entry, "eosDepthWrite") or [1]
+                blend = attribute(entry, "eosBlend") or ["opaque"]
+                blend_value = str(blend[0]).lower()
+                if blend_value not in ("opaque", "alpha", "additive", "premultiplied"):
+                    raise MatcError(f"unknown eosBlend value: {blend_value}")
+                render_state = {
+                    "queue": int(queue[0]),
+                    "priority": int(priority[0]),
+                    "cull": cull_value,
+                    "depthTest": bool(depth_test[0]),
+                    "depthWrite": bool(depth_write[0]),
+                    "blend": blend_value,
+                }
+
+        passes.append(
             {
-                "key": variant,
-                "vertexEntry": args.vertex_entry,
-                "fragmentEntry": args.fragment_entry,
-                "vertexWgsl": vertex_wgsl,
-                "fragmentWgsl": fragment_wgsl,
+                "name": pass_name,
+                "kind": pass_kind,
+                "renderState": render_state,
+                "variants": variant_entries,
             }
         )
-
-        # Collect from both stages and every variant so a parameter or binding
-        # used only in the vertex stage or a non-default variant is not lost.
-        merge_bindings(merged_bindings, collect_bindings(vertex_reflection, 1))
-        merge_bindings(merged_bindings, collect_bindings(fragment_reflection, 2))
-        merge_parameters(parameters, collect_parameters(vertex_reflection))
-        merge_parameters(parameters, collect_parameters(fragment_reflection))
-        merge_overrides(overrides, collect_overrides(vertex_reflection, "vertex", vertex_wgsl))
-        merge_overrides(overrides, collect_overrides(fragment_reflection, "fragment", fragment_wgsl))
-
-        if variant == 0:
-            entry = entry_point(fragment_reflection)
-            queue = attribute(entry, "eosQueue") or [0]
-            cull = attribute(entry, "eosCull") or ["back"]
-            cull_value = str(cull[0]).lower()
-            if cull_value not in ("none", "front", "back"):
-                raise MatcError(f"unknown eosCull value: {cull_value}")
-            depth_test = attribute(entry, "eosDepthTest") or [1]
-            depth_write = attribute(entry, "eosDepthWrite") or [1]
-            blend = attribute(entry, "eosBlend") or ["opaque"]
-            blend_value = str(blend[0]).lower()
-            if blend_value not in ("opaque", "alpha", "additive", "premultiplied"):
-                raise MatcError(f"unknown eosBlend value: {blend_value}")
-            render_state = {
-                "queue": int(queue[0]),
-                "cull": cull_value,
-                "depthTest": bool(depth_test[0]),
-                "depthWrite": bool(depth_write[0]),
-                "blend": blend_value,
-            }
 
     bindings = sorted(merged_bindings.values(), key=lambda item: (item["group"], item["binding"]))
     document = {
@@ -357,14 +416,7 @@ def compile_pack(args: argparse.Namespace) -> None:
         "materials": [
             {
                 "name": args.name,
-                "passes": [
-                    {
-                        "name": args.pass_name,
-                        "kind": args.pass_kind,
-                        "renderState": render_state,
-                        "variants": variant_entries,
-                    }
-                ],
+                "passes": passes,
                 "bindings": bindings,
                 "parameters": parameters,
                 "overrides": overrides,
@@ -377,7 +429,7 @@ def compile_pack(args: argparse.Namespace) -> None:
     header_path = out_dir / f"{args.name}_material.h"
     write_header(header_path, args.name, document)
     print(
-        f"eos-matc: {args.name}: {variants} variant(s), "
+        f"eos-matc: {args.name}: {variants} variant(s), {len(specs)} pass(es), "
         f"{len(bindings)} bindings, {len(parameters)} parameters -> {out_dir}"
     )
 
@@ -414,6 +466,13 @@ def main() -> int:
     parser.add_argument("--fragment-entry", default="fsMain")
     parser.add_argument("--pass-name", default="main")
     parser.add_argument("--pass-kind", default="forward")
+    parser.add_argument(
+        "--pass",
+        dest="passes",
+        action="append",
+        default=[],
+        help="pass spec NAME:KIND:VERTEX_ENTRY:FRAGMENT_ENTRY (repeatable)",
+    )
     parser.add_argument("--include", dest="includes", action="append", default=[])
     parser.add_argument("--define", dest="defines", action="append", default=[])
     parser.add_argument("--watch", action="store_true")

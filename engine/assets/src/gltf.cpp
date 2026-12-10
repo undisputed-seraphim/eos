@@ -247,6 +247,18 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 			if (textureIndex < textureToAsset.size())
 				material.emissiveTexture = textureToAsset[textureIndex];
 		}
+		if (source.normal_texture.texture != nullptr) {
+			const size_t textureIndex = static_cast<size_t>(source.normal_texture.texture - data.textures);
+			if (textureIndex < textureToAsset.size())
+				material.normalTexture = textureToAsset[textureIndex];
+			material.normalScale = source.normal_texture.scale;
+		}
+		if (source.occlusion_texture.texture != nullptr) {
+			const size_t textureIndex = static_cast<size_t>(source.occlusion_texture.texture - data.textures);
+			if (textureIndex < textureToAsset.size())
+				material.occlusionTexture = textureToAsset[textureIndex];
+			material.occlusionStrength = source.occlusion_texture.scale;
+		}
 		asset.materials.push_back(std::move(material));
 	}
 

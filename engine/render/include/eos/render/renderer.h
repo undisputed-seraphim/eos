@@ -81,6 +81,36 @@ struct MaterialDesc {
 	eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
 	float alphaCutoff = 0.0f;
 	bool doubleSided = false;
+
+	// PBCel/MToon surface controls. Fields are applied by name, so definitions
+	// that only declare a subset ignore the rest.
+	eos::math::Vec4f shadeColor{0.0f, 0.0f, 0.0f, 1.0f};
+	float shadingShift = 0.0f;
+	float shadingToony = 1.0f;
+	eos::math::Vec4f specularColor{0.0f, 0.0f, 0.0f, 1.0f};
+	float specularIntensity = 0.0f;
+	float specularThreshold = 0.5f;
+	float specularShininess = 32.0f;
+	eos::math::Vec4f rimColor{0.0f, 0.0f, 0.0f, 1.0f};
+	float rimIntensity = 0.0f;
+	float rimFresnelPower = 3.0f;
+	float rimLift = 0.0f;
+	float rimThreshold = 0.2f;
+	eos::math::Vec4f matcapColor{1.0f, 1.0f, 1.0f, 1.0f};
+	float matcapIntensity = 0.0f;
+	float normalScale = 1.0f;
+	float occlusionStrength = 1.0f;
+	bool nonPhysical = false;
+	eos::math::Vec4f emissive{0.0f, 0.0f, 0.0f, 1.0f};
+	eos::math::Vec4f hairColor{0.0f, 0.0f, 0.0f, 1.0f};
+	float hairIntensity = 0.0f;
+	float hairShift = 8.0f;
+	bool rampTexture = false;
+	float rampSteps = 3.0f;
+	bool keyLightNormalization = false;
+	eos::math::Vec4f outlineColor{0.0f, 0.0f, 0.0f, 1.0f};
+	float outlineWidth = 0.0f;
+
 	// Runtime override for glTF alpha-mode BLEND and similar content. The
 	// material pack's per-pass state remains the default.
 	eos::material::BlendMode blend = eos::material::BlendMode::Opaque;
@@ -88,6 +118,10 @@ struct MaterialDesc {
 	std::span<const MaterialTexture> textures;
 	std::span<const MaterialSampler> samplers;
 };
+
+// Copies the fields above into a reflected parameter block by name. Parameters
+// absent from the material definition are skipped.
+void applyMaterialParameters(const MaterialDesc& description, eos::material::ParameterBlock& parameters);
 
 // Per-view overrides only. The active camera, light and ambient environment
 // live on Scene so a view cannot drift from the scene it renders.
@@ -285,9 +319,15 @@ private:
 		const MaterialInstance& material,
 		const char* label);
 	Result<wgpu::Sampler> getSampler(const MaterialSampler& sampler, wgpu::SamplerBindingType type);
-	Result<wgpu::Sampler> getDefaultSampler(wgpu::SamplerBindingType type);
+	Result<wgpu::Sampler> getDefaultSampler(std::string_view name, wgpu::SamplerBindingType type);
 	Result<void> createTexture(const MaterialTexture& texture, TextureResource& out);
+	Result<const TextureResource*> ensureDefaultTexture(std::string_view name);
 	Result<void> bindMaterial(MaterialInstance& material);
+	Result<void> buildMaterialBindGroups(
+		const MaterialDefinition& definition,
+		const MaterialInstance& material,
+		wgpu::BindGroup& bindGroup,
+		wgpu::BindGroup& prepassBindGroup);
 	Result<MaterialDefinition>
 	rebuildDefinition(const MaterialDefinition& definition, const eos::material::MaterialDesc& description);
 	Result<void> ensureHdrBindGroup(const wgpu::TextureView& view);
@@ -337,6 +377,7 @@ private:
 
 	wgpu::Sampler hdrSampler_;
 	std::vector<std::pair<SamplerKey, wgpu::Sampler>> samplerCache_;
+	std::vector<TextureResource> defaultTextures_;
 
 	wgpu::BindGroup viewBindGroup_;
 	wgpu::BindGroup objectBindGroup_;

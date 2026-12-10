@@ -28,6 +28,9 @@ struct Options {
 	double gain = 1.0;
 	bool multiMaterial = false;
 	bool multiDefinition = false;
+	bool mtoonCards = false;
+	bool mtoonNormalized = false;
+	float illuminance = 100000.0f;
 	std::string reloadMaterialPath;
 };
 
@@ -69,6 +72,15 @@ bool parseArgs(int argc, char** argv, Options& options) {
 			options.multiMaterial = true;
 		} else if (arg == "--multi-definition") {
 			options.multiDefinition = true;
+		} else if (arg == "--mtoon-cards") {
+			options.mtoonCards = true;
+		} else if (arg == "--mtoon-normalized") {
+			options.mtoonNormalized = true;
+		} else if (arg == "--illuminance" && i + 1 < argc) {
+			double value = 0.0;
+			if (!parseF64(argv[++i], value) || value < 0.0)
+				return false;
+			options.illuminance = static_cast<float>(value);
 		} else if (arg == "--reload-material-path" && i + 1 < argc) {
 			options.reloadMaterialPath = argv[++i];
 		} else {
@@ -88,7 +100,8 @@ int main(int argc, char** argv) {
 			stderr,
 			"usage: eos_lit_cube_headless [--output FILE] [--width N] [--height N] "
 			"[--variant N] [--tonemap N] [--gain F] [--multi-material] "
-			"[--multi-definition] [--reload-material-path FILE]\n");
+			"[--multi-definition] [--mtoon-cards] [--mtoon-normalized] "
+			"[--illuminance F] [--reload-material-path FILE]\n");
 		return 2;
 	}
 
@@ -153,7 +166,45 @@ int main(int argc, char** argv) {
 	}
 
 	eos::render::Scene scene;
-	if (options.multiDefinition) {
+	if (options.mtoonCards) {
+		auto sphere = eos::samples::makeSphereMesh();
+		auto sphereMesh = renderer.addMesh(sphere.vertices, sphere.indices);
+		if (!sphereMesh) {
+			std::fprintf(stderr, "sphere mesh setup failed: %s\n", sphereMesh.error().message.c_str());
+			return 1;
+		}
+		auto cards = eos::samples::createMToonCards(renderer);
+		if (!cards) {
+			std::fprintf(stderr, "MToon card setup failed: %s\n", cards.error().message.c_str());
+			return 1;
+		}
+		std::vector<uint32_t> cardMaterials;
+		cardMaterials.reserve(cards->size());
+		for (const eos::render::MaterialHandle handle : *cards)
+			cardMaterials.push_back(handle.index);
+		eos::samples::configureMToonCardsScene(scene, sphereMesh->index, cardMaterials);
+	} else if (options.mtoonNormalized) {
+		auto sphere = eos::samples::makeSphereMesh();
+		auto sphereMesh = renderer.addMesh(sphere.vertices, sphere.indices);
+		if (!sphereMesh) {
+			std::fprintf(stderr, "sphere mesh setup failed: %s\n", sphereMesh.error().message.c_str());
+			return 1;
+		}
+		eos::render::MaterialDesc normalized;
+		normalized.definition = "lit_mtoon";
+		normalized.variant = 0;
+		normalized.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
+		normalized.shadeColor = {0.12f, 0.05f, 0.2f, 1.0f};
+		normalized.shadingToony = 1.0f;
+		normalized.rampSteps = 3.0f;
+		normalized.keyLightNormalization = true;
+		auto material = renderer.addMaterial(normalized);
+		if (!material) {
+			std::fprintf(stderr, "normalized material setup failed: %s\n", material.error().message.c_str());
+			return 1;
+		}
+		eos::samples::configureSphereScene(scene, sphereMesh->index, material->index, options.illuminance);
+	} else if (options.multiDefinition) {
 		const uint8_t white[4] = {255, 255, 255, 255};
 		const eos::render::TextureLevelView whiteLevel{white, 1, 1};
 		const uint8_t tintPixels[2 * 2 * 4] = {
@@ -295,6 +346,14 @@ int main(int argc, char** argv) {
 		if (stats.draws != 5 || stats.instances != 4) {
 			std::fprintf(
 				stderr, "multi-definition stats mismatch: draws=%u instances=%u\n", stats.draws, stats.instances);
+			return 1;
+		}
+	}
+	if (options.mtoonCards) {
+		const eos::gpu::FrameStats& stats = renderer.stats();
+		if (stats.prepassDraws != 8 || stats.forwardDraws != 8) {
+			std::fprintf(
+				stderr, "MToon card stats mismatch: prepass=%u forward=%u\n", stats.prepassDraws, stats.forwardDraws);
 			return 1;
 		}
 	}

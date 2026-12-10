@@ -35,11 +35,31 @@ struct MaterialAssets {
 // Unit quad in the XY plane facing +Z.
 [[nodiscard]] MeshData makeQuadMesh();
 
+// UV sphere with smooth normals, used by the toon shading cards.
+[[nodiscard]] MeshData makeSphereMesh(uint32_t segments = 32, uint32_t rings = 16);
+
 // 16x16 grayscale checker, RGBA8.
 [[nodiscard]] std::vector<uint8_t> makeCheckerTexture();
 
 // 16x16 checker with alpha holes for the alpha-mask material.
 [[nodiscard]] std::vector<uint8_t> makeAlphaCheckerTexture();
+
+// Toon map/ramp card textures.
+[[nodiscard]] std::vector<uint8_t> makeRampTexture();
+[[nodiscard]] std::vector<uint8_t> makeNormalTexture();
+[[nodiscard]] std::vector<uint8_t> makeOcclusionTexture();
+[[nodiscard]] std::vector<uint8_t> makeEmissiveTexture();
+[[nodiscard]] std::vector<uint8_t> makeMatcapTexture();
+
+// Creates the MToon parameter cards. The renderer must already be initialized
+// and have loaded the lit_mtoon definition.
+[[nodiscard]] eos::Result<std::vector<eos::render::MaterialHandle>> createMToonCards(eos::render::Renderer& renderer);
+
+// Arranges the card materials in a 4x2 grid for capture.
+void configureMToonCardsScene(eos::render::Scene& scene, uint32_t mesh, std::span<const uint32_t> materials);
+
+// A single centred sphere, used by the key-light normalization test.
+void configureSphereScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material, float illuminance = 100000.0f);
 
 // Builds the lit-cube demo scene (fixed camera/light, one rotated cube).
 void configureCubeScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material);

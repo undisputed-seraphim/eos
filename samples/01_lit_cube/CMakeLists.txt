@@ -22,6 +22,13 @@ eos_add_shader_pack(lit_flat
   PASS_NAME main
   PASS_KIND forward
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
+eos_add_shader_pack(lit_mtoon
+  SOURCE "${CMAKE_SOURCE_DIR}/materials/mtoon.slang"
+  VARIANTS 1
+  PASSES
+    "main:forward:vsMain:fsMain"
+    "prepass:prepass:vsPrepass:fsPrepass"
+  INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
 
 add_library(eos_lit_cube_content STATIC
   sample_content.cpp)
@@ -32,14 +39,16 @@ target_include_directories(eos_lit_cube_content PUBLIC
   "${EOS_SHADER_lit_default_OUT_DIR}"
   "${EOS_SHADER_lit_output_OUT_DIR}"
   "${EOS_SHADER_lit_prepass_OUT_DIR}"
-  "${EOS_SHADER_lit_flat_OUT_DIR}")
+  "${EOS_SHADER_lit_flat_OUT_DIR}"
+  "${EOS_SHADER_lit_mtoon_OUT_DIR}")
 target_link_libraries(eos_lit_cube_content PUBLIC
   eos::render)
 add_dependencies(eos_lit_cube_content
   eos_shader_pack_lit_default
   eos_shader_pack_lit_output
   eos_shader_pack_lit_prepass
-  eos_shader_pack_lit_flat)
+  eos_shader_pack_lit_flat
+  eos_shader_pack_lit_mtoon)
 
 if(NOT EMSCRIPTEN)
   add_executable(eos_lit_cube_headless headless.cpp)

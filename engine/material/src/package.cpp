@@ -463,6 +463,14 @@ Result<Library> Library::fromJson(std::string_view json) {
 				override.stage = getString(overrideObject, "stage");
 				if (override.stage.empty())
 					override.stage = "fragment";
+				if (const boost::json::value* passValue = overrideObject.if_contains("pass");
+					passValue != nullptr && passValue->is_int64()) {
+					override.pass = static_cast<uint32_t>(passValue->as_int64());
+				}
+				if (const boost::json::value* variantValue = overrideObject.if_contains("variant");
+					variantValue != nullptr && variantValue->is_int64()) {
+					override.variant = static_cast<uint32_t>(variantValue->as_int64());
+				}
 				material.overrides.push_back(std::move(override));
 			}
 		}

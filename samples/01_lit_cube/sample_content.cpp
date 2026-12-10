@@ -1,9 +1,12 @@
 #include "sample_content.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 
 #include "lit_default_material.h"
 #include "lit_flat_material.h"
+#include "lit_mtoon_material.h"
 #include "lit_output_material.h"
 #include "lit_prepass_material.h"
 
@@ -55,6 +58,7 @@ namespace {
 constexpr MaterialPack kMaterialPacks[] = {
 	{"lit_default", eos::generated::kLitDefaultMaterialJson},
 	{"lit_flat", eos::generated::kLitFlatMaterialJson},
+	{"lit_mtoon", eos::generated::kLitMtoonMaterialJson},
 };
 
 } // namespace
@@ -83,6 +87,42 @@ MeshData makeQuadMesh() {
 		{{-0.5f, 0.5f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}},
 	};
 	mesh.indices = {0, 1, 2, 0, 2, 3};
+	return mesh;
+}
+
+MeshData makeSphereMesh(uint32_t segments, uint32_t rings) {
+	constexpr float kPi = 3.14159265358979323846f;
+	segments = std::max(segments, 3u);
+	rings = std::max(rings, 2u);
+	MeshData mesh;
+	mesh.vertices.reserve(static_cast<size_t>(rings + 1) * (segments + 1));
+	for (uint32_t ring = 0; ring <= rings; ++ring) {
+		const float v = static_cast<float>(ring) / static_cast<float>(rings);
+		const float theta = v * kPi;
+		const float y = std::cos(theta);
+		const float radius = std::sin(theta);
+		for (uint32_t segment = 0; segment <= segments; ++segment) {
+			const float u = static_cast<float>(segment) / static_cast<float>(segments);
+			const float phi = u * 2.0f * kPi;
+			const eos::math::Vec3f normal{radius * std::cos(phi), y, radius * std::sin(phi)};
+			mesh.vertices.push_back({normal, normal, {u, v}});
+		}
+	}
+	mesh.indices.reserve(static_cast<size_t>(rings) * segments * 6);
+	for (uint32_t ring = 0; ring < rings; ++ring) {
+		for (uint32_t segment = 0; segment < segments; ++segment) {
+			const uint32_t a = ring * (segments + 1) + segment;
+			const uint32_t b = a + 1;
+			const uint32_t c = a + segments + 1;
+			const uint32_t d = c + 1;
+			mesh.indices.push_back(a);
+			mesh.indices.push_back(b);
+			mesh.indices.push_back(c);
+			mesh.indices.push_back(b);
+			mesh.indices.push_back(d);
+			mesh.indices.push_back(c);
+		}
+	}
 	return mesh;
 }
 
@@ -117,6 +157,293 @@ std::vector<uint8_t> makeAlphaCheckerTexture() {
 		}
 	}
 	return pixels;
+}
+
+std::vector<uint8_t> makeRampTexture() {
+	constexpr uint32_t kWidth = 64;
+	std::vector<uint8_t> pixels(static_cast<size_t>(kWidth) * 4);
+	for (uint32_t x = 0; x < kWidth; ++x) {
+		const uint8_t value = x < kWidth / 3 ? 16 : (x < 2 * kWidth / 3 ? 128 : 255);
+		const size_t index = static_cast<size_t>(x) * 4;
+		pixels[index + 0] = value;
+		pixels[index + 1] = value;
+		pixels[index + 2] = value;
+		pixels[index + 3] = 255;
+	}
+	return pixels;
+}
+
+std::vector<uint8_t> makeNormalTexture() {
+	constexpr uint32_t kSize = 64;
+	constexpr float kPi = 3.14159265358979323846f;
+	const auto height = [](float x, float y) {
+		return 0.35f * std::sin(x * 2.0f * kPi / 8.0f) * std::sin(y * 2.0f * kPi / 8.0f);
+	};
+	std::vector<uint8_t> pixels(static_cast<size_t>(kSize) * kSize * 4);
+	for (uint32_t y = 0; y < kSize; ++y) {
+		for (uint32_t x = 0; x < kSize; ++x) {
+			const float dx = (height(static_cast<float>(x) + 1.0f, static_cast<float>(y)) -
+							  height(static_cast<float>(x) - 1.0f, static_cast<float>(y))) *
+							 0.5f;
+			const float dy = (height(static_cast<float>(x), static_cast<float>(y) + 1.0f) -
+							  height(static_cast<float>(x), static_cast<float>(y) - 1.0f)) *
+							 0.5f;
+			const eos::math::Vec3f normal = eos::math::normalize(eos::math::Vec3f{-dx, -dy, 1.0f});
+			const size_t index = (static_cast<size_t>(y) * kSize + x) * 4;
+			pixels[index + 0] = static_cast<uint8_t>((normal.x * 0.5f + 0.5f) * 255.0f);
+			pixels[index + 1] = static_cast<uint8_t>((normal.y * 0.5f + 0.5f) * 255.0f);
+			pixels[index + 2] = static_cast<uint8_t>((normal.z * 0.5f + 0.5f) * 255.0f);
+			pixels[index + 3] = 255;
+		}
+	}
+	return pixels;
+}
+
+std::vector<uint8_t> makeOcclusionTexture() {
+	constexpr uint32_t kSize = 64;
+	constexpr float kPi = 3.14159265358979323846f;
+	std::vector<uint8_t> pixels(static_cast<size_t>(kSize) * kSize * 4);
+	for (uint32_t y = 0; y < kSize; ++y) {
+		for (uint32_t x = 0; x < kSize; ++x) {
+			const float wave = 0.5f + 0.5f * std::sin((static_cast<float>(x + y)) * 2.0f * kPi / 16.0f);
+			const uint8_t value = static_cast<uint8_t>((0.2f + 0.8f * wave) * 255.0f);
+			const size_t index = (static_cast<size_t>(y) * kSize + x) * 4;
+			pixels[index + 0] = value;
+			pixels[index + 1] = value;
+			pixels[index + 2] = value;
+			pixels[index + 3] = 255;
+		}
+	}
+	return pixels;
+}
+
+std::vector<uint8_t> makeEmissiveTexture() {
+	constexpr uint32_t kSize = 64;
+	std::vector<uint8_t> pixels(static_cast<size_t>(kSize) * kSize * 4);
+	for (uint32_t y = 0; y < kSize; ++y) {
+		for (uint32_t x = 0; x < kSize; ++x) {
+			const bool warm = ((x / 8) + (y / 8)) % 2 == 0;
+			const size_t index = (static_cast<size_t>(y) * kSize + x) * 4;
+			pixels[index + 0] = warm ? 255 : 24;
+			pixels[index + 1] = warm ? 130 : 80;
+			pixels[index + 2] = warm ? 24 : 230;
+			pixels[index + 3] = 255;
+		}
+	}
+	return pixels;
+}
+
+std::vector<uint8_t> makeMatcapTexture() {
+	constexpr uint32_t kSize = 64;
+	std::vector<uint8_t> pixels(static_cast<size_t>(kSize) * kSize * 4);
+	for (uint32_t y = 0; y < kSize; ++y) {
+		for (uint32_t x = 0; x < kSize; ++x) {
+			const float px = (static_cast<float>(x) + 0.5f) / static_cast<float>(kSize) * 2.0f - 1.0f;
+			const float py = (static_cast<float>(y) + 0.5f) / static_cast<float>(kSize) * 2.0f - 1.0f;
+			const float d = std::min(std::sqrt(px * px + py * py), 1.0f);
+			const size_t index = (static_cast<size_t>(y) * kSize + x) * 4;
+			pixels[index + 0] = static_cast<uint8_t>((0.95f - 0.45f * d) * 255.0f);
+			pixels[index + 1] = static_cast<uint8_t>((0.75f - 0.35f * d) * 255.0f);
+			pixels[index + 2] = static_cast<uint8_t>((0.35f + 0.55f * d) * 255.0f);
+			pixels[index + 3] = 255;
+		}
+	}
+	return pixels;
+}
+
+eos::Result<std::vector<eos::render::MaterialHandle>> createMToonCards(eos::render::Renderer& renderer) {
+	const std::vector<uint8_t> albedo = {255, 255, 255, 255};
+	const std::vector<uint8_t> ramp = makeRampTexture();
+	const std::vector<uint8_t> normal = makeNormalTexture();
+	const std::vector<uint8_t> occlusion = makeOcclusionTexture();
+	const std::vector<uint8_t> emissive = makeEmissiveTexture();
+	const std::vector<uint8_t> matcap = makeMatcapTexture();
+
+	std::vector<eos::render::MaterialHandle> handles;
+	handles.reserve(8);
+	const auto addCard = [&](eos::render::MaterialDesc description,
+							 bool normalMap,
+							 bool emissiveMap,
+							 bool occlusionMap,
+							 bool rampMap,
+							 bool matcapMap) -> eos::Result<void> {
+		std::vector<eos::render::TextureLevelView> levels;
+		levels.reserve(6);
+		std::vector<eos::render::MaterialTexture> textures;
+		textures.reserve(6);
+		const auto addTexture =
+			[&](std::string_view name, const std::vector<uint8_t>& pixels, uint32_t width, uint32_t height, bool srgb) {
+				levels.push_back({pixels.data(), width, height});
+				textures.push_back({name, std::span<const eos::render::TextureLevelView>(&levels.back(), 1), srgb});
+			};
+
+		addTexture("albedoTex", albedo, 1, 1, true);
+		if (normalMap)
+			addTexture("normalTex", normal, 64, 64, false);
+		if (emissiveMap)
+			addTexture("emissiveTex", emissive, 64, 64, true);
+		if (occlusionMap)
+			addTexture("occlusionTex", occlusion, 64, 64, false);
+		if (rampMap)
+			addTexture("rampTex", ramp, 64, 1, false);
+		if (matcapMap)
+			addTexture("matcapTex", matcap, 64, 64, true);
+
+		std::vector<eos::render::MaterialSampler> samplers;
+		if (rampMap) {
+			eos::render::MaterialSampler rampSampler;
+			rampSampler.name = "rampSampler";
+			rampSampler.addressU = wgpu::AddressMode::ClampToEdge;
+			rampSampler.addressV = wgpu::AddressMode::ClampToEdge;
+			rampSampler.addressW = wgpu::AddressMode::ClampToEdge;
+			rampSampler.magFilter = wgpu::FilterMode::Nearest;
+			rampSampler.minFilter = wgpu::FilterMode::Nearest;
+			rampSampler.mipmapFilter = wgpu::MipmapFilterMode::Nearest;
+			samplers.push_back(rampSampler);
+		}
+
+		description.definition = "lit_mtoon";
+		description.variant = 0;
+		description.textures = textures;
+		description.samplers = samplers;
+		auto handle = renderer.addMaterial(description);
+		if (!handle)
+			return eos::makeError(handle.error().message, handle.error().code);
+		handles.push_back(*handle);
+		return {};
+	};
+
+	eos::render::MaterialDesc card;
+	card.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
+	card.shadeColor = {0.12f, 0.04f, 0.22f, 1.0f};
+	card.shadingToony = 1.0f;
+	card.rampSteps = 3.0f;
+	card.specularShininess = 32.0f;
+	card.specularThreshold = 0.5f;
+	card.rimFresnelPower = 3.0f;
+	card.rimThreshold = 0.2f;
+	card.hairShift = 8.0f;
+	card.normalScale = 1.0f;
+	card.occlusionStrength = 1.0f;
+
+	if (auto result = addCard(card, false, false, false, false, false); !result)
+		return eos::makeError(result.error().message, result.error().code);
+
+	card.shadingShift = 0.25f;
+	if (auto result = addCard(card, false, false, false, false, false); !result)
+		return eos::makeError(result.error().message, result.error().code);
+
+	card.shadingShift = 0.0f;
+	card.shadingToony = 0.0f;
+	if (auto result = addCard(card, false, false, false, false, false); !result)
+		return eos::makeError(result.error().message, result.error().code);
+
+	card = {};
+	card.baseColor = {1.0f, 0.65f, 0.35f, 1.0f};
+	card.shadeColor = {0.3f, 0.08f, 0.02f, 1.0f};
+	card.shadingToony = 1.0f;
+	card.rampSteps = 3.0f;
+	card.nonPhysical = true;
+	if (auto result = addCard(card, false, false, false, false, false); !result)
+		return eos::makeError(result.error().message, result.error().code);
+
+	card = {};
+	card.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
+	card.shadeColor = {0.03f, 0.05f, 0.15f, 1.0f};
+	card.shadingToony = 1.0f;
+	card.rampSteps = 3.0f;
+	card.specularColor = {1.0f, 0.95f, 0.8f, 1.0f};
+	card.specularIntensity = 1.0f;
+	card.specularShininess = 48.0f;
+	card.specularThreshold = 0.5f;
+	card.hairColor = {1.0f, 0.7f, 0.2f, 1.0f};
+	card.hairIntensity = 1.0f;
+	card.hairShift = 16.0f;
+	if (auto result = addCard(card, false, false, false, false, false); !result)
+		return eos::makeError(result.error().message, result.error().code);
+
+	card = {};
+	card.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
+	card.shadeColor = {0.02f, 0.12f, 0.14f, 1.0f};
+	card.shadingToony = 1.0f;
+	card.rampSteps = 3.0f;
+	card.rimColor = {0.4f, 1.0f, 1.0f, 1.0f};
+	card.rimIntensity = 1.0f;
+	card.rimFresnelPower = 2.5f;
+	card.rimThreshold = 0.15f;
+	card.matcapColor = {1.0f, 1.0f, 1.0f, 1.0f};
+	card.matcapIntensity = 1.0f;
+	if (auto result = addCard(card, false, false, false, false, true); !result)
+		return eos::makeError(result.error().message, result.error().code);
+
+	card = {};
+	card.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
+	card.shadeColor = {0.12f, 0.12f, 0.15f, 1.0f};
+	card.shadingToony = 1.0f;
+	card.rampSteps = 3.0f;
+	card.emissive = {1.0f, 0.35f, 0.1f, 1.0f};
+	card.occlusionStrength = 0.9f;
+	if (auto result = addCard(card, false, true, true, false, false); !result)
+		return eos::makeError(result.error().message, result.error().code);
+
+	card = {};
+	card.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
+	card.shadeColor = {0.05f, 0.18f, 0.05f, 1.0f};
+	card.shadingToony = 1.0f;
+	card.rampSteps = 3.0f;
+	card.normalScale = 2.5f;
+	card.keyLightNormalization = true;
+	card.rampTexture = true;
+	if (auto result = addCard(card, true, false, false, true, false); !result)
+		return eos::makeError(result.error().message, result.error().code);
+
+	return handles;
+}
+
+void configureMToonCardsScene(eos::render::Scene& scene, uint32_t mesh, std::span<const uint32_t> materials) {
+	scene.clear();
+	scene.camera.position = {0.0f, 0.0f, 6.2f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.camera.fovYRadians = eos::math::radians(45.0f);
+	scene.camera.ev100 = 14.0f;
+	scene.lights.keyLight().direction = {0.35f, 0.8f, 0.55f};
+	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
+	scene.lights.keyLight().illuminance = 100000.0f;
+
+	constexpr float kSpacingX = 1.5f;
+	constexpr float kSpacingY = 1.55f;
+	constexpr float kScale = 0.62f;
+	for (size_t index = 0; index < materials.size(); ++index) {
+		const uint32_t row = static_cast<uint32_t>(index / 4);
+		const uint32_t column = static_cast<uint32_t>(index % 4);
+		const eos::render::Entity entity = scene.create();
+		const eos::math::Vec3f position{
+			(static_cast<float>(column) - 1.5f) * kSpacingX,
+			(0.5f - static_cast<float>(row)) * kSpacingY,
+			0.0f,
+		};
+		scene.transforms().setLocal(
+			entity,
+			eos::math::translationMatrix(position) *
+				eos::math::rotationMatrix(eos::math::fromEuler(0.0f, 0.35f * static_cast<float>(index), 0.0f)) *
+				eos::math::scaleMatrix({kScale, kScale, kScale}));
+		scene.renderables().add(entity, {.mesh = mesh, .material = materials[index]});
+	}
+}
+
+void configureSphereScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material, float illuminance) {
+	scene.clear();
+	scene.camera.position = {0.0f, 0.0f, 5.2f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.camera.fovYRadians = eos::math::radians(45.0f);
+	scene.camera.ev100 = 14.0f;
+	scene.lights.keyLight().direction = {0.35f, 0.8f, 0.55f};
+	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
+	scene.lights.keyLight().illuminance = illuminance;
+
+	const eos::render::Entity entity = scene.create();
+	scene.transforms().setLocal(entity, eos::math::scaleMatrix({1.4f, 1.4f, 1.4f}));
+	scene.renderables().add(entity, {.mesh = mesh, .material = material});
 }
 
 void configureCubeScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material) {

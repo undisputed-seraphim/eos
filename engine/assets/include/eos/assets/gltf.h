@@ -34,6 +34,10 @@ struct Material {
 	eos::math::Vec3f emissive{0.0f, 0.0f, 0.0f};
 	uint32_t baseColorTexture = UINT32_MAX;
 	uint32_t emissiveTexture = UINT32_MAX;
+	uint32_t normalTexture = UINT32_MAX;
+	uint32_t occlusionTexture = UINT32_MAX;
+	float normalScale = 1.0f;
+	float occlusionStrength = 1.0f;
 	bool doubleSided = false;
 	AlphaMode alphaMode = AlphaMode::Opaque;
 	float alphaCutoff = 0.5f;
