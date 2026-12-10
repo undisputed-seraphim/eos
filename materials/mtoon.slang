@@ -1,49 +1,13 @@
-#include "eos/toon_material.slang"
-
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosQueue {
-    int value;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosPriority {
-    int value;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosCull {
-    string value;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosDepthTest {
-    int value;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosDepthWrite {
-    int value;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosBlend {
-    string value;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosCastShadow {
-    int value;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosReceiveShadow {
-    int value;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosSelfShadow {
-    int value;
-};
+#include "eos/attributes.slang"
+#include "eos/mtoon_material.slang"
 
 [shader("vertex")]
-ToonVSOut vsMain(
+MToonVSOut vsMain(
     float3 position : POSITION,
     float3 normal : NORMAL,
     float2 uv : UV,
     uint instance : SV_InstanceID) {
-    return toonVertex(position, normal, uv, instance);
+    return mtoonVertex(position, normal, uv, instance);
 }
 
 [shader("fragment")]
@@ -52,14 +16,46 @@ ToonVSOut vsMain(
 [eosDepthTest(1)]
 [eosDepthWrite(1)]
 [eosBlend("opaque")]
-float4 fsMain(ToonVSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
+float4 fsMain(MToonVSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     float alpha;
-    SurfaceData surface = toonSurface(input, isFrontFace, alpha);
+    MToonSurface surface = mtoonSurface(input, isFrontFace, alpha);
     if (alpha < params.alphaCutoff)
         discard;
 
-    PBCel model;
-    return float4(shade(model, surface, surface.normal), alpha);
+    const float shadow =
+        sampleShadow(input.positionWS, surface.geometricNormal, params.receiveShadow);
+    MToon model;
+    return float4(shade(model, surface, surface.normal, shadow), alpha);
+}
+
+struct ShadowVSOut {
+    float4 position : SV_Position;
+    float2 uv : UV;
+};
+
+[shader("vertex")]
+ShadowVSOut vsShadow(
+    float3 position : POSITION,
+    float3 normal : NORMAL,
+    float2 uv : UV,
+    uint instance : SV_InstanceID) {
+    ObjectData object = objects[instance];
+    ShadowVSOut out;
+    out.position = mul(shadowView.viewProj, mul(object.model, float4(position, 1.0)));
+    out.uv = uv;
+    return out;
+}
+
+[shader("fragment")]
+[eosQueue(2000)]
+[eosCull("back")]
+[eosDepthTest(1)]
+[eosDepthWrite(1)]
+[eosBlend("opaque")]
+void fsShadow(ShadowVSOut input) {
+    const float4 texel = albedoTex.Sample(albedoSampler, input.uv);
+    if (texel.a * params.baseColor.a < params.alphaCutoff)
+        discard;
 }
 
 struct PrepassVSOut {

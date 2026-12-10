@@ -80,12 +80,17 @@ struct BindingDesc {
 	wgpu::TextureViewDimension viewDimension = wgpu::TextureViewDimension::e2D;
 	bool multisampled = false;
 	wgpu::SamplerBindingType samplerType = wgpu::SamplerBindingType::Filtering;
+	// Engine-independent texture fallback requested by the material source
+	// (white, black, flatNormal, ramp).
+	std::string semantic;
 };
 
 struct ParameterDesc {
 	std::string name;
 	uint32_t offset = 0;
 	uint32_t size = 0;
+	// Values emitted by the material source; empty means zero-initialised.
+	std::vector<float> defaultValue;
 };
 
 struct OverrideDesc {

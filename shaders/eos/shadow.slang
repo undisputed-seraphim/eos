@@ -7,7 +7,7 @@ struct ShadowView {
     float4x4 viewProj;
 };
 
-[[vk::binding(0, 0)]] ConstantBuffer<ShadowView> shadowView;
+[[vk::binding(3, 0)]] ConstantBuffer<ShadowView> shadowView;
 
 struct VSOut {
     float4 position : SV_Position;

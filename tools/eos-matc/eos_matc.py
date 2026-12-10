@@ -197,6 +197,12 @@ def collect_bindings(reflection: dict, stage_flag: int, wgsl: str) -> dict[tuple
                 re.search(rf"\bvar\s+{re.escape(name)}_\d+\s*:\s*texture_depth\w*", wgsl)
                 is not None
             )
+            semantic = None
+            for attrib in parameter.get("userAttribs", []):
+                if attrib.get("name") == "eosTexture":
+                    arguments = attrib.get("arguments", [])
+                    if arguments:
+                        semantic = str(arguments[0])
             entry = {
                 "name": name,
                 "group": group,
@@ -205,6 +211,8 @@ def collect_bindings(reflection: dict, stage_flag: int, wgsl: str) -> dict[tuple
                 "sampleType": "depth" if depth else texture_sample_type(type_info.get("resultType", {})),
                 "viewDimension": texture_view_dimension(shape, is_array),
             }
+            if semantic:
+                entry["semantic"] = semantic
         else:
             continue
 
@@ -216,6 +224,30 @@ def collect_bindings(reflection: dict, stage_flag: int, wgsl: str) -> dict[tuple
         else:
             existing["visibility"] |= stage_flag
     return result
+
+
+
+def read_render_state(entry: dict) -> dict:
+    queue = attribute(entry, "eosQueue") or [0]
+    priority = attribute(entry, "eosPriority") or [0]
+    cull = attribute(entry, "eosCull") or ["back"]
+    cull_value = str(cull[0]).lower()
+    if cull_value not in ("none", "front", "back"):
+        raise MatcError(f"unknown eosCull value: {cull_value}")
+    depth_test = attribute(entry, "eosDepthTest") or [1]
+    depth_write = attribute(entry, "eosDepthWrite") or [1]
+    blend = attribute(entry, "eosBlend") or ["opaque"]
+    blend_value = str(blend[0]).lower()
+    if blend_value not in ("opaque", "alpha", "additive", "premultiplied"):
+        raise MatcError(f"unknown eosBlend value: {blend_value}")
+    return {
+        "queue": int(queue[0]),
+        "priority": int(priority[0]),
+        "cull": cull_value,
+        "depthTest": bool(depth_test[0]),
+        "depthWrite": bool(depth_write[0]),
+        "blend": blend_value,
+    }
 
 
 def collect_parameters(reflection: dict) -> list[dict]:
@@ -231,13 +263,19 @@ def collect_parameters(reflection: dict) -> list[dict]:
             continue
         for field in type_info.get("elementType", {}).get("fields", []):
             field_binding = field.get("binding", {})
-            parameters.append(
-                {
-                    "name": field.get("name", ""),
-                    "offset": int(field_binding.get("offset", 0)),
-                    "size": int(field_binding.get("size", 0)),
-                }
-            )
+            parameter = {
+                "name": field.get("name", ""),
+                "offset": int(field_binding.get("offset", 0)),
+                "size": int(field_binding.get("size", 0)),
+            }
+            for attrib in field.get("userAttribs", []):
+                attrib_name = attrib.get("name")
+                arguments = attrib.get("arguments", [])
+                if attrib_name == "eosDefault" and arguments:
+                    parameter["default"] = float(arguments[0])
+                elif attrib_name == "eosDefault4" and len(arguments) >= 4:
+                    parameter["default"] = [float(value) for value in arguments[:4]]
+            parameters.append(parameter)
     return parameters
 
 
@@ -409,38 +447,24 @@ def compile_pack(args: argparse.Namespace) -> None:
                 override["variant"] = variant
                 overrides.append(override)
 
+            entry = entry_point(fragment_reflection)
+            variant_state = read_render_state(entry)
             if variant == 0:
-                entry = entry_point(fragment_reflection)
-                queue = attribute(entry, "eosQueue") or [0]
-                priority = attribute(entry, "eosPriority") or [0]
-                cull = attribute(entry, "eosCull") or ["back"]
-                cull_value = str(cull[0]).lower()
-                if cull_value not in ("none", "front", "back"):
-                    raise MatcError(f"unknown eosCull value: {cull_value}")
-                depth_test = attribute(entry, "eosDepthTest") or [1]
-                depth_write = attribute(entry, "eosDepthWrite") or [1]
-                blend = attribute(entry, "eosBlend") or ["opaque"]
-                blend_value = str(blend[0]).lower()
-                if blend_value not in ("opaque", "alpha", "additive", "premultiplied"):
-                    raise MatcError(f"unknown eosBlend value: {blend_value}")
-                render_state = {
-                    "queue": int(queue[0]),
-                    "priority": int(priority[0]),
-                    "cull": cull_value,
-                    "depthTest": bool(depth_test[0]),
-                    "depthWrite": bool(depth_write[0]),
-                    "blend": blend_value,
-                }
+                render_state = variant_state
+            elif variant_state != render_state:
+                raise MatcError(
+                    f"pass '{pass_name}' render state differs across variants"
+                )
 
-                if pass_kind == "forward" or (pass_index == 0 and variant == 0):
-                    cast_shadow = attribute(entry, "eosCastShadow") or [1]
-                    receive_shadow = attribute(entry, "eosReceiveShadow") or [1]
-                    self_shadow = attribute(entry, "eosSelfShadow") or [1]
-                    shadow_state = {
-                        "cast": bool(cast_shadow[0]),
-                        "receive": bool(receive_shadow[0]),
-                        "self": bool(self_shadow[0]),
-                    }
+            if variant == 0 and (pass_kind == "forward" or pass_index == 0):
+                cast_shadow = attribute(entry, "eosCastShadow") or [1]
+                receive_shadow = attribute(entry, "eosReceiveShadow") or [1]
+                self_shadow = attribute(entry, "eosSelfShadow") or [1]
+                shadow_state = {
+                    "cast": bool(cast_shadow[0]),
+                    "receive": bool(receive_shadow[0]),
+                    "self": bool(self_shadow[0]),
+                }
 
         passes.append(
             {

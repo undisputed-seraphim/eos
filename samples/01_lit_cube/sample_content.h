@@ -36,6 +36,9 @@ struct MaterialAssets {
 // Unit quad in the XY plane facing +Z.
 [[nodiscard]] MeshData makeQuadMesh();
 
+// Quad with U mirrored, for tangent-handedness coverage.
+[[nodiscard]] MeshData makeMirroredQuadMesh();
+
 // UV sphere with smooth normals, used by the toon shading cards.
 [[nodiscard]] MeshData makeSphereMesh(uint32_t segments = 32, uint32_t rings = 16);
 
@@ -44,6 +47,9 @@ struct MaterialAssets {
 
 // 16x16 checker with alpha holes for the alpha-mask material.
 [[nodiscard]] std::vector<uint8_t> makeAlphaCheckerTexture();
+
+// 16x16 horizontal alpha gradient for a blended (non-casting) plane.
+[[nodiscard]] std::vector<uint8_t> makeGradientAlphaTexture();
 
 // Toon map/ramp card textures.
 [[nodiscard]] std::vector<uint8_t> makeRampTexture();
@@ -57,10 +63,19 @@ struct MaterialAssets {
 [[nodiscard]] eos::Result<std::vector<eos::render::MaterialHandle>> createMToonCards(eos::render::Renderer& renderer);
 
 // Arranges the card materials in a 4x2 grid for capture.
-void configureMToonCardsScene(eos::render::Scene& scene, uint32_t mesh, std::span<const uint32_t> materials);
+void configureMToonCardsScene(
+	eos::render::Scene& scene,
+	uint32_t mesh,
+	std::span<const uint32_t> materials,
+	uint32_t mirroredMesh);
 
 // A single centred sphere, used by the key-light normalization test.
-void configureSphereScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material, float illuminance = 100000.0f);
+void configureSphereScene(
+	eos::render::Scene& scene,
+	uint32_t mesh,
+	uint32_t material,
+	float illuminance = 100000.0f,
+	float ambientFraction = 0.05f);
 
 // Ground plane, a solid caster and an alpha-masked caster, used by the shadow
 // goldens.
@@ -70,7 +85,8 @@ void configureShadowScene(
 	uint32_t cubeMesh,
 	uint32_t groundMaterial,
 	uint32_t cubeMaterial,
-	uint32_t alphaMaterial);
+	uint32_t alphaMaterial,
+	uint32_t blendedMaterial);
 
 // Builds the lit-cube demo scene (fixed camera/light, one rotated cube).
 void configureCubeScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material);

@@ -77,9 +77,11 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 		description.baseColor = source.baseColor;
 		description.alphaCutoff = source.alphaMode == eos::assets::AlphaMode::Mask ? source.alphaCutoff : 0.0f;
 		description.doubleSided = source.doubleSided;
-		description.emissive = {source.emissive, 1.0f};
-		description.normalScale = source.normalScale;
-		description.occlusionStrength = source.occlusionStrength;
+		eos::render::MaterialParameterList parameters;
+		parameters.set("emissive", eos::math::Vec4f{source.emissive, 1.0f});
+		parameters.set("normalScale", source.normalScale);
+		parameters.set("occlusionStrength", source.occlusionStrength);
+		description.parameters = parameters.span();
 		if (source.alphaMode == eos::assets::AlphaMode::Blend) {
 			description.overrideBlend = true;
 			description.blend = eos::material::BlendMode::Alpha;

@@ -19,7 +19,9 @@ struct ViewParams {
     float4 cascadeSplits;
     // x..w: world units per shadow texel for cascades 0..3.
     float4 cascadeTexelSize;
-    // x: depth bias, y: normal-offset texel scale, z: cascade count,
+    // x..w: NDC depth change per world unit along the light for cascades 0..3.
+    float4 cascadeDepthScale;
+    // x: depth-bias texels, y: normal-offset texels, z: cascade count,
     // w: one over the shadow-map size.
     float4 shadowParams;
 };

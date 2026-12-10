@@ -415,6 +415,7 @@ Result<Library> Library::fromJson(std::string_view json) {
 						bindingObject, "samplerType", bindingContext, binding.samplerType, parseSamplerType);
 					!result)
 					return makeError(result.error().message, result.error().code);
+				binding.semantic = getString(bindingObject, "semantic");
 				if (binding.group == 2 && binding.name.empty())
 					return makeError(
 						materialGroupBindingError(material.name, binding.binding, "the binding has no name"),
@@ -440,6 +441,25 @@ Result<Library> Library::fromJson(std::string_view json) {
 				parameter.name = getString(parameterObject, "name");
 				parameter.offset = static_cast<uint32_t>(getInt(parameterObject, "offset", 0));
 				parameter.size = static_cast<uint32_t>(getInt(parameterObject, "size", 0));
+				if (const boost::json::value* defaultValue = parameterObject.if_contains("default")) {
+					if (defaultValue->is_number()) {
+						parameter.defaultValue.push_back(static_cast<float>(defaultValue->as_double()));
+					} else if (defaultValue->is_array()) {
+						for (const boost::json::value& component : defaultValue->as_array()) {
+							if (!component.is_number())
+								return makeError(
+									"material '" + material.name + "' parameter '" + parameter.name +
+										"' has a non-numeric default",
+									"eos.material");
+							parameter.defaultValue.push_back(static_cast<float>(component.as_double()));
+						}
+					} else {
+						return makeError(
+							"material '" + material.name + "' parameter '" + parameter.name +
+								"' has an invalid default",
+							"eos.material");
+					}
+				}
 				if (std::any_of(
 						material.parameters.begin(), material.parameters.end(), [&](const ParameterDesc& existing) {
 							return existing.name == parameter.name;
@@ -558,6 +578,12 @@ ParameterBlock::ParameterBlock(const MaterialDesc& material)
 	for (const ParameterDesc& parameter : material.parameters)
 		size = std::max(size, static_cast<size_t>(parameter.offset) + parameter.size);
 	bytes_.resize(size, std::byte{0});
+	for (const ParameterDesc& parameter : material.parameters) {
+		const size_t bytes = std::min<size_t>(parameter.defaultValue.size() * sizeof(float), parameter.size);
+		if (bytes != 0) {
+			std::memcpy(bytes_.data() + parameter.offset, parameter.defaultValue.data(), bytes);
+		}
+	}
 }
 
 const ParameterDesc* ParameterBlock::find(std::string_view name) const noexcept {

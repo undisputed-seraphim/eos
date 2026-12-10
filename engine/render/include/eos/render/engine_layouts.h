@@ -12,15 +12,17 @@ inline constexpr uint32_t kVertexFragmentStage =
 	static_cast<uint32_t>(wgpu::ShaderStage::Vertex) | static_cast<uint32_t>(wgpu::ShaderStage::Fragment);
 inline constexpr uint32_t kFragmentStage = static_cast<uint32_t>(wgpu::ShaderStage::Fragment);
 
-// Engine-owned group 0: the view uniform plus the CSM depth array and its
-// comparison sampler. Materials may use a subset of these bindings, but cannot
-// change their kind, size or visibility.
-inline constexpr std::array<eos::material::LayoutBinding, 3> kEngineGroup0Bindings{{
+// Engine-owned group 0 for forward/prepass pipelines: the view uniform plus the
+// CSM depth array and its comparison sampler. Group 0 is per-pass; shadow
+// pipelines use a smaller ShadowView block at the same binding. Materials may
+// use a subset of these bindings, but cannot change their kind, size or
+// visibility.
+inline constexpr std::array<eos::material::LayoutBinding, 4> kEngineGroup0Bindings{{
 	{
 		.binding = 0,
 		.kind = eos::material::BindingKind::UniformBuffer,
 		.visibility = kVertexFragmentStage,
-		.minBindingSize = 496,
+		.minBindingSize = 512,
 	},
 	{
 		.binding = 1,
@@ -34,6 +36,12 @@ inline constexpr std::array<eos::material::LayoutBinding, 3> kEngineGroup0Bindin
 		.kind = eos::material::BindingKind::Sampler,
 		.visibility = kFragmentStage,
 		.samplerType = wgpu::SamplerBindingType::Comparison,
+	},
+	{
+		.binding = 3,
+		.kind = eos::material::BindingKind::UniformBuffer,
+		.visibility = kVertexFragmentStage,
+		.minBindingSize = 64,
 	},
 }};
 

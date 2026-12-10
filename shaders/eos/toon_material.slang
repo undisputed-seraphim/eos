@@ -1,5 +1,6 @@
 #pragma once
 
+#include "eos/attributes.slang"
 #include "eos/common.slang"
 #include "eos/view.slang"
 #include "eos/object.slang"
@@ -12,51 +13,51 @@
 // Vector fields are float4 so every field lands on a std140 boundary. The
 // unused w components carry no meaning.
 struct ToonParams {
-    float4 baseColor;             // 0
-    float alphaCutoff;            // 16
-    float shadingShift;           // 20
-    float shadingToony;           // 24
-    float specularIntensity;      // 28
-    float4 shadeColor;            // 32
-    float4 specularColor;         // 48
-    float4 rimColor;              // 64
-    float rimIntensity;           // 80
-    float rimFresnelPower;        // 84
-    float rimLift;                // 88
-    float rimThreshold;           // 92
-    float4 matcapColor;           // 96
-    float matcapIntensity;        // 112
-    float normalScale;            // 116
-    float occlusionStrength;      // 120
-    float nonPhysical;            // 124
-    float4 emissive;              // 128
-    float4 outlineColor;          // 144
-    float outlineWidth;           // 160
-    float rampMode;               // 164
-    float rampSteps;              // 168
-    float specularThreshold;      // 172
-    float specularShininess;      // 176
-    float hairIntensity;          // 180
-    float hairShift;              // 184
+    [eosDefault4(1.0, 1.0, 1.0, 1.0)] float4 baseColor; // 0
+    [eosDefault(0.0)] float alphaCutoff; // 16
+    [eosDefault(0.0)] float shadingShift; // 20
+    [eosDefault(1.0)] float shadingToony; // 24
+    [eosDefault(0.0)] float specularIntensity; // 28
+    [eosDefault4(0.0, 0.0, 0.0, 1.0)] float4 shadeColor; // 32
+    [eosDefault4(0.0, 0.0, 0.0, 1.0)] float4 specularColor; // 48
+    [eosDefault4(0.0, 0.0, 0.0, 1.0)] float4 rimColor; // 64
+    [eosDefault(0.0)] float rimIntensity; // 80
+    [eosDefault(3.0)] float rimFresnelPower; // 84
+    [eosDefault(0.0)] float rimLift; // 88
+    [eosDefault(0.2)] float rimThreshold; // 92
+    [eosDefault4(1.0, 1.0, 1.0, 1.0)] float4 matcapColor; // 96
+    [eosDefault(0.0)] float matcapIntensity; // 112
+    [eosDefault(1.0)] float normalScale; // 116
+    [eosDefault(1.0)] float occlusionStrength; // 120
+    [eosDefault(0.0)] float nonPhysical; // 124
+    [eosDefault4(0.0, 0.0, 0.0, 1.0)] float4 emissive; // 128
+    [eosDefault4(0.0, 0.0, 0.0, 1.0)] float4 outlineColor; // 144
+    [eosDefault(0.0)] float outlineWidth; // 160
+    [eosDefault(0.0)] float rampMode; // 164
+    [eosDefault(3.0)] float rampSteps; // 168
+    [eosDefault(0.5)] float specularThreshold; // 172
+    [eosDefault(32.0)] float specularShininess; // 176
+    [eosDefault(0.0)] float hairIntensity; // 180
+    [eosDefault(8.0)] float hairShift; // 184
     float pad0;                   // 188
-    float4 hairColor;             // 192
-    float keyLightNormalization;  // 208
-    float receiveShadow;          // 212
-    float selfShadow;             // 216
+    [eosDefault4(0.0, 0.0, 0.0, 1.0)] float4 hairColor; // 192
+    [eosDefault(0.0)] float keyLightNormalization; // 208
+    [eosDefault(1.0)] float receiveShadow; // 212
+    [eosDefault(1.0)] float selfShadow; // 216
     float pad3;                   // 220
 };
 
 [[vk::binding(0, 2)]] ConstantBuffer<ToonParams> params;
-[[vk::binding(1, 2)]] Texture2D<float4> albedoTex;
+[[vk::binding(1, 2)]] [eosTexture("white")] Texture2D<float4> albedoTex;
 [[vk::binding(2, 2)]] SamplerState albedoSampler;
-[[vk::binding(3, 2)]] Texture2D<float4> normalTex;
+[[vk::binding(3, 2)]] [eosTexture("flatNormal")] Texture2D<float4> normalTex;
 [[vk::binding(4, 2)]] SamplerState normalSampler;
-[[vk::binding(5, 2)]] Texture2D<float4> emissiveTex;
+[[vk::binding(5, 2)]] [eosTexture("black")] Texture2D<float4> emissiveTex;
 [[vk::binding(6, 2)]] SamplerState emissiveSampler;
-[[vk::binding(7, 2)]] Texture2D<float4> occlusionTex;
+[[vk::binding(7, 2)]] [eosTexture("white")] Texture2D<float4> occlusionTex;
 [[vk::binding(8, 2)]] SamplerState occlusionSampler;
 // rampTex/rampSampler live in eos/shading.slang at bindings 9 and 10.
-[[vk::binding(11, 2)]] Texture2D<float4> matcapTex;
+[[vk::binding(11, 2)]] [eosTexture("white")] Texture2D<float4> matcapTex;
 [[vk::binding(12, 2)]] SamplerState matcapSampler;
 
 struct ToonVSOut {
@@ -96,15 +97,14 @@ void toonTangentBasis(ToonVSOut input, float3 normal, out float3 tangent, out fl
     const float invmax = rsqrt(max(max(dot(tangent, tangent), dot(bitangent, bitangent)), 1.0e-8));
     tangent *= invmax;
     bitangent *= invmax;
-    if (dot(cross(normal, tangent), bitangent) < 0.0)
-        bitangent = -bitangent;
 }
 
 SurfaceData toonSurface(ToonVSOut input, bool isFrontFace, out float alpha) {
     const float4 texel = albedoTex.Sample(albedoSampler, input.uv);
     alpha = texel.a * params.baseColor.a;
 
-    float3 N = normalize(input.normal) * (isFrontFace ? 1.0 : -1.0);
+    const float3 geometricNormal = normalize(input.normal) * (isFrontFace ? 1.0 : -1.0);
+    float3 N = geometricNormal;
     const float3 V = normalize(view.cameraPosExposure.xyz - input.positionWS);
 
     float3 T;
@@ -124,6 +124,7 @@ SurfaceData toonSurface(ToonVSOut input, bool isFrontFace, out float alpha) {
 
     SurfaceData surface;
     surface.normal = N;
+    surface.geometricNormal = geometricNormal;
     surface.baseColor = texel.rgb * params.baseColor.rgb;
     surface.shadeColor = params.shadeColor.rgb;
     surface.uv = input.uv;

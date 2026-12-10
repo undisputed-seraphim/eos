@@ -51,6 +51,8 @@ class Scene {
 public:
 	[[nodiscard]] Entity create() { return entities_.create(); }
 
+	// Destroys this entity's components. Transform children are re-rooted to
+	// world space rather than destroyed with it.
 	void destroy(Entity entity) noexcept {
 		transforms_.remove(entity);
 		renderables_.remove(entity);

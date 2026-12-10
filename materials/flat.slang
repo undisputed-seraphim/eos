@@ -1,43 +1,7 @@
+#include "eos/attributes.slang"
 #include "eos/common.slang"
 #include "eos/view.slang"
 #include "eos/object.slang"
-
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosQueue {
-    int value;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosPriority {
-    int value;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosCull {
-    string value;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosDepthTest {
-    int value;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosDepthWrite {
-    int value;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosBlend {
-    string value;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosCastShadow {
-    int value;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosReceiveShadow {
-    int value;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosSelfShadow {
-    int value;
-};
 
 // A distinct material block: it keeps the prepass-compatible baseColor and
 // alphaCutoff at the same offsets, then adds a tint parameter and a second

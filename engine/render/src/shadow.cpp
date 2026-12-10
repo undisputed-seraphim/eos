@@ -68,7 +68,8 @@ ShadowCascades computeShadowCascades(
 	const DirectionalLight& light,
 	float aspect,
 	uint32_t cascadeCount,
-	uint32_t mapSize) {
+	uint32_t mapSize,
+	float casterReach) {
 	ShadowCascades result;
 	result.count = std::clamp(cascadeCount, 1u, kShadowCascadeCount);
 	result.mapSize = std::max(mapSize, 1u);
@@ -109,19 +110,23 @@ ShadowCascades computeShadowCascades(
 		const float snappedX = std::floor(centerSide / texelWorld) * texelWorld;
 		const float snappedY = std::floor(centerUp / texelWorld) * texelWorld;
 
-		// Place the light camera so the cascade centre lands at
-		// (snappedX, snappedY, -2r) in light space. The x/y texel grid is then
-		// stable while the z range stays tightly around the cascade sphere.
-		const eos::math::Vec3f eye = lightSide * (centerSide - snappedX) + lightTrueUp * (centerUp - snappedY) +
-									 lightForward * (centerForward - 2.0f * radius);
+		// The light eye has no side/up component: the projection window is
+		// centred on the snapped light-space coordinate, so it only ever jumps
+		// by whole texels. The z offset includes any caster reach toward the
+		// light that lies outside the cascade sphere.
+		const float eyeOffset = 2.0f * radius + std::max(casterReach, 0.0f);
+		const eos::math::Vec3f eye = lightForward * (centerForward - eyeOffset);
 		const eos::math::Mat4f lightView = eos::math::lookAt(eye, eye + lightForward, lightUp);
+		const float nearDistance = 1.0e-3f;
+		const float farDistance = eyeOffset + radius;
 		const eos::math::Mat4f projection = eos::math::orthographicReverseZ(
-			snappedX - radius, snappedX + radius, snappedY - radius, snappedY + radius, radius, 3.0f * radius);
+			snappedX - radius, snappedX + radius, snappedY - radius, snappedY + radius, nearDistance, farDistance);
 
 		ShadowCascade& cascade = result.cascades[index];
 		cascade.lightViewProjection = projection * lightView;
 		cascade.splitDistance = farPlane;
 		cascade.texelWorldSize = texelWorld;
+		cascade.depthScale = 1.0f / (farDistance - nearDistance);
 		cascade.center = center;
 		cascade.radius = radius;
 	}

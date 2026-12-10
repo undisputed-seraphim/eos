@@ -34,6 +34,7 @@ eos_add_shader_pack(lit_mtoon
   PASSES
     "main:forward:vsMain:fsMain"
     "prepass:prepass:vsPrepass:fsPrepass"
+    "shadow:shadow:vsShadow:fsShadow"
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
 
 add_library(eos_lit_cube_content STATIC

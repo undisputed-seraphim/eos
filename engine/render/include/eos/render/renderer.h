@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <webgpu/webgpu_cpp.h>
@@ -56,7 +57,8 @@ struct TextureLevelView {
 };
 
 // A named texture resource. The name must match a texture binding in the
-// selected material definition's group 2.
+// selected material definition's group 2. Ramp and normal maps must set
+// srgb=false; albedo, emissive and matcap maps usually leave it true.
 struct MaterialTexture {
 	std::string_view name;
 	std::span<const TextureLevelView> levels;
@@ -77,6 +79,30 @@ struct MaterialSampler {
 	wgpu::CompareFunction compare = wgpu::CompareFunction::Undefined;
 };
 
+using MaterialParameterValue = std::variant<float, int, bool, eos::math::Vec2f, eos::math::Vec3f, eos::math::Vec4f>;
+
+// One reflected material parameter supplied by the caller. The material source
+// owns the default value; this list overrides it by name.
+struct MaterialParameter {
+	std::string name;
+	MaterialParameterValue value;
+};
+
+class MaterialParameterList {
+public:
+	void set(std::string name, float value) { values_.push_back({std::move(name), value}); }
+	void set(std::string name, int value) { values_.push_back({std::move(name), value}); }
+	void set(std::string name, bool value) { values_.push_back({std::move(name), value}); }
+	void set(std::string name, const eos::math::Vec2f& value) { values_.push_back({std::move(name), value}); }
+	void set(std::string name, const eos::math::Vec3f& value) { values_.push_back({std::move(name), value}); }
+	void set(std::string name, const eos::math::Vec4f& value) { values_.push_back({std::move(name), value}); }
+
+	[[nodiscard]] std::span<const MaterialParameter> span() const noexcept { return values_; }
+
+private:
+	std::vector<MaterialParameter> values_;
+};
+
 struct MaterialDesc {
 	// Empty selects the first loaded material definition.
 	std::string definition;
@@ -84,35 +110,9 @@ struct MaterialDesc {
 	eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
 	float alphaCutoff = 0.0f;
 	bool doubleSided = false;
-
-	// PBCel/MToon surface controls. Fields are applied by name, so definitions
-	// that only declare a subset ignore the rest.
-	eos::math::Vec4f shadeColor{0.0f, 0.0f, 0.0f, 1.0f};
-	float shadingShift = 0.0f;
-	float shadingToony = 1.0f;
-	eos::math::Vec4f specularColor{0.0f, 0.0f, 0.0f, 1.0f};
-	float specularIntensity = 0.0f;
-	float specularThreshold = 0.5f;
-	float specularShininess = 32.0f;
-	eos::math::Vec4f rimColor{0.0f, 0.0f, 0.0f, 1.0f};
-	float rimIntensity = 0.0f;
-	float rimFresnelPower = 3.0f;
-	float rimLift = 0.0f;
-	float rimThreshold = 0.2f;
-	eos::math::Vec4f matcapColor{1.0f, 1.0f, 1.0f, 1.0f};
-	float matcapIntensity = 0.0f;
-	float normalScale = 1.0f;
-	float occlusionStrength = 1.0f;
-	bool nonPhysical = false;
-	eos::math::Vec4f emissive{0.0f, 0.0f, 0.0f, 1.0f};
-	eos::math::Vec4f hairColor{0.0f, 0.0f, 0.0f, 1.0f};
-	float hairIntensity = 0.0f;
-	float hairShift = 8.0f;
-	bool rampTexture = false;
-	float rampSteps = 3.0f;
-	bool keyLightNormalization = false;
-	eos::math::Vec4f outlineColor{0.0f, 0.0f, 0.0f, 1.0f};
-	float outlineWidth = 0.0f;
+	// Generic reflected parameters. Missing parameters use the material
+	// source's emitted defaults.
+	std::span<const MaterialParameter> parameters;
 
 	// Optional per-instance shadow overrides. Empty uses the material pack's
 	// material-level shadow flags.
@@ -128,9 +128,10 @@ struct MaterialDesc {
 	std::span<const MaterialSampler> samplers;
 };
 
-// Copies the fields above into a reflected parameter block by name. Parameters
-// absent from the material definition are skipped.
-void applyMaterialParameters(const MaterialDesc& description, eos::material::ParameterBlock& parameters);
+// Applies a generic parameter list to a reflected block. Unknown names or
+// values larger than the reflected field are errors.
+[[nodiscard]] Result<void>
+applyMaterialParameters(std::span<const MaterialParameter> parameters, eos::material::ParameterBlock& block);
 
 struct ShadowFlags {
 	bool cast = true;
@@ -245,6 +246,7 @@ private:
 		bool castShadow = true;
 		bool receiveShadow = true;
 		bool selfShadow = true;
+		eos::material::RenderState shadowState;
 		std::optional<bool> castShadowOverride;
 		std::optional<bool> receiveShadowOverride;
 		std::optional<bool> selfShadowOverride;
@@ -277,6 +279,7 @@ private:
 		std::vector<PassModules> passes;
 		wgpu::BindGroupLayout materialLayout;
 		wgpu::PipelineLayout pipelineLayout;
+		wgpu::PipelineLayout shadowPipelineLayout;
 		std::vector<uint64_t> pipelineKeys;
 	};
 

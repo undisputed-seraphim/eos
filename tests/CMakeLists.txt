@@ -170,6 +170,19 @@ if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
     TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")
 
+  add_test(NAME mtoon_ambient_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DOUT=${CMAKE_BINARY_DIR}/tests/mtoon_ambient_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_ambient_test.cmake")
+  set_tests_properties(mtoon_ambient_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
   add_test(NAME shadow_scene_native
     COMMAND ${CMAKE_COMMAND}
       -DEXE=$<TARGET_FILE:eos_lit_cube_headless>

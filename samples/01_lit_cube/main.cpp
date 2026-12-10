@@ -275,18 +275,42 @@ public:
 					return SDL_APP_FAILURE;
 				}
 
+				auto gradient = eos::samples::makeGradientAlphaTexture();
+				const eos::render::TextureLevelView gradientLevel{gradient.data(), 16, 16};
+				const eos::render::MaterialTexture gradientBinding{
+					"albedoTex", std::span<const eos::render::TextureLevelView>(&gradientLevel, 1), true};
+				eos::render::MaterialDesc blended;
+				blended.definition = "lit_default";
+				blended.variant = 1;
+				blended.baseColor = {0.9f, 0.6f, 1.0f, 1.0f};
+				blended.overrideBlend = true;
+				blended.blend = eos::material::BlendMode::Alpha;
+				blended.textures = std::span<const eos::render::MaterialTexture>(&gradientBinding, 1);
+				auto blendedMaterial = renderer_.addMaterial(blended);
+				if (!blendedMaterial) {
+					std::fprintf(stderr, "blended caster setup failed: %s\n", blendedMaterial.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+
 				eos::samples::configureShadowScene(
 					scene_,
 					quadMesh->index,
 					cubeMesh->index,
 					groundMaterial->index,
 					casterMaterial->index,
-					alphaCasterMaterial->index);
+					alphaCasterMaterial->index,
+					blendedMaterial->index);
 			} else if (mtoonCards) {
 				auto sphere = eos::samples::makeSphereMesh();
 				auto sphereMesh = renderer_.addMesh(sphere.vertices, sphere.indices);
 				if (!sphereMesh) {
 					std::fprintf(stderr, "sphere mesh setup failed: %s\n", sphereMesh.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				auto mirrored = eos::samples::makeMirroredQuadMesh();
+				auto mirroredMesh = renderer_.addMesh(mirrored.vertices, mirrored.indices);
+				if (!mirroredMesh) {
+					std::fprintf(stderr, "mirrored mesh setup failed: %s\n", mirroredMesh.error().message.c_str());
 					return SDL_APP_FAILURE;
 				}
 				auto cards = eos::samples::createMToonCards(renderer_);
@@ -298,7 +322,7 @@ public:
 				cardMaterials.reserve(cards->size());
 				for (const eos::render::MaterialHandle handle : *cards)
 					cardMaterials.push_back(handle.index);
-				eos::samples::configureMToonCardsScene(scene_, sphereMesh->index, cardMaterials);
+				eos::samples::configureMToonCardsScene(scene_, sphereMesh->index, cardMaterials, mirroredMesh->index);
 			} else if (multiDefinition) {
 				const uint8_t white[4] = {255, 255, 255, 255};
 				const eos::render::TextureLevelView whiteLevel{white, 1, 1};

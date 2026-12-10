@@ -1,0 +1,91 @@
+#pragma once
+
+#include "eos/shading.slang"
+
+// MToon 1.0 surface. The material source fills in texture-modulated values;
+// the model implements the spec equations without knowledge of bindings.
+struct MToonSurface {
+    float3 normal;
+    float3 geometricNormal;
+    float3 baseColor;
+    float3 shadeColor;
+    float3 viewDir;
+    float3 worldPosition;
+    float3 rimColor;
+    float rimFresnelPower;
+    float rimLift;
+    float rimLightingMix;
+    float3 matcapColor;
+    float matcapIntensity;
+    float3 emissive;
+    float shadingShift;
+    float shadingToony;
+    float giEqualization;
+    float occlusion;
+    float nonPhysical;
+    float keyLightNormalization;
+    float receiveShadow;
+    float selfShadow;
+    float outlineWidth;
+};
+
+float mtoonLinearStep(float a, float b, float t) {
+    const float denominator = b - a;
+    if (abs(denominator) < 1.0e-5)
+        return step(a, t);
+    return saturate((t - a) / denominator);
+}
+
+struct MToon : IShadingModel {
+    typealias Surface = MToonSurface;
+
+    float3 directLight(MToonSurface surface, LightSample light) {
+        const float3 N = normalize(surface.normal);
+        const float3 L = normalize(light.direction);
+        const float3 V = normalize(surface.viewDir);
+
+        // MToon keeps signed N.L and applies the shift before the width
+        // operator. The shadow mask feeds the geometric term.
+        const float ndl = dot(N, L);
+        const float shadow = lerp(1.0, light.shadow, smoothstep(0.02, 0.3, saturate(ndl)));
+        const float shifted = ndl * shadow + surface.shadingShift;
+        const float feather = 1.0 - saturate(surface.shadingToony);
+        const float shading = mtoonLinearStep(-feather, feather, shifted);
+        const float3 toon = lerp(surface.shadeColor, surface.baseColor, shading);
+
+        const bool nonPhysical = surface.nonPhysical > 0.5;
+        const bool normalized = nonPhysical || surface.keyLightNormalization > 0.5;
+        const float3 lightFactor = normalized
+            ? light.color
+            : light.color * (light.illuminance * light.attenuation / 3.141592653589793) *
+                  view.cameraPosExposure.w;
+
+        // Parametric rim plus matcap, multiplied by the rim mask and mixed
+        // between unlit white and the lighting term.
+        const float ndv = saturate(dot(N, V));
+        const float parametricRim =
+            pow(saturate(1.0 - ndv + surface.rimLift), max(surface.rimFresnelPower, 1.0e-3));
+        const float3 rim = surface.rimColor * parametricRim +
+                           surface.matcapColor * surface.matcapIntensity;
+        const float3 rimMix = lerp(float3(1.0), lightFactor, saturate(surface.rimLightingMix));
+
+        return toon * lightFactor + rim * rimMix;
+    }
+
+    float3 indirect(MToonSurface surface, AmbientSample ambient) {
+        if (surface.nonPhysical > 0.5)
+            return float3(0.0);
+        if (surface.keyLightNormalization > 0.5) {
+            const float3 irradiance = ambient.irradiance / max(ambient.illuminance, 1.0e-6);
+            return surface.baseColor * irradiance * surface.occlusion;
+        }
+        // giEqualization has no visible effect while the engine ambient is a
+        // constant; it stays in the parameter block for the M2.8 harness.
+        return surface.baseColor * ambient.irradiance * view.cameraPosExposure.w /
+               3.141592653589793 * surface.occlusion;
+    }
+
+    float3 finish(MToonSurface surface, float3 accum) {
+        return accum + surface.emissive;
+    }
+};

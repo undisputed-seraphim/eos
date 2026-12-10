@@ -40,26 +40,48 @@ BOOST_AUTO_TEST_CASE(cascades_are_snapped_to_texels) {
 	}
 	BOOST_CHECK_CLOSE(first.cascades[3].splitDistance, camera.shadowDistance, 0.001f);
 
-	// A sub-texel camera translation must not move the light-space x/y grid.
-	const float shift = first.cascades[0].texelWorldSize * 0.001f;
-	camera.position.x += shift;
-	const eos::render::ShadowCascades second = eos::render::computeShadowCascades(camera, light, 1.0f, 4, 1024);
-	for (uint32_t cascade = 0; cascade < first.count; ++cascade) {
-		for (uint32_t row = 0; row < 2; ++row) {
-			for (uint32_t column = 0; column < 4; ++column) {
-				BOOST_CHECK_SMALL(
-					first.cascades[cascade].lightViewProjection(column, row) -
-						second.cascades[cascade].lightViewProjection(column, row),
-					1.0e-4f);
-			}
-		}
-	}
+	const Camera base = camera;
+	const float texel = first.cascades[0].texelWorldSize;
+	const float texelClip = 2.0f / 1024.0f;
 
-	// A larger move changes the projected x/y grid.
-	camera.position.x += first.cascades[0].texelWorldSize * 3.0f;
+	// A sub-texel move may not change anything, or may cross exactly one texel
+	// boundary. It may never slide by a fraction.
+	camera.position.x += texel * 0.3f;
+	const eos::render::ShadowCascades second = eos::render::computeShadowCascades(camera, light, 1.0f, 4, 1024);
+	const float smallDelta =
+		std::abs(second.cascades[0].lightViewProjection(3, 0) - first.cascades[0].lightViewProjection(3, 0));
+	BOOST_CHECK(smallDelta < 1.0e-6f || std::abs(smallDelta - texelClip) < 1.0e-6f);
+
+	// A 1.3-texel move lands one or two whole texels away.
+	camera.position = base.position;
+	camera.position.x += texel * 1.3f;
 	const eos::render::ShadowCascades third = eos::render::computeShadowCascades(camera, light, 1.0f, 4, 1024);
-	BOOST_CHECK(
-		std::abs(first.cascades[0].lightViewProjection(3, 0) - third.cascades[0].lightViewProjection(3, 0)) > 1.0e-5f);
+	const float largeDelta =
+		std::abs(third.cascades[0].lightViewProjection(3, 0) - first.cascades[0].lightViewProjection(3, 0));
+	const float texelsMoved = largeDelta / texelClip;
+	BOOST_CHECK(std::abs(texelsMoved - std::round(texelsMoved)) < 1.0e-4f);
+	BOOST_CHECK(texelsMoved > 0.5f);
+}
+
+BOOST_AUTO_TEST_CASE(cascades_include_casters_toward_the_light) {
+	Camera camera;
+	camera.position = {0.0f, 0.0f, 10.0f};
+	camera.target = {0.0f, 0.0f, 0.0f};
+	camera.fovYRadians = eos::math::radians(45.0f);
+	camera.nearPlane = 0.1f;
+	camera.shadowDistance = 50.0f;
+
+	DirectionalLight light;
+	light.direction = {0.4f, 0.8f, 0.5f};
+	const eos::math::Vec3f lightToward = eos::math::normalize(light.direction);
+
+	const float casterReach = 40.0f;
+	const eos::render::ShadowCascades cascades =
+		eos::render::computeShadowCascades(camera, light, 1.0f, 4, 1024, casterReach);
+	const eos::render::ShadowCascade& cascade = cascades.cascades[0];
+	const eos::math::Vec3f caster = cascade.center + lightToward * (cascade.radius + casterReach * 0.5f);
+	const eos::math::Vec3f ndc = eos::math::transformPoint(cascade.lightViewProjection, caster);
+	BOOST_CHECK(ndc.z >= 0.0f && ndc.z <= 1.0f);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

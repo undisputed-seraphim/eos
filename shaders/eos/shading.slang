@@ -1,11 +1,12 @@
 #pragma once
 
+#include "eos/attributes.slang"
 #include "eos/common.slang"
 #include "eos/view.slang"
 
 // Material ramp gradient. The material source owns the rest of group 2; the
 // ramp lives here because PBCel samples it while evaluating the key light.
-[[vk::binding(9, 2)]] Texture2D<float4> rampTex;
+[[vk::binding(9, 2)]] [eosTexture("ramp")] Texture2D<float4> rampTex;
 [[vk::binding(10, 2)]] SamplerState rampSampler;
 
 // Group 0 shadow resources. The engine owns both; materials only sample them.
@@ -33,6 +34,7 @@ struct AmbientSample {
 // shared by the default PBCel material and the MToon preset.
 struct SurfaceData {
     float3 normal;
+    float3 geometricNormal;
     float3 baseColor;
     float3 shadeColor;
     float2 uv;
@@ -75,21 +77,19 @@ float sampleToonRamp(float value, float mode, float steps) {
         // parameter rather than uniform control flow.
         return saturate(rampTex.SampleLevel(rampSampler, float2(clamped, 0.5), 0.0).r);
     }
-    const float count = max(steps, 1.0);
-    return floor(clamped * count + 0.5) / count;
+    const float count = max(floor(steps + 0.5), 1.0);
+    if (count <= 1.0)
+        return step(0.5, clamped);
+    return min(floor(clamped * count), count - 1.0) / (count - 1.0);
 }
 
 
 // Samples the CSM array for a lit mask. The comparison sampler returns 1 when
 // the stored reverse-Z depth is below the receiver reference, which is exactly
 // "nothing occludes this fragment".
-float sampleShadow(float3 worldPosition, float3 normal, float receiveShadow, float selfShadow) {
+float sampleShadow(float3 worldPosition, float3 geometricNormal, float receiveShadow) {
     if (receiveShadow < 0.5)
         return 1.0;
-
-    // With self-shadowing disabled, keep external shadows but bias the lookup
-    // far enough to suppress a surface shadowing itself.
-    const float selfScale = selfShadow < 0.5 ? 8.0 : 1.0;
 
     const float viewDepth = -mul(view.view, float4(worldPosition, 1.0)).z;
     if (viewDepth > view.cascadeSplits.w)
@@ -104,10 +104,10 @@ float sampleShadow(float3 worldPosition, float3 normal, float receiveShadow, flo
         }
     }
 
-    // Normal-offset bias: push the receiver along its normal by a fraction of a
-    // shadow texel to avoid acne on curved surfaces.
+    // Normal-offset bias uses the geometric normal so detail normal maps do not
+    // make the offset swim.
     const float3 offsetPosition =
-        worldPosition + normal * (view.shadowParams.y * selfScale * view.cascadeTexelSize[cascade]);
+        worldPosition + geometricNormal * (view.shadowParams.y * view.cascadeTexelSize[cascade]);
     const float4 clip = mul(view.shadowMatrices[cascade], float4(offsetPosition, 1.0));
     if (clip.w <= 0.0)
         return 1.0;
@@ -117,7 +117,8 @@ float sampleShadow(float3 worldPosition, float3 normal, float receiveShadow, flo
     if (any(uv < 0.0) || any(uv > 1.0) || ndc.z < 0.0 || ndc.z > 1.0)
         return 1.0;
 
-    const float reference = ndc.z + view.shadowParams.x * selfScale;
+    const float reference = ndc.z + view.shadowParams.x * view.cascadeTexelSize[cascade] *
+                                       view.cascadeDepthScale[cascade];
     const float texel = view.shadowParams.w;
     float lit = 0.0;
     [unroll]
@@ -128,7 +129,11 @@ float sampleShadow(float3 worldPosition, float3 normal, float receiveShadow, flo
                 shadowSampler, float3(uv + float2(x, y) * texel, cascade), reference);
         }
     }
-    return saturate(lit / 9.0);
+    lit = saturate(lit / 9.0);
+    // Fade the mask out at the far cascade distance to avoid a hard cutoff.
+    const float lastSplit = view.cascadeSplits.w;
+    const float fade = smoothstep(lastSplit * 0.9, lastSplit, viewDepth);
+    return lerp(lit, 1.0, fade);
 }
 
 // User-programmable lighting loop. A material supplies a Surface type and the
@@ -168,14 +173,10 @@ struct PBCel : IShadingModel {
         // geometric term and toony blends the stepped ramp back toward smooth
         // NdotL. The shadow mask feeds the ramp input rather than darkening the
         // result afterward, so a shadowed region selects the shade band.
-        const float illuminance = lerp(light.illuminance, 1.0, saturate(surface.keyLightNormalization));
-        float shadow =
-            sampleShadow(surface.worldPosition, surface.normal, surface.receiveShadow, surface.selfShadow);
+        const float illuminance = light.illuminance;
         // Fade the mask at grazing light angles; the ramp is already dark there,
         // and it hides self-shadow acne at the terminator.
-        shadow = lerp(1.0, shadow, smoothstep(0.02, 0.3, light.ndl));
-        if (surface.nonPhysical > 0.5)
-            shadow = 1.0;
+        const float shadow = lerp(1.0, light.shadow, smoothstep(0.02, 0.3, light.ndl));
         const float biased = saturate(light.ndl * shadow + surface.shadingShift);
         const float stepped = sampleToonRamp(biased, surface.rampMode, surface.rampSteps);
         const float ramp = lerp(biased, stepped, saturate(surface.toony));
@@ -227,10 +228,11 @@ struct PBCel : IShadingModel {
         // the renderable does not change when scene illuminance changes.
         if (surface.nonPhysical > 0.5)
             return float3(0.0);
-        const float3 irradiance = surface.keyLightNormalization > 0.5
-            ? ambient.irradiance / max(ambient.illuminance, 1.0e-6)
-            : ambient.irradiance;
-        return surface.baseColor * irradiance * view.cameraPosExposure.w / 3.141592653589793 *
+        if (surface.keyLightNormalization > 0.5) {
+            const float3 irradiance = ambient.irradiance / max(ambient.illuminance, 1.0e-6);
+            return surface.baseColor * irradiance * surface.occlusion;
+        }
+        return surface.baseColor * ambient.irradiance * view.cameraPosExposure.w / 3.141592653589793 *
                surface.occlusion;
     }
 
@@ -241,13 +243,13 @@ struct PBCel : IShadingModel {
     }
 };
 
-float3 shade<T : IShadingModel>(T model, T.Surface surface, float3 normal) {
+float3 shade<T : IShadingModel>(T model, T.Surface surface, float3 normal, float shadow) {
     LightSample light;
     light.direction = normalize(view.lightDirIntensity.xyz);
     light.color = view.lightColor.rgb;
     light.ndl = saturate(dot(normalize(normal), light.direction));
     light.illuminance = view.lightDirIntensity.w;
-    light.shadow = 1.0;
+    light.shadow = shadow;
     light.attenuation = 1.0;
 
     AmbientSample ambient;
@@ -255,4 +257,8 @@ float3 shade<T : IShadingModel>(T model, T.Surface surface, float3 normal) {
     ambient.illuminance = view.lightDirIntensity.w;
 
     return model.finish(surface, model.directLight(surface, light) + model.indirect(surface, ambient));
+}
+
+float3 shade<T : IShadingModel>(T model, T.Surface surface, float3 normal) {
+    return shade(model, surface, normal, 1.0);
 }

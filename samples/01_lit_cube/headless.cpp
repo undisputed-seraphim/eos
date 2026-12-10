@@ -15,7 +15,9 @@
 #include "eos/core/log.h"
 #include "eos/gpu/context.h"
 #include "eos/render/renderer.h"
+#include "mtoon_material.h"
 #include "sample_content.h"
+#include "toon_material.h"
 
 namespace {
 
@@ -32,6 +34,7 @@ struct Options {
 	bool mtoonNormalized = false;
 	bool shadows = false;
 	float illuminance = 100000.0f;
+	float ambientFraction = 0.05f;
 	std::string reloadMaterialPath;
 };
 
@@ -84,6 +87,11 @@ bool parseArgs(int argc, char** argv, Options& options) {
 			if (!parseF64(argv[++i], value) || value < 0.0)
 				return false;
 			options.illuminance = static_cast<float>(value);
+		} else if (arg == "--ambient-fraction" && i + 1 < argc) {
+			double value = 0.0;
+			if (!parseF64(argv[++i], value) || value < 0.0)
+				return false;
+			options.ambientFraction = static_cast<float>(value);
 		} else if (arg == "--reload-material-path" && i + 1 < argc) {
 			options.reloadMaterialPath = argv[++i];
 		} else {
@@ -104,7 +112,7 @@ int main(int argc, char** argv) {
 			"usage: eos_lit_cube_headless [--output FILE] [--width N] [--height N] "
 			"[--variant N] [--tonemap N] [--gain F] [--multi-material] "
 			"[--multi-definition] [--mtoon-cards] [--mtoon-normalized] [--shadows] "
-			"[--illuminance F] [--reload-material-path FILE]\n");
+			"[--illuminance F] [--ambient-fraction F] [--reload-material-path FILE]\n");
 		return 2;
 	}
 
@@ -216,18 +224,42 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 
+		auto gradient = eos::samples::makeGradientAlphaTexture();
+		const eos::render::TextureLevelView gradientLevel{gradient.data(), 16, 16};
+		const eos::render::MaterialTexture gradientBinding{
+			"albedoTex", std::span<const eos::render::TextureLevelView>(&gradientLevel, 1), true};
+		eos::render::MaterialDesc blended;
+		blended.definition = "lit_default";
+		blended.variant = 1;
+		blended.baseColor = {0.9f, 0.6f, 1.0f, 1.0f};
+		blended.overrideBlend = true;
+		blended.blend = eos::material::BlendMode::Alpha;
+		blended.textures = std::span<const eos::render::MaterialTexture>(&gradientBinding, 1);
+		auto blendedMaterial = renderer.addMaterial(blended);
+		if (!blendedMaterial) {
+			std::fprintf(stderr, "blended caster setup failed: %s\n", blendedMaterial.error().message.c_str());
+			return 1;
+		}
+
 		eos::samples::configureShadowScene(
 			scene,
 			quadMesh->index,
 			cubeMesh->index,
 			groundMaterial->index,
 			casterMaterial->index,
-			alphaCasterMaterial->index);
+			alphaCasterMaterial->index,
+			blendedMaterial->index);
 	} else if (options.mtoonCards) {
 		auto sphere = eos::samples::makeSphereMesh();
 		auto sphereMesh = renderer.addMesh(sphere.vertices, sphere.indices);
 		if (!sphereMesh) {
 			std::fprintf(stderr, "sphere mesh setup failed: %s\n", sphereMesh.error().message.c_str());
+			return 1;
+		}
+		auto mirrored = eos::samples::makeMirroredQuadMesh();
+		auto mirroredMesh = renderer.addMesh(mirrored.vertices, mirrored.indices);
+		if (!mirroredMesh) {
+			std::fprintf(stderr, "mirrored mesh setup failed: %s\n", mirroredMesh.error().message.c_str());
 			return 1;
 		}
 		auto cards = eos::samples::createMToonCards(renderer);
@@ -239,7 +271,7 @@ int main(int argc, char** argv) {
 		cardMaterials.reserve(cards->size());
 		for (const eos::render::MaterialHandle handle : *cards)
 			cardMaterials.push_back(handle.index);
-		eos::samples::configureMToonCardsScene(scene, sphereMesh->index, cardMaterials);
+		eos::samples::configureMToonCardsScene(scene, sphereMesh->index, cardMaterials, mirroredMesh->index);
 	} else if (options.mtoonNormalized) {
 		auto sphere = eos::samples::makeSphereMesh();
 		auto sphereMesh = renderer.addMesh(sphere.vertices, sphere.indices);
@@ -247,20 +279,23 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "sphere mesh setup failed: %s\n", sphereMesh.error().message.c_str());
 			return 1;
 		}
+		eos::samples::MToonSettings settings;
+		settings.shadeColor = {0.12f, 0.05f, 0.2f, 1.0f};
+		settings.shadingToony = 1.0f;
+		settings.keyLightNormalization = true;
+		auto parameters = eos::samples::mtoonParameters(settings);
 		eos::render::MaterialDesc normalized;
 		normalized.definition = "lit_mtoon";
 		normalized.variant = 0;
 		normalized.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
-		normalized.shadeColor = {0.12f, 0.05f, 0.2f, 1.0f};
-		normalized.shadingToony = 1.0f;
-		normalized.rampSteps = 3.0f;
-		normalized.keyLightNormalization = true;
+		normalized.parameters = parameters.span();
 		auto material = renderer.addMaterial(normalized);
 		if (!material) {
 			std::fprintf(stderr, "normalized material setup failed: %s\n", material.error().message.c_str());
 			return 1;
 		}
-		eos::samples::configureSphereScene(scene, sphereMesh->index, material->index, options.illuminance);
+		eos::samples::configureSphereScene(
+			scene, sphereMesh->index, material->index, options.illuminance, options.ambientFraction);
 	} else if (options.multiDefinition) {
 		const uint8_t white[4] = {255, 255, 255, 255};
 		const eos::render::TextureLevelView whiteLevel{white, 1, 1};
@@ -408,7 +443,7 @@ int main(int argc, char** argv) {
 	}
 	if (options.mtoonCards) {
 		const eos::gpu::FrameStats& stats = renderer.stats();
-		if (stats.prepassDraws != 8 || stats.forwardDraws != 8) {
+		if (stats.prepassDraws != 9 || stats.forwardDraws != 9) {
 			std::fprintf(
 				stderr, "MToon card stats mismatch: prepass=%u forward=%u\n", stats.prepassDraws, stats.forwardDraws);
 			return 1;

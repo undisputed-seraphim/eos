@@ -10,6 +10,8 @@
 #include "lit_output_material.h"
 #include "lit_prepass_material.h"
 #include "lit_shadow_material.h"
+#include "mtoon_material.h"
+#include "toon_material.h"
 
 namespace eos::samples {
 namespace {
@@ -92,6 +94,15 @@ MeshData makeQuadMesh() {
 	return mesh;
 }
 
+MeshData makeMirroredQuadMesh() {
+	MeshData mesh = makeQuadMesh();
+	mesh.vertices[0].uv = {1.0f, 1.0f};
+	mesh.vertices[1].uv = {0.0f, 1.0f};
+	mesh.vertices[2].uv = {0.0f, 0.0f};
+	mesh.vertices[3].uv = {1.0f, 0.0f};
+	return mesh;
+}
+
 MeshData makeSphereMesh(uint32_t segments, uint32_t rings) {
 	constexpr float kPi = 3.14159265358979323846f;
 	segments = std::max(segments, 3u);
@@ -156,6 +167,21 @@ std::vector<uint8_t> makeAlphaCheckerTexture() {
 			pixels[index + 1] = hole ? 140 : 200;
 			pixels[index + 2] = hole ? 240 : 255;
 			pixels[index + 3] = hole ? 0 : 255;
+		}
+	}
+	return pixels;
+}
+
+std::vector<uint8_t> makeGradientAlphaTexture() {
+	constexpr uint32_t kSize = 16;
+	std::vector<uint8_t> pixels(static_cast<size_t>(kSize) * kSize * 4);
+	for (uint32_t y = 0; y < kSize; ++y) {
+		for (uint32_t x = 0; x < kSize; ++x) {
+			const size_t index = (static_cast<size_t>(y) * kSize + x) * 4;
+			pixels[index + 0] = 180;
+			pixels[index + 1] = 120;
+			pixels[index + 2] = 235;
+			pixels[index + 3] = static_cast<uint8_t>(x * 255 / (kSize - 1));
 		}
 	}
 	return pixels;
@@ -262,13 +288,15 @@ eos::Result<std::vector<eos::render::MaterialHandle>> createMToonCards(eos::rend
 	const std::vector<uint8_t> matcap = makeMatcapTexture();
 
 	std::vector<eos::render::MaterialHandle> handles;
-	handles.reserve(8);
-	const auto addCard = [&](eos::render::MaterialDesc description,
+	handles.reserve(9);
+	const auto addCard = [&](eos::render::MaterialParameterList parameters,
 							 bool normalMap,
 							 bool emissiveMap,
 							 bool occlusionMap,
 							 bool rampMap,
-							 bool matcapMap) -> eos::Result<void> {
+							 bool matcapMap,
+							 std::string_view definition,
+							 uint32_t variant) -> eos::Result<void> {
 		std::vector<eos::render::TextureLevelView> levels;
 		levels.reserve(6);
 		std::vector<eos::render::MaterialTexture> textures;
@@ -304,8 +332,11 @@ eos::Result<std::vector<eos::render::MaterialHandle>> createMToonCards(eos::rend
 			samplers.push_back(rampSampler);
 		}
 
-		description.definition = "lit_mtoon";
-		description.variant = 0;
+		eos::render::MaterialDesc description;
+		description.definition = definition;
+		description.variant = variant;
+		description.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
+		description.parameters = parameters.span();
 		description.textures = textures;
 		description.samplers = samplers;
 		auto handle = renderer.addMaterial(description);
@@ -315,96 +346,92 @@ eos::Result<std::vector<eos::render::MaterialHandle>> createMToonCards(eos::rend
 		return {};
 	};
 
-	eos::render::MaterialDesc card;
-	card.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
+	MToonSettings card;
 	card.shadeColor = {0.12f, 0.04f, 0.22f, 1.0f};
 	card.shadingToony = 1.0f;
-	card.rampSteps = 3.0f;
-	card.specularShininess = 32.0f;
-	card.specularThreshold = 0.5f;
 	card.rimFresnelPower = 3.0f;
-	card.rimThreshold = 0.2f;
-	card.hairShift = 8.0f;
 	card.normalScale = 1.0f;
 	card.occlusionStrength = 1.0f;
 
-	if (auto result = addCard(card, false, false, false, false, false); !result)
+	if (auto result = addCard(mtoonParameters(card), false, false, false, false, false, "lit_mtoon", 0); !result)
 		return eos::makeError(result.error().message, result.error().code);
 
 	card.shadingShift = 0.25f;
-	if (auto result = addCard(card, false, false, false, false, false); !result)
+	if (auto result = addCard(mtoonParameters(card), false, false, false, false, false, "lit_mtoon", 0); !result)
 		return eos::makeError(result.error().message, result.error().code);
 
 	card.shadingShift = 0.0f;
 	card.shadingToony = 0.0f;
-	if (auto result = addCard(card, false, false, false, false, false); !result)
+	if (auto result = addCard(mtoonParameters(card), false, false, false, false, false, "lit_mtoon", 0); !result)
 		return eos::makeError(result.error().message, result.error().code);
 
 	card = {};
-	card.baseColor = {1.0f, 0.65f, 0.35f, 1.0f};
 	card.shadeColor = {0.3f, 0.08f, 0.02f, 1.0f};
 	card.shadingToony = 1.0f;
-	card.rampSteps = 3.0f;
 	card.nonPhysical = true;
-	if (auto result = addCard(card, false, false, false, false, false); !result)
+	if (auto result = addCard(mtoonParameters(card), false, false, false, false, false, "lit_mtoon", 0); !result)
+		return eos::makeError(result.error().message, result.error().code);
+
+	// Specular/hair extension card uses the eos-native PBCel definition.
+	ToonSettings specular;
+	specular.shadeColor = {0.03f, 0.05f, 0.15f, 1.0f};
+	specular.shadingToony = 1.0f;
+	specular.specularColor = {1.0f, 0.95f, 0.8f, 1.0f};
+	specular.specularIntensity = 1.0f;
+	specular.specularShininess = 48.0f;
+	specular.specularThreshold = 0.5f;
+	specular.hairColor = {1.0f, 0.7f, 0.2f, 1.0f};
+	specular.hairIntensity = 1.0f;
+	specular.hairShift = 16.0f;
+	if (auto result = addCard(toonParameters(specular), false, false, false, false, false, "lit_default", 1); !result)
 		return eos::makeError(result.error().message, result.error().code);
 
 	card = {};
-	card.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
-	card.shadeColor = {0.03f, 0.05f, 0.15f, 1.0f};
-	card.shadingToony = 1.0f;
-	card.rampSteps = 3.0f;
-	card.specularColor = {1.0f, 0.95f, 0.8f, 1.0f};
-	card.specularIntensity = 1.0f;
-	card.specularShininess = 48.0f;
-	card.specularThreshold = 0.5f;
-	card.hairColor = {1.0f, 0.7f, 0.2f, 1.0f};
-	card.hairIntensity = 1.0f;
-	card.hairShift = 16.0f;
-	if (auto result = addCard(card, false, false, false, false, false); !result)
-		return eos::makeError(result.error().message, result.error().code);
-
-	card = {};
-	card.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
 	card.shadeColor = {0.02f, 0.12f, 0.14f, 1.0f};
 	card.shadingToony = 1.0f;
-	card.rampSteps = 3.0f;
 	card.rimColor = {0.4f, 1.0f, 1.0f, 1.0f};
-	card.rimIntensity = 1.0f;
 	card.rimFresnelPower = 2.5f;
-	card.rimThreshold = 0.15f;
+	card.rimLift = 0.0f;
+	card.rimLightingMix = 0.0f;
 	card.matcapColor = {1.0f, 1.0f, 1.0f, 1.0f};
 	card.matcapIntensity = 1.0f;
-	if (auto result = addCard(card, false, false, false, false, true); !result)
+	if (auto result = addCard(mtoonParameters(card), false, false, false, false, true, "lit_mtoon", 0); !result)
 		return eos::makeError(result.error().message, result.error().code);
 
 	card = {};
-	card.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
 	card.shadeColor = {0.12f, 0.12f, 0.15f, 1.0f};
 	card.shadingToony = 1.0f;
-	card.rampSteps = 3.0f;
 	card.emissive = {1.0f, 0.35f, 0.1f, 1.0f};
 	card.occlusionStrength = 0.9f;
-	if (auto result = addCard(card, false, true, true, false, false); !result)
+	if (auto result = addCard(mtoonParameters(card), false, true, true, false, false, "lit_mtoon", 0); !result)
 		return eos::makeError(result.error().message, result.error().code);
 
 	card = {};
-	card.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
 	card.shadeColor = {0.05f, 0.18f, 0.05f, 1.0f};
 	card.shadingToony = 1.0f;
-	card.rampSteps = 3.0f;
 	card.normalScale = 2.5f;
 	card.keyLightNormalization = true;
-	card.rampTexture = true;
-	if (auto result = addCard(card, true, false, false, true, false); !result)
+	if (auto result = addCard(mtoonParameters(card), true, false, false, false, false, "lit_mtoon", 0); !result)
+		return eos::makeError(result.error().message, result.error().code);
+
+	// Extra card: a mirrored-UV quad with a detail normal map, covering the
+	// derived tangent handedness path.
+	ToonSettings mirrored;
+	mirrored.normalScale = 2.0f;
+	mirrored.shadingToony = 0.0f;
+	if (auto result = addCard(toonParameters(mirrored), true, false, false, false, false, "lit_default", 1); !result)
 		return eos::makeError(result.error().message, result.error().code);
 
 	return handles;
 }
 
-void configureMToonCardsScene(eos::render::Scene& scene, uint32_t mesh, std::span<const uint32_t> materials) {
+void configureMToonCardsScene(
+	eos::render::Scene& scene,
+	uint32_t mesh,
+	std::span<const uint32_t> materials,
+	uint32_t mirroredMesh) {
 	scene.clear();
-	scene.camera.position = {0.0f, 0.0f, 6.2f};
+	scene.camera.position = {0.0f, 0.0f, 7.2f};
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
 	scene.camera.fovYRadians = eos::math::radians(45.0f);
 	scene.camera.ev100 = 14.0f;
@@ -413,15 +440,16 @@ void configureMToonCardsScene(eos::render::Scene& scene, uint32_t mesh, std::spa
 	scene.lights.keyLight().illuminance = 100000.0f;
 
 	constexpr float kSpacingX = 1.5f;
-	constexpr float kSpacingY = 1.55f;
-	constexpr float kScale = 0.62f;
-	for (size_t index = 0; index < materials.size(); ++index) {
+	constexpr float kSpacingY = 1.3f;
+	constexpr float kScale = 0.55f;
+	const size_t gridCount = materials.size() > 8 ? 8 : materials.size();
+	for (size_t index = 0; index < gridCount; ++index) {
 		const uint32_t row = static_cast<uint32_t>(index / 4);
 		const uint32_t column = static_cast<uint32_t>(index % 4);
 		const eos::render::Entity entity = scene.create();
 		const eos::math::Vec3f position{
 			(static_cast<float>(column) - 1.5f) * kSpacingX,
-			(0.5f - static_cast<float>(row)) * kSpacingY,
+			(1.0f - static_cast<float>(row)) * kSpacingY,
 			0.0f,
 		};
 		scene.transforms().setLocal(
@@ -431,6 +459,13 @@ void configureMToonCardsScene(eos::render::Scene& scene, uint32_t mesh, std::spa
 				eos::math::scaleMatrix({kScale, kScale, kScale}));
 		scene.renderables().add(entity, {.mesh = mesh, .material = materials[index]});
 	}
+
+	if (materials.size() > 8) {
+		const eos::render::Entity entity = scene.create();
+		scene.transforms().setLocal(
+			entity, eos::math::translationMatrix({-2.25f, -1.55f, 0.0f}) * eos::math::scaleMatrix({1.8f, 1.8f, 1.8f}));
+		scene.renderables().add(entity, {.mesh = mirroredMesh, .material = materials[8]});
+	}
 }
 
 void configureShadowScene(
@@ -439,7 +474,8 @@ void configureShadowScene(
 	uint32_t cubeMesh,
 	uint32_t groundMaterial,
 	uint32_t cubeMaterial,
-	uint32_t alphaMaterial) {
+	uint32_t alphaMaterial,
+	uint32_t blendedMaterial) {
 	scene.clear();
 	scene.camera.position = {4.2f, 4.0f, 6.0f};
 	scene.camera.target = {0.0f, 0.2f, 0.0f};
@@ -461,12 +497,22 @@ void configureShadowScene(
 		groundMaterial,
 		eos::math::translationMatrix({0.0f, -1.05f, 0.0f}) * eos::math::scaleMatrix({9.0f, 0.1f, 9.0f}));
 
-	// Solid caster.
+	// Solid caster resting on the ground.
 	addEntity(
 		cubeMesh,
 		cubeMaterial,
-		eos::math::translationMatrix({-1.1f, -0.1f, 0.2f}) *
+		eos::math::translationMatrix({-1.1f, -0.45f, 0.2f}) *
 			eos::math::rotationMatrix(eos::math::fromEuler(0.0f, 0.45f, 0.0f)));
+
+	// L-shaped self-shadowing caster.
+	addEntity(
+		cubeMesh,
+		cubeMaterial,
+		eos::math::translationMatrix({-2.4f, -0.1f, -1.2f}) * eos::math::scaleMatrix({0.45f, 1.8f, 0.45f}));
+	addEntity(
+		cubeMesh,
+		cubeMaterial,
+		eos::math::translationMatrix({-1.85f, 0.7f, -1.2f}) * eos::math::scaleMatrix({1.5f, 0.35f, 0.45f}));
 
 	// Alpha-masked caster floating above the ground.
 	addEntity(
@@ -475,9 +521,22 @@ void configureShadowScene(
 		eos::math::translationMatrix({1.0f, 0.55f, -0.2f}) *
 			eos::math::rotationMatrix(eos::math::fromEuler(-1.57079632679f, 0.35f, 0.0f)) *
 			eos::math::scaleMatrix({1.6f, 1.6f, 1.0f}));
+
+	// Content-driven BLEND plane: visible, but it must not cast an opaque shadow.
+	addEntity(
+		quadMesh,
+		blendedMaterial,
+		eos::math::translationMatrix({2.4f, -0.1f, 0.8f}) *
+			eos::math::rotationMatrix(eos::math::fromEuler(-0.6f, 0.3f, 0.0f)) *
+			eos::math::scaleMatrix({2.0f, 2.0f, 1.0f}));
 }
 
-void configureSphereScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material, float illuminance) {
+void configureSphereScene(
+	eos::render::Scene& scene,
+	uint32_t mesh,
+	uint32_t material,
+	float illuminance,
+	float ambientFraction) {
 	scene.clear();
 	scene.camera.position = {0.0f, 0.0f, 5.2f};
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
@@ -486,6 +545,7 @@ void configureSphereScene(eos::render::Scene& scene, uint32_t mesh, uint32_t mat
 	scene.lights.keyLight().direction = {0.35f, 0.8f, 0.55f};
 	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
 	scene.lights.keyLight().illuminance = illuminance;
+	scene.lights.setAmbientFraction(ambientFraction);
 
 	const eos::render::Entity entity = scene.create();
 	scene.transforms().setLocal(entity, eos::math::scaleMatrix({1.4f, 1.4f, 1.4f}));
