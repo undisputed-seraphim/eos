@@ -28,30 +28,32 @@ struct Renderable {
 };
 
 // One instance submitted to the renderer. objectId is written to the prepass ID
-// target and must be non-zero. depth is a quantized camera distance; the
-// renderer turns it into the per-pass sort direction.
+// target and must be non-zero. The renderer computes per-pass depth from the
+// view camera and the mesh bounds.
 struct RenderItem {
 	eos::math::Mat4f transform = eos::math::Mat4f::identity();
 	uint32_t objectId = 1;
 	uint32_t mesh = UINT32_MAX;
 	uint32_t material = UINT32_MAX;
-	uint32_t depth = 0;
 	uint32_t queue = UINT32_MAX;
 	uint32_t priority = UINT32_MAX;
 };
 
-// Per-pass ordering. Keeping the fields unpacked avoids artificial field
+// Blend mode selects the opaque or transparent bucket. Queue and priority only
+// order within a bucket, so an opaque item at queue 3000 still draws before
+// every transparent item. Keeping the fields unpacked avoids artificial field
 // widths; the comparator supplies the direction for each pass.
 struct SortKey {
 	uint32_t queue = 0;
 	uint32_t priority = 0;
-	uint32_t pipeline = 0;
+	uint64_t pipeline = 0;
 	uint32_t material = 0;
-	uint32_t depth = 0;
+	uint32_t mesh = 0;
+	float depth = 0.0f;
 };
 
-// Opaque order: queue, priority, pipeline, material, then front-to-back depth.
-// Lower queues sort first; higher priorities sort first.
+// Opaque order: queue, priority, pipeline, material, mesh, then front-to-back
+// depth. Lower queues sort first; higher priorities sort first.
 [[nodiscard]] constexpr bool opaqueLess(const SortKey& a, const SortKey& b) noexcept {
 	if (a.queue != b.queue)
 		return a.queue < b.queue;
@@ -61,22 +63,26 @@ struct SortKey {
 		return a.pipeline < b.pipeline;
 	if (a.material != b.material)
 		return a.material < b.material;
+	if (a.mesh != b.mesh)
+		return a.mesh < b.mesh;
 	return a.depth < b.depth;
 }
 
-// Transparent order: queue, priority, pipeline, then back-to-front depth and
-// material. Depth comes before material so blending remains correct across
-// material changes.
+// Transparent order: queue, priority, back-to-front depth, pipeline, material
+// and mesh. Depth comes directly after queue/priority so blended geometry
+// composites correctly across definitions and blend modes.
 [[nodiscard]] constexpr bool transparentLess(const SortKey& a, const SortKey& b) noexcept {
 	if (a.queue != b.queue)
 		return a.queue < b.queue;
 	if (a.priority != b.priority)
 		return a.priority > b.priority;
-	if (a.pipeline != b.pipeline)
-		return a.pipeline < b.pipeline;
 	if (a.depth != b.depth)
 		return a.depth > b.depth;
-	return a.material < b.material;
+	if (a.pipeline != b.pipeline)
+		return a.pipeline < b.pipeline;
+	if (a.material != b.material)
+		return a.material < b.material;
+	return a.mesh < b.mesh;
 }
 
 class RenderableManager {

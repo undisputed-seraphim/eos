@@ -84,7 +84,7 @@ template <class T, size_t C, size_t R>
 template <class T>
 [[nodiscard]] inline Mat<T, 4, 4> inverse(const Mat<T, 4, 4>& m) noexcept {
 	// Gauss-Jordan on a row-major augmented copy. Performance is irrelevant for
-	// the once-per-frame matrices M1 inverts.
+	// the once-per-frame matrices the renderer inverts.
 	T a[4][8] = {};
 	for (size_t row = 0; row < 4; ++row) {
 		for (size_t column = 0; column < 4; ++column)

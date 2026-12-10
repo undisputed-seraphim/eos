@@ -12,6 +12,10 @@ struct FrameStats {
 	uint32_t passes = 0;
 	uint32_t draws = 0;
 	uint32_t instances = 0;
+	uint32_t prepassDraws = 0;
+	uint32_t prepassInstances = 0;
+	uint32_t forwardDraws = 0;
+	uint32_t forwardInstances = 0;
 	uint32_t bindGroups = 0;
 	uint32_t pipelineBinds = 0;
 	uint32_t bufferWrites = 0;
@@ -21,6 +25,10 @@ struct FrameStats {
 		passes = 0;
 		draws = 0;
 		instances = 0;
+		prepassDraws = 0;
+		prepassInstances = 0;
+		forwardDraws = 0;
+		forwardInstances = 0;
 		bindGroups = 0;
 		pipelineBinds = 0;
 		bufferWrites = 0;
@@ -30,11 +38,16 @@ struct FrameStats {
 	void log(const char* logger) const {
 		EOS_LOG_INFO(
 			logger,
-			"frame {}: passes={} draws={} instances={} bindGroups={} pipelineBinds={} bufferWrites={} bytes={}",
+			"frame {}: passes={} draws={} instances={} prepass={}/{} forward={}/{} bindGroups={} "
+			"pipelineBinds={} bufferWrites={} bytes={}",
 			eos::log::frame(),
 			passes,
 			draws,
 			instances,
+			prepassDraws,
+			prepassInstances,
+			forwardDraws,
+			forwardInstances,
 			bindGroups,
 			pipelineBinds,
 			bufferWrites,

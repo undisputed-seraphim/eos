@@ -10,7 +10,7 @@
 
 namespace eos::samples {
 
-// M0 renderer: hand-written WGSL, one scene pass into a linear HDR target and an
+// Triangle renderer: hand-written WGSL, one scene pass into a linear HDR target and an
 // explicit sRGB output-transform pass into a non-sRGB target. The passes run
 // through the frame graph so the resource/culling path is exercised.
 class TriangleRenderer {

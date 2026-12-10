@@ -7,7 +7,7 @@
 
 namespace eos::math {
 
-// Right-handed quaternion. q and -q represent the same rotation; M1 does not
+// Right-handed quaternion. q and -q represent the same rotation; The runtime does not
 // enforce a hemisphere for interpolation.
 struct Quat {
 	float x = 0.0f;

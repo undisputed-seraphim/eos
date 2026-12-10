@@ -63,7 +63,7 @@ public:
 			return SDL_APP_FAILURE;
 		}
 
-		window_ = SDL_CreateWindow("eos - M0 triangle", 960, 540, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+		window_ = SDL_CreateWindow("eos - triangle", 960, 540, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 		if (!window_) {
 			std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
 			return SDL_APP_FAILURE;

@@ -56,7 +56,7 @@ private:
 	size_t index_;
 };
 
-// M1 frame graph: ordered render passes, resource lifetime tracking, dead-pass
+// Frame graph: ordered render passes, resource lifetime tracking, dead-pass
 // culling and a persistent texture pool keyed by a caller-provided id. Keys are
 // caller-scoped; same-shaped transients with different keys are not shared.
 // There is no aliasing or async-compute scheduling yet.

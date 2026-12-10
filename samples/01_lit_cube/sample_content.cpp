@@ -169,7 +169,9 @@ void configureMultiMaterialScene(
 	addCube({-1.6f, 0.0f, 0.8f}, 0.5f);
 	addCube({-1.6f, 0.0f, -1.4f}, 0.9f);
 	addQuad({1.5f, 0.0f, 0.6f}, -0.35f);
-	addQuad({1.5f, 0.0f, -1.5f}, 0.25f);
+	// Turn this one past 90 degrees so the double-sided back face is visible and
+	// exercises both the cull pipeline key and the flipped shading normal.
+	addQuad({1.5f, 0.0f, -1.5f}, 2.2f);
 }
 
 void configureMultiDefinitionScene(

@@ -5,10 +5,6 @@
 #include "eos/shading.slang"
 
 [__AttributeUsage(_AttributeTargets.Function)]
-struct eosModels {
-    int count;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
 struct eosQueue {
     int value;
 };
@@ -23,6 +19,10 @@ struct eosDepthTest {
 [__AttributeUsage(_AttributeTargets.Function)]
 struct eosDepthWrite {
     int value;
+};
+[__AttributeUsage(_AttributeTargets.Function)]
+struct eosBlend {
+    string value;
 };
 
 // Override constant used by the override golden. The default of 1.0 keeps the
@@ -50,19 +50,19 @@ VSOut vsMain(
 }
 
 [shader("fragment")]
-[eosModels(2)]
 [eosQueue(2000)]
 [eosCull("back")]
 [eosDepthTest(1)]
 [eosDepthWrite(1)]
-float4 fsMain(VSOut input) : SV_Target {
+[eosBlend("opaque")]
+float4 fsMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     float4 texel = albedoTex.Sample(albedoSampler, input.uv);
     float alpha = texel.a * params.baseColor.a;
     if (alpha < params.alphaCutoff)
         discard;
 
     SurfaceData surface;
-    surface.normal = normalize(input.normal);
+    surface.normal = normalize(input.normal) * (isFrontFace ? 1.0 : -1.0);
     surface.baseColor = texel.rgb * params.baseColor.rgb;
     surface.uv = input.uv;
 

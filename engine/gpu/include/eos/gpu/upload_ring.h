@@ -11,7 +11,7 @@
 
 namespace eos::gpu {
 
-// M1 upload path: queue.writeBuffer, which is also the efficient path on the
+// Upload path: queue.writeBuffer, which is also the efficient path on the
 // web. A staging-buffer ring can replace the internals later without changing
 // callers.
 class UploadRing {

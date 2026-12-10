@@ -18,7 +18,8 @@ struct AmbientSample {
 };
 
 // User-programmable lighting loop. A material supplies a Surface type and the
-// model implements the three stages. M1 ships Unlit and a minimal PBCel.
+// model implements the three stages. The current runtime ships Unlit and a
+// minimal PBCel.
 interface IShadingModel {
     associatedtype Surface;
 

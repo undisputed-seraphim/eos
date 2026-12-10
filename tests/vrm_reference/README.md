@@ -1,6 +1,6 @@
 # three-vrm reference renderer
 
-Pinned reference environment for M2 MToon conformance. The harness renders the
+Pinned reference environment for toon conformance. The harness renders the
 same VRM avatar with [`@pixiv/three-vrm`](https://github.com/pixiv/three-vrm) in
 headless Chrome, then compares the eos native and Chrome captures against the
 reference images.
@@ -32,12 +32,13 @@ tests use the same browser family and dependency tree.
 
 ## Status
 
-M2.0 pins the dependency set and browser baseline. The renderer page, fixed
-camera/light rig, reference capture script and comparison thresholds land in
-M2.8. Until then this directory is a dependency gate, not a test target.
+The dependency set and browser baseline are pinned here. The renderer page,
+fixed camera/light rig, reference capture script and comparison thresholds are
+not implemented yet; until then this directory is a dependency gate, not a
+test target.
 
 ## Fallback
 
-If the avatar or reference harness cannot be cleared, M2 uses the synthetic
-MToon parameter cards as the conformance gate and real-VRM conformance moves to
-M3. The fallback is recorded in `M2_TODO.md` rather than silently dropped.
+If the avatar or reference harness cannot be cleared, the conformance gate
+uses synthetic MToon parameter cards and real-VRM conformance moves to the next
+milestone.

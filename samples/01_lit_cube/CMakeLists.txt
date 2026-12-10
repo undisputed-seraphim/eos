@@ -59,7 +59,8 @@ if(EOS_BUILD_WINDOWED)
     eos::sdl3
     eos::sample::common)
   target_compile_definitions(eos_lit_cube PRIVATE
-    EOS_MATERIAL_JSON="${EOS_SHADER_lit_default_OUT_DIR}/lit_default.json")
+    EOS_MATERIAL_JSON="${EOS_SHADER_lit_default_OUT_DIR}/lit_default.json"
+    EOS_FLAT_MATERIAL_JSON="${EOS_SHADER_lit_flat_OUT_DIR}/lit_flat.json")
 
   if(EMSCRIPTEN)
     set_target_properties(eos_lit_cube PROPERTIES SUFFIX ".html")

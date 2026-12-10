@@ -142,7 +142,8 @@ jobs:
 
   windows:
     name: windows (MSVC 2026)
-    runs-on: windows-latest
+    # Pin the runner image alongside VCPKG_TAG so toolset changes are explicit.
+    runs-on: windows-2025
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5

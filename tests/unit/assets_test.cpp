@@ -43,6 +43,24 @@ BOOST_AUTO_TEST_CASE(load_damaged_helmet) {
 	BOOST_CHECK_EQUAL(asset->textures[0].height(), asset->textures[0].levels[0].height);
 }
 
+BOOST_AUTO_TEST_CASE(load_seed_san) {
+	const std::string path = std::string(EOS_ASSET_DIR) + "/Seed-san/vrm/Seed-san.vrm";
+	std::ifstream file(path, std::ios::binary);
+	if (!file) {
+		BOOST_TEST_MESSAGE("skipping Seed-san test; run scripts/fetch-assets.py first");
+		return;
+	}
+	file.close();
+
+	auto asset = eos::assets::loadGltf(path);
+	BOOST_REQUIRE(asset);
+	BOOST_CHECK_EQUAL(asset->meshes.size(), 21u);
+	BOOST_CHECK_EQUAL(asset->materials.size(), 17u);
+	BOOST_CHECK_EQUAL(asset->nodes.size(), 21u);
+	BOOST_CHECK(!asset->textures.empty());
+	BOOST_CHECK(asset->bounds.valid());
+}
+
 BOOST_AUTO_TEST_CASE(rejects_malformed_gltf) {
 	const std::filesystem::path path = std::filesystem::temp_directory_path() / "eos_malformed.gltf";
 	{

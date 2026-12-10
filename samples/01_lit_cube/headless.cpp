@@ -156,27 +156,64 @@ int main(int argc, char** argv) {
 	if (options.multiDefinition) {
 		const uint8_t white[4] = {255, 255, 255, 255};
 		const eos::render::TextureLevelView whiteLevel{white, 1, 1};
-		const eos::render::MaterialTexture whiteTexture{
-			"albedoTex", std::span<const eos::render::TextureLevelView>(&whiteLevel, 1), true};
-		const eos::render::MaterialSampler flatSampler{
-			"albedoSampler",
-			wgpu::AddressMode::ClampToEdge,
-			wgpu::AddressMode::ClampToEdge,
-			wgpu::AddressMode::ClampToEdge,
-			wgpu::FilterMode::Nearest,
-			wgpu::FilterMode::Nearest,
-			wgpu::MipmapFilterMode::Nearest,
-			1.0f,
-			wgpu::CompareFunction::Undefined};
+		const uint8_t tintPixels[2 * 2 * 4] = {
+			124,
+			237,
+			225,
+			255,
+			107,
+			218,
+			211,
+			255,
+			107,
+			218,
+			211,
+			255,
+			124,
+			237,
+			225,
+			255,
+		};
+		const eos::render::TextureLevelView tintLevel{tintPixels, 2, 2};
+		const eos::render::MaterialTexture textures[2] = {
+			{"albedoTex", std::span<const eos::render::TextureLevelView>(&whiteLevel, 1), true},
+			{"tintTex", std::span<const eos::render::TextureLevelView>(&tintLevel, 1), true},
+		};
+		const eos::render::MaterialSampler samplers[2] = {
+			{"albedoSampler",
+			 wgpu::AddressMode::Repeat,
+			 wgpu::AddressMode::Repeat,
+			 wgpu::AddressMode::Repeat,
+			 wgpu::FilterMode::Linear,
+			 wgpu::FilterMode::Linear,
+			 wgpu::MipmapFilterMode::Linear,
+			 1,
+			 wgpu::CompareFunction::Undefined},
+			{"tintSampler",
+			 wgpu::AddressMode::ClampToEdge,
+			 wgpu::AddressMode::ClampToEdge,
+			 wgpu::AddressMode::ClampToEdge,
+			 wgpu::FilterMode::Nearest,
+			 wgpu::FilterMode::Nearest,
+			 wgpu::MipmapFilterMode::Nearest,
+			 1,
+			 wgpu::CompareFunction::Undefined},
+		};
 		eos::render::MaterialDesc flat;
 		flat.definition = "lit_flat";
 		flat.variant = 0;
-		flat.baseColor = {0.2f, 0.85f, 0.75f, 1.0f};
-		flat.textures = std::span<const eos::render::MaterialTexture>(&whiteTexture, 1);
-		flat.samplers = std::span<const eos::render::MaterialSampler>(&flatSampler, 1);
+		flat.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
+		flat.textures = std::span<const eos::render::MaterialTexture>(textures, 2);
+		flat.samplers = std::span<const eos::render::MaterialSampler>(samplers, 2);
 		auto flatMaterial = renderer.addMaterial(flat);
 		if (!flatMaterial) {
 			std::fprintf(stderr, "flat material setup failed: %s\n", flatMaterial.error().message.c_str());
+			return 1;
+		}
+		if (auto result =
+				renderer.setMaterialParameter(*flatMaterial, "tint", eos::math::Vec4f{1.0f, 1.0f, 1.0f, 1.0f});
+			!result) {
+			std::fprintf(stderr, "flat tint setup failed: %s\n", result.error().message.c_str());
 			return 1;
 		}
 		eos::samples::configureMultiDefinitionScene(scene, cubeMesh->index, opaqueMaterial->index, flatMaterial->index);

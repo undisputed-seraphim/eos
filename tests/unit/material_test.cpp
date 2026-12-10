@@ -125,6 +125,7 @@ constexpr std::string_view kTypedJson = R"json({
 	objects.kind = eos::material::BindingKind::StorageBuffer;
 	objects.visibility = 3;
 	objects.readOnly = true;
+	objects.minBindingSize = 144;
 	bindings.push_back(objects);
 	return bindings;
 }
@@ -281,13 +282,12 @@ BOOST_AUTO_TEST_CASE(parses_multiple_materials_in_one_pack) {
 	BOOST_CHECK(depthOnly->findPass("prepass")->findVariant(3) != nullptr);
 }
 
-BOOST_AUTO_TEST_CASE(defaults_and_unknown_pass_kind) {
+BOOST_AUTO_TEST_CASE(defaults_and_missing_pass_kind) {
 	constexpr std::string_view json = R"json({
   "materials": [{
     "name": "defaults",
     "passes": [{
       "name": "odd",
-      "kind": "something-new",
       "variants": [{
         "key": 0,
         "vertexEntry": "vsMain",
@@ -306,10 +306,10 @@ BOOST_AUTO_TEST_CASE(defaults_and_unknown_pass_kind) {
 
 	const eos::material::MaterialDesc* material = library->find("defaults");
 	BOOST_REQUIRE(material != nullptr);
-	BOOST_CHECK(material->findForwardPass() == nullptr);
 	const eos::material::PassDesc* pass = material->findPass("odd");
 	BOOST_REQUIRE(pass != nullptr);
-	BOOST_CHECK(pass->kind == eos::material::PassKind::Custom);
+	BOOST_CHECK(pass->kind == eos::material::PassKind::Forward);
+	BOOST_CHECK(material->findForwardPass() != nullptr);
 	BOOST_CHECK_EQUAL(pass->renderState.queue, 0u);
 	BOOST_CHECK_EQUAL(pass->renderState.priority, 0u);
 	BOOST_CHECK(pass->renderState.cull == wgpu::CullMode::Back);
@@ -322,6 +322,113 @@ BOOST_AUTO_TEST_CASE(defaults_and_unknown_pass_kind) {
 	BOOST_CHECK_EQUAL(pass->renderState.stencil.readMask, 0xFFu);
 	BOOST_CHECK_EQUAL(pass->renderState.stencil.writeMask, 0xFFu);
 	BOOST_CHECK_EQUAL(pass->renderState.stencil.reference, 0u);
+}
+
+[[nodiscard]] std::string materialWithRenderState(std::string_view renderState) {
+	return std::string(
+			   R"json({"materials":[{"name":"m","bindings":[],"parameters":[],"overrides":[],"passes":[{"name":"main","kind":"forward","renderState":)json") +
+		   std::string(renderState) +
+		   R"json(,"variants":[{"key":0,"vertexEntry":"vsMain","fragmentEntry":"fsMain","vertexWgsl":"@vertex fn vsMain() {}","fragmentWgsl":"@fragment fn fsMain() {}"}]}]}]})json";
+}
+
+BOOST_AUTO_TEST_CASE(rejects_unknown_enum_values) {
+	BOOST_CHECK(!eos::material::Library::fromJson(materialWithRenderState(R"({"blend":"alpah"})")));
+	BOOST_CHECK(!eos::material::Library::fromJson(materialWithRenderState(R"({"cull":"frnt"})")));
+	BOOST_CHECK(
+		!eos::material::Library::fromJson(materialWithRenderState(R"({"stencil":{"front":{"compare":"nope"}}})")));
+	BOOST_CHECK(
+		!eos::material::Library::fromJson(materialWithRenderState(R"({"stencil":{"front":{"passOp":"nope"}}})")));
+
+	constexpr std::string_view unknownPassKind = R"json({
+  "materials": [{
+    "name": "m",
+    "passes": [{
+      "name": "main",
+      "kind": "somethin",
+      "variants": [{
+        "key": 0,
+        "vertexEntry": "vsMain",
+        "fragmentEntry": "fsMain",
+        "vertexWgsl": "@vertex fn vsMain() {}",
+        "fragmentWgsl": "@fragment fn fsMain() {}"
+      }]
+    }]
+  }]
+})json";
+	BOOST_CHECK(!eos::material::Library::fromJson(unknownPassKind));
+
+	constexpr std::string_view unknownBindingKind = R"json({
+  "materials": [{
+    "name": "m",
+    "bindings": [{"name": "params", "group": 2, "binding": 0, "kind": "uniformBuffr"}],
+    "passes": [{
+      "name": "main",
+      "kind": "forward",
+      "variants": [{
+        "key": 0,
+        "vertexEntry": "vsMain",
+        "fragmentEntry": "fsMain",
+        "vertexWgsl": "@vertex fn vsMain() {}",
+        "fragmentWgsl": "@fragment fn fsMain() {}"
+      }]
+    }]
+  }]
+})json";
+	BOOST_CHECK(!eos::material::Library::fromJson(unknownBindingKind));
+}
+
+BOOST_AUTO_TEST_CASE(rejects_duplicate_pass_and_variant_keys) {
+	constexpr std::string_view duplicatePassKind = R"json({
+  "materials": [{
+    "name": "m",
+    "passes": [
+      {"name": "a", "kind": "forward", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]},
+      {"name": "b", "kind": "forward", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]}
+    ]
+  }]
+})json";
+	BOOST_CHECK(!eos::material::Library::fromJson(duplicatePassKind));
+
+	constexpr std::string_view duplicateVariantKey = R"json({
+  "materials": [{
+    "name": "m",
+    "passes": [{
+      "name": "main",
+      "kind": "forward",
+      "variants": [
+        {"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""},
+        {"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}
+      ]
+    }]
+  }]
+})json";
+	BOOST_CHECK(!eos::material::Library::fromJson(duplicateVariantKey));
+}
+
+BOOST_AUTO_TEST_CASE(rejects_duplicate_binding_slots_and_material_names) {
+	constexpr std::string_view duplicateBinding = R"json({
+  "materials": [{
+    "name": "m",
+    "bindings": [
+      {"name": "a", "group": 2, "binding": 0, "kind": "uniformBuffer"},
+      {"name": "b", "group": 2, "binding": 0, "kind": "uniformBuffer"}
+    ],
+    "passes": [{
+      "name": "main",
+      "kind": "forward",
+      "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]
+    }]
+  }]
+})json";
+	BOOST_CHECK(!eos::material::Library::fromJson(duplicateBinding));
+
+	constexpr std::string_view duplicateMaterial = R"json({
+  "materials": [
+    {"name": "m", "passes": [{"name": "main", "kind": "forward", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]}]},
+    {"name": "m", "passes": [{"name": "main", "kind": "forward", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]}]}
+  ]
+})json";
+	BOOST_CHECK(!eos::material::Library::fromJson(duplicateMaterial));
 }
 
 BOOST_AUTO_TEST_CASE(rejects_missing_or_empty_passes) {
@@ -392,7 +499,9 @@ BOOST_AUTO_TEST_CASE(validates_engine_bindings_as_a_subset) {
 		desc.kind = kind;
 		desc.visibility = 3;
 		desc.readOnly = readOnly;
-		desc.minBindingSize = kind == eos::material::BindingKind::UniformBuffer ? 192 : 0;
+		desc.minBindingSize = kind == eos::material::BindingKind::UniformBuffer
+								  ? 192
+								  : (kind == eos::material::BindingKind::StorageBuffer ? 144 : 0);
 		material.bindings.push_back(desc);
 	};
 	add(0, 0, eos::material::BindingKind::UniformBuffer);
@@ -438,7 +547,16 @@ BOOST_AUTO_TEST_CASE(validates_engine_bindings_as_a_subset) {
 	writableObjects.bindings[1].readOnly = false;
 	BOOST_CHECK(!eos::material::validateGroupLayout(writableObjects, 3, group3));
 
-	// Group 1 is engine-owned and empty in M2.1.
+	// A shader ObjectData struct that grows beyond the engine stride is rejected.
+	eos::material::MaterialDesc largerObjects = material;
+	largerObjects.bindings[1].minBindingSize = 160;
+	BOOST_CHECK(!eos::material::validateGroupLayout(largerObjects, 3, group3));
+
+	eos::material::MaterialDesc smallerObjects = material;
+	smallerObjects.bindings[1].minBindingSize = 128;
+	BOOST_CHECK(!eos::material::validateGroupLayout(smallerObjects, 3, group3));
+
+	// Group 1 is engine-owned and empty.
 	eos::material::MaterialDesc group1 = material;
 	group1.bindings.push_back(
 		{.name = "pass", .group = 1, .binding = 0, .kind = eos::material::BindingKind::UniformBuffer, .visibility = 3});

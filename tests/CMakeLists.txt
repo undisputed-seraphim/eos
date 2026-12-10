@@ -202,7 +202,7 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos-imgdiff)
       -DICD=${EOS_TEST_ICD}
       -DWIDTH=512
       -DHEIGHT=512
-      "-DEXTRA=--model ${CMAKE_SOURCE_DIR}/tests/assets/AlphaBlendModeTest/AlphaBlendModeTest.gltf"
+      "-DEXTRA=--model ${CMAKE_SOURCE_DIR}/tests/assets/AlphaBlendModeTest/AlphaBlendModeTest.gltf --expect-prepass-draws 7 --expect-prepass-instances 7"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
   set_tests_properties(alpha_blend_native PROPERTIES
     LABELS "image;native"

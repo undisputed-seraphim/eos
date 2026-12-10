@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -44,24 +45,19 @@ namespace {
 	return &value->as_array();
 }
 
-[[nodiscard]] const boost::json::object* getObject(const boost::json::object& object, std::string_view key) {
-	const boost::json::value* value = object.if_contains(key);
-	if (value == nullptr || !value->is_object())
-		return nullptr;
-	return &value->as_object();
-}
-
-[[nodiscard]] BindingKind parseBindingKind(std::string_view text) {
+[[nodiscard]] std::optional<BindingKind> parseBindingKind(std::string_view text) {
+	if (text == "uniformBuffer")
+		return BindingKind::UniformBuffer;
 	if (text == "texture")
 		return BindingKind::Texture;
 	if (text == "sampler")
 		return BindingKind::Sampler;
 	if (text == "storageBuffer")
 		return BindingKind::StorageBuffer;
-	return BindingKind::UniformBuffer;
+	return std::nullopt;
 }
 
-[[nodiscard]] PassKind parsePassKind(std::string_view text) {
+[[nodiscard]] std::optional<PassKind> parsePassKind(std::string_view text) {
 	if (text == "forward" || text == "main")
 		return PassKind::Forward;
 	if (text == "prepass" || text == "depth")
@@ -72,28 +68,36 @@ namespace {
 		return PassKind::Outline;
 	if (text == "overlay")
 		return PassKind::Overlay;
-	return PassKind::Custom;
+	if (text == "custom")
+		return PassKind::Custom;
+	return std::nullopt;
 }
 
-[[nodiscard]] BlendMode parseBlendMode(std::string_view text) {
+[[nodiscard]] std::optional<BlendMode> parseBlendMode(std::string_view text) {
+	if (text == "opaque")
+		return BlendMode::Opaque;
 	if (text == "alpha")
 		return BlendMode::Alpha;
 	if (text == "additive")
 		return BlendMode::Additive;
 	if (text == "premultiplied")
 		return BlendMode::Premultiplied;
-	return BlendMode::Opaque;
+	return std::nullopt;
 }
 
-[[nodiscard]] wgpu::CullMode parseCullMode(std::string_view text) noexcept {
+[[nodiscard]] std::optional<wgpu::CullMode> parseCullMode(std::string_view text) {
 	if (text == "none")
 		return wgpu::CullMode::None;
 	if (text == "front")
 		return wgpu::CullMode::Front;
-	return wgpu::CullMode::Back;
+	if (text == "back")
+		return wgpu::CullMode::Back;
+	return std::nullopt;
 }
 
-[[nodiscard]] wgpu::TextureSampleType parseSampleType(std::string_view text) noexcept {
+[[nodiscard]] std::optional<wgpu::TextureSampleType> parseSampleType(std::string_view text) {
+	if (text == "float")
+		return wgpu::TextureSampleType::Float;
 	if (text == "uint")
 		return wgpu::TextureSampleType::Uint;
 	if (text == "sint")
@@ -102,10 +106,12 @@ namespace {
 		return wgpu::TextureSampleType::Depth;
 	if (text == "unfilterableFloat")
 		return wgpu::TextureSampleType::UnfilterableFloat;
-	return wgpu::TextureSampleType::Float;
+	return std::nullopt;
 }
 
-[[nodiscard]] wgpu::TextureViewDimension parseViewDimension(std::string_view text) noexcept {
+[[nodiscard]] std::optional<wgpu::TextureViewDimension> parseViewDimension(std::string_view text) {
+	if (text == "2d")
+		return wgpu::TextureViewDimension::e2D;
 	if (text == "2dArray")
 		return wgpu::TextureViewDimension::e2DArray;
 	if (text == "cube")
@@ -114,18 +120,20 @@ namespace {
 		return wgpu::TextureViewDimension::CubeArray;
 	if (text == "3d")
 		return wgpu::TextureViewDimension::e3D;
-	return wgpu::TextureViewDimension::e2D;
+	return std::nullopt;
 }
 
-[[nodiscard]] wgpu::SamplerBindingType parseSamplerType(std::string_view text) noexcept {
+[[nodiscard]] std::optional<wgpu::SamplerBindingType> parseSamplerType(std::string_view text) {
+	if (text == "filtering")
+		return wgpu::SamplerBindingType::Filtering;
 	if (text == "comparison")
 		return wgpu::SamplerBindingType::Comparison;
 	if (text == "nonFiltering")
 		return wgpu::SamplerBindingType::NonFiltering;
-	return wgpu::SamplerBindingType::Filtering;
+	return std::nullopt;
 }
 
-[[nodiscard]] wgpu::CompareFunction parseCompareFunction(std::string_view text) noexcept {
+[[nodiscard]] std::optional<wgpu::CompareFunction> parseCompareFunction(std::string_view text) {
 	if (text == "never")
 		return wgpu::CompareFunction::Never;
 	if (text == "less")
@@ -140,10 +148,14 @@ namespace {
 		return wgpu::CompareFunction::NotEqual;
 	if (text == "greater-equal" || text == "greaterEqual")
 		return wgpu::CompareFunction::GreaterEqual;
-	return wgpu::CompareFunction::Always;
+	if (text == "always")
+		return wgpu::CompareFunction::Always;
+	return std::nullopt;
 }
 
-[[nodiscard]] wgpu::StencilOperation parseStencilOperation(std::string_view text) noexcept {
+[[nodiscard]] std::optional<wgpu::StencilOperation> parseStencilOperation(std::string_view text) {
+	if (text == "keep")
+		return wgpu::StencilOperation::Keep;
 	if (text == "zero")
 		return wgpu::StencilOperation::Zero;
 	if (text == "replace")
@@ -158,40 +170,86 @@ namespace {
 		return wgpu::StencilOperation::IncrementWrap;
 	if (text == "decrement-wrap" || text == "decrementWrap")
 		return wgpu::StencilOperation::DecrementWrap;
-	return wgpu::StencilOperation::Keep;
+	return std::nullopt;
 }
 
-void parseStencilFace(const boost::json::object& object, StencilFaceState& out) {
-	out.compare = parseCompareFunction(getString(object, "compare"));
-	out.failOp = parseStencilOperation(getString(object, "failOp"));
-	out.depthFailOp = parseStencilOperation(getString(object, "depthFailOp"));
-	out.passOp = parseStencilOperation(getString(object, "passOp"));
+template <class Enum, class Parser>
+[[nodiscard]] Result<void> parseOptionalEnum(
+	const boost::json::object& object,
+	std::string_view key,
+	const std::string& context,
+	Enum& out,
+	Parser parser) {
+	const boost::json::value* value = object.if_contains(key);
+	if (value == nullptr)
+		return {};
+	if (!value->is_string())
+		return makeError(context + ": " + std::string(key) + " must be a string", "eos.material");
+	const auto parsed = parser(value->as_string());
+	if (!parsed) {
+		return makeError(
+			context + ": unknown " + std::string(key) + " value '" + std::string(value->as_string()) + "'",
+			"eos.material");
+	}
+	out = *parsed;
+	return {};
 }
 
-void parseRenderState(const boost::json::object& object, RenderState& out) {
+[[nodiscard]] Result<void>
+parseStencilFace(const boost::json::object& object, StencilFaceState& out, const std::string& context) {
+	if (auto result = parseOptionalEnum(object, "compare", context, out.compare, parseCompareFunction); !result)
+		return result;
+	if (auto result = parseOptionalEnum(object, "failOp", context, out.failOp, parseStencilOperation); !result)
+		return result;
+	if (auto result = parseOptionalEnum(object, "depthFailOp", context, out.depthFailOp, parseStencilOperation);
+		!result)
+		return result;
+	if (auto result = parseOptionalEnum(object, "passOp", context, out.passOp, parseStencilOperation); !result)
+		return result;
+	return {};
+}
+
+[[nodiscard]] Result<void>
+parseRenderState(const boost::json::object& object, RenderState& out, const std::string& context) {
 	out.queue = static_cast<uint32_t>(getInt(object, "queue", 0));
 	out.priority = static_cast<uint32_t>(getInt(object, "priority", 0));
-	if (const boost::json::value* cull = object.if_contains("cull"); cull != nullptr && cull->is_string())
-		out.cull = parseCullMode(cull->as_string());
+	if (auto result = parseOptionalEnum(object, "cull", context, out.cull, parseCullMode); !result)
+		return result;
 	out.depthTest = getBool(object, "depthTest", true);
 	out.depthWrite = getBool(object, "depthWrite", true);
-	out.blend = parseBlendMode(getString(object, "blend"));
+	if (auto result = parseOptionalEnum(object, "blend", context, out.blend, parseBlendMode); !result)
+		return result;
 
-	if (const boost::json::object* shadow = getObject(object, "shadow")) {
-		out.castShadow = getBool(*shadow, "cast", true);
-		out.receiveShadow = getBool(*shadow, "receive", true);
-		out.selfShadow = getBool(*shadow, "self", true);
+	if (const boost::json::value* shadowValue = object.if_contains("shadow")) {
+		if (!shadowValue->is_object())
+			return makeError(context + ": shadow must be an object", "eos.material");
+		const boost::json::object& shadow = shadowValue->as_object();
+		out.castShadow = getBool(shadow, "cast", true);
+		out.receiveShadow = getBool(shadow, "receive", true);
+		out.selfShadow = getBool(shadow, "self", true);
 	}
 
-	if (const boost::json::object* stencil = getObject(object, "stencil")) {
-		out.stencil.readMask = static_cast<uint32_t>(getInt(*stencil, "readMask", 0xFF));
-		out.stencil.writeMask = static_cast<uint32_t>(getInt(*stencil, "writeMask", 0xFF));
-		out.stencil.reference = static_cast<uint32_t>(getInt(*stencil, "reference", 0));
-		if (const boost::json::object* front = getObject(*stencil, "front"))
-			parseStencilFace(*front, out.stencil.front);
-		if (const boost::json::object* back = getObject(*stencil, "back"))
-			parseStencilFace(*back, out.stencil.back);
+	if (const boost::json::value* stencilValue = object.if_contains("stencil")) {
+		if (!stencilValue->is_object())
+			return makeError(context + ": stencil must be an object", "eos.material");
+		const boost::json::object& stencil = stencilValue->as_object();
+		out.stencil.readMask = static_cast<uint32_t>(getInt(stencil, "readMask", 0xFF));
+		out.stencil.writeMask = static_cast<uint32_t>(getInt(stencil, "writeMask", 0xFF));
+		out.stencil.reference = static_cast<uint32_t>(getInt(stencil, "reference", 0));
+		if (const boost::json::value* frontValue = stencil.if_contains("front")) {
+			if (!frontValue->is_object())
+				return makeError(context + ": stencil.front must be an object", "eos.material");
+			if (auto result = parseStencilFace(frontValue->as_object(), out.stencil.front, context + ".front"); !result)
+				return result;
+		}
+		if (const boost::json::value* backValue = stencil.if_contains("back")) {
+			if (!backValue->is_object())
+				return makeError(context + ": stencil.back must be an object", "eos.material");
+			if (auto result = parseStencilFace(backValue->as_object(), out.stencil.back, context + ".back"); !result)
+				return result;
+		}
 	}
+	return {};
 }
 
 [[nodiscard]] std::string
@@ -252,6 +310,8 @@ Result<Library> Library::fromJson(std::string_view json) {
 		material.name = getString(object, "name");
 		if (material.name.empty())
 			return makeError("material JSON contains a material without a name", "eos.material");
+		if (library.find(material.name) != nullptr)
+			return makeError("duplicate material name '" + material.name + "'", "eos.material");
 
 		if (const boost::json::array* passes = getArray(object, "passes")) {
 			for (const boost::json::value& passValue : *passes) {
@@ -262,9 +322,29 @@ Result<Library> Library::fromJson(std::string_view json) {
 				pass.name = getString(passObject, "name");
 				if (pass.name.empty())
 					pass.name = "main";
-				pass.kind = parsePassKind(getString(passObject, "kind"));
-				if (const boost::json::object* state = getObject(passObject, "renderState"))
-					parseRenderState(*state, pass.renderState);
+				if (std::any_of(material.passes.begin(), material.passes.end(), [&](const PassDesc& existing) {
+						return existing.name == pass.name;
+					})) {
+					return makeError(
+						"material '" + material.name + "' has duplicate pass name '" + pass.name + "'", "eos.material");
+				}
+				pass.kind = PassKind::Forward;
+				const std::string passContext = "material '" + material.name + "' pass '" + pass.name + "'";
+				if (auto result = parseOptionalEnum(passObject, "kind", passContext, pass.kind, parsePassKind); !result)
+					return makeError(result.error().message, result.error().code);
+				if (std::any_of(material.passes.begin(), material.passes.end(), [&](const PassDesc& existing) {
+						return existing.kind == pass.kind;
+					})) {
+					return makeError(
+						"material '" + material.name + "' has duplicate pass kind for '" + pass.name + "'",
+						"eos.material");
+				}
+				if (const boost::json::value* stateValue = passObject.if_contains("renderState")) {
+					if (!stateValue->is_object())
+						return makeError(passContext + ": renderState must be an object", "eos.material");
+					if (auto result = parseRenderState(stateValue->as_object(), pass.renderState, passContext); !result)
+						return makeError(result.error().message, result.error().code);
+				}
 
 				if (const boost::json::array* variants = getArray(passObject, "variants")) {
 					for (const boost::json::value& variantValue : *variants) {
@@ -275,6 +355,14 @@ Result<Library> Library::fromJson(std::string_view json) {
 						const boost::json::object& variantObject = variantValue.as_object();
 						VariantDesc variant;
 						variant.key = static_cast<uint32_t>(getInt(variantObject, "key", 0));
+						if (std::any_of(pass.variants.begin(), pass.variants.end(), [&](const VariantDesc& existing) {
+								return existing.key == variant.key;
+							})) {
+							return makeError(
+								"material '" + material.name + "' pass '" + pass.name + "' has duplicate variant key " +
+									std::to_string(variant.key),
+								"eos.material");
+						}
 						variant.vertexEntry = getString(variantObject, "vertexEntry");
 						variant.fragmentEntry = getString(variantObject, "fragmentEntry");
 						variant.vertexWgsl = getString(variantObject, "vertexWgsl");
@@ -300,18 +388,45 @@ Result<Library> Library::fromJson(std::string_view json) {
 				binding.name = getString(bindingObject, "name");
 				binding.group = static_cast<uint32_t>(getInt(bindingObject, "group", 0));
 				binding.binding = static_cast<uint32_t>(getInt(bindingObject, "binding", 0));
-				binding.kind = parseBindingKind(getString(bindingObject, "kind"));
+				const std::string bindingContext = "material '" + material.name + "' binding " +
+												   std::to_string(binding.group) + ":" +
+												   std::to_string(binding.binding);
+				binding.kind = BindingKind::UniformBuffer;
+				if (auto result =
+						parseOptionalEnum(bindingObject, "kind", bindingContext, binding.kind, parseBindingKind);
+					!result)
+					return makeError(result.error().message, result.error().code);
 				binding.minBindingSize = static_cast<uint64_t>(getInt(bindingObject, "minBindingSize", 0));
 				binding.visibility = static_cast<uint32_t>(getInt(bindingObject, "visibility", 0));
 				binding.readOnly = getBool(bindingObject, "readOnly", true);
-				binding.sampleType = parseSampleType(getString(bindingObject, "sampleType"));
-				binding.viewDimension = parseViewDimension(getString(bindingObject, "viewDimension"));
+				binding.sampleType = wgpu::TextureSampleType::Float;
+				if (auto result = parseOptionalEnum(
+						bindingObject, "sampleType", bindingContext, binding.sampleType, parseSampleType);
+					!result)
+					return makeError(result.error().message, result.error().code);
+				binding.viewDimension = wgpu::TextureViewDimension::e2D;
+				if (auto result = parseOptionalEnum(
+						bindingObject, "viewDimension", bindingContext, binding.viewDimension, parseViewDimension);
+					!result)
+					return makeError(result.error().message, result.error().code);
 				binding.multisampled = getBool(bindingObject, "multisampled", false);
-				binding.samplerType = parseSamplerType(getString(bindingObject, "samplerType"));
+				binding.samplerType = wgpu::SamplerBindingType::Filtering;
+				if (auto result = parseOptionalEnum(
+						bindingObject, "samplerType", bindingContext, binding.samplerType, parseSamplerType);
+					!result)
+					return makeError(result.error().message, result.error().code);
 				if (binding.group == 2 && binding.name.empty())
 					return makeError(
 						materialGroupBindingError(material.name, binding.binding, "the binding has no name"),
 						"eos.material");
+				if (std::any_of(material.bindings.begin(), material.bindings.end(), [&](const BindingDesc& existing) {
+						return existing.group == binding.group && existing.binding == binding.binding;
+					})) {
+					return makeError(
+						"material '" + material.name + "' has duplicate binding " + std::to_string(binding.group) +
+							":" + std::to_string(binding.binding),
+						"eos.material");
+				}
 				material.bindings.push_back(std::move(binding));
 			}
 		}
@@ -325,6 +440,14 @@ Result<Library> Library::fromJson(std::string_view json) {
 				parameter.name = getString(parameterObject, "name");
 				parameter.offset = static_cast<uint32_t>(getInt(parameterObject, "offset", 0));
 				parameter.size = static_cast<uint32_t>(getInt(parameterObject, "size", 0));
+				if (std::any_of(
+						material.parameters.begin(), material.parameters.end(), [&](const ParameterDesc& existing) {
+							return existing.name == parameter.name;
+						})) {
+					return makeError(
+						"material '" + material.name + "' has duplicate parameter '" + parameter.name + "'",
+						"eos.material");
+				}
 				material.parameters.push_back(std::move(parameter));
 			}
 		}
@@ -408,8 +531,15 @@ validateGroupLayout(const MaterialDesc& material, uint32_t group, std::span<cons
 					" is not a subset of engine visibility " + std::to_string(engine->visibility),
 				"eos.material");
 		}
-		if (engine->minBindingSize != 0 && binding.minBindingSize > engine->minBindingSize)
+		if (binding.kind == BindingKind::StorageBuffer && engine->minBindingSize != 0) {
+			// Structured-buffer strides must match exactly; a larger shader
+			// struct would read beyond the engine buffer and a smaller one
+			// silently changes the layout contract.
+			if (binding.minBindingSize != engine->minBindingSize)
+				return mismatch("minBindingSize");
+		} else if (engine->minBindingSize != 0 && binding.minBindingSize > engine->minBindingSize) {
 			return mismatch("minBindingSize");
+		}
 	}
 	return {};
 }
@@ -482,7 +612,7 @@ createBindGroupLayout(const wgpu::Device& device, const MaterialDesc& material, 
 		case BindingKind::StorageBuffer:
 			entry.buffer.type =
 				binding.readOnly ? wgpu::BufferBindingType::ReadOnlyStorage : wgpu::BufferBindingType::Storage;
-			entry.buffer.minBindingSize = 0;
+			entry.buffer.minBindingSize = binding.minBindingSize;
 			break;
 		}
 		entries.push_back(entry);

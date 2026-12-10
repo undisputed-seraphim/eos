@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -18,6 +19,7 @@
 #include "eos/gpu/upload_ring.h"
 #include "eos/material/package.h"
 #include "eos/render/frame_graph.h"
+#include "eos/render/pipeline_key.h"
 #include "eos/render/scene.h"
 
 namespace eos::render {
@@ -68,7 +70,7 @@ struct MaterialSampler {
 	wgpu::FilterMode magFilter = wgpu::FilterMode::Linear;
 	wgpu::FilterMode minFilter = wgpu::FilterMode::Linear;
 	wgpu::MipmapFilterMode mipmapFilter = wgpu::MipmapFilterMode::Linear;
-	float maxAnisotropy = 1.0f;
+	uint16_t maxAnisotropy = 1;
 	wgpu::CompareFunction compare = wgpu::CompareFunction::Undefined;
 };
 
@@ -137,10 +139,15 @@ public:
 	Result<MaterialHandle> addMaterial(const MaterialDesc& desc);
 	Result<void> setMaterialBaseColor(MaterialHandle handle, const eos::math::Vec4f& color);
 	Result<void> setMaterialAlphaCutoff(MaterialHandle handle, float cutoff);
+	Result<void> setMaterialParameter(MaterialHandle handle, std::string_view name, const void* data, size_t size);
+	template <class T>
+	Result<void> setMaterialParameter(MaterialHandle handle, std::string_view name, const T& value) {
+		return setMaterialParameter(handle, name, &value, sizeof(T));
+	}
 	Result<void> setOverride(std::string_view name, double value);
 
 	// Reloads every definition in a pack. Bindings and parameters must stay
-	// compatible; a layout or uniform-size change requires a restart in M2.1.
+	// compatible; a layout or uniform-size change requires a restart.
 	Result<void> reloadMaterialPack(std::string_view json);
 	Result<void> reloadMaterialPackFromFile(const std::string& path);
 
@@ -162,6 +169,7 @@ private:
 		wgpu::Buffer vertexBuffer;
 		wgpu::Buffer indexBuffer;
 		uint32_t indexCount = 0;
+		eos::math::AABB bounds = eos::math::AABB::empty();
 	};
 
 	struct TextureResource {
@@ -189,6 +197,7 @@ private:
 		std::vector<SamplerResource> samplers;
 		wgpu::BindGroup bindGroup;
 		wgpu::BindGroup prepassBindGroup;
+		std::vector<std::byte> parameters;
 		eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
 		float alphaCutoff = 0.0f;
 	};
@@ -223,41 +232,26 @@ private:
 		wgpu::FilterMode magFilter = wgpu::FilterMode::Linear;
 		wgpu::FilterMode minFilter = wgpu::FilterMode::Linear;
 		wgpu::MipmapFilterMode mipmapFilter = wgpu::MipmapFilterMode::Linear;
-		float maxAnisotropy = 1.0f;
+		uint16_t maxAnisotropy = 1;
 		wgpu::CompareFunction compare = wgpu::CompareFunction::Undefined;
 
 		[[nodiscard]] friend bool operator==(const SamplerKey&, const SamplerKey&) = default;
 	};
 
-	[[nodiscard]] static uint32_t cullIndex(wgpu::CullMode cull) noexcept {
-		switch (cull) {
-		case wgpu::CullMode::None:
-			return 2;
-		case wgpu::CullMode::Front:
-			return 1;
-		case wgpu::CullMode::Back:
-		case wgpu::CullMode::Undefined:
-			break;
-		}
-		return 0;
+	[[nodiscard]] static uint64_t forwardStateKey(const eos::material::RenderState& state) noexcept {
+		return pipelineStateKey({state.cull, state.depthTest, state.depthWrite, state.blend, false});
 	}
-	[[nodiscard]] static uint64_t renderStateKey(const eos::material::RenderState& state) noexcept {
-		uint64_t key = static_cast<uint64_t>(cullIndex(state.cull));
-		key |= state.depthTest ? 2u : 0u;
-		key |= state.depthWrite ? 1u : 0u;
-		key |= static_cast<uint64_t>(state.blend) << 4;
-		return key;
+	[[nodiscard]] static uint64_t prepassStateKey(const eos::material::RenderState& state) noexcept {
+		return pipelineStateKey(
+			{state.cull, state.depthTest, state.depthWrite, eos::material::BlendMode::Opaque, false});
 	}
-	[[nodiscard]] static uint64_t materialPipelineKey(
-		uint32_t definition,
-		uint32_t pass,
-		uint32_t variant,
-		const eos::material::RenderState& state) noexcept {
+	[[nodiscard]] static uint64_t
+	materialPipelineKey(uint32_t definition, uint32_t pass, uint32_t variant, uint64_t stateKey) noexcept {
 		return (uint64_t{1} << 60) | (uint64_t{definition & 0xFFF} << 48) | (uint64_t{pass & 0xF} << 44) |
-			   (uint64_t{variant & 0xFF} << 36) | (renderStateKey(state) << 8);
+			   (uint64_t{variant & 0xFF} << 36) | (stateKey << 8);
 	}
 	[[nodiscard]] static uint64_t fallbackPrepassPipelineKey(const eos::material::RenderState& state) noexcept {
-		return (uint64_t{2} << 60) | (renderStateKey(state) << 8);
+		return (uint64_t{2} << 60) | (prepassStateKey(state) << 8);
 	}
 	[[nodiscard]] static uint64_t outputPipelineKey(wgpu::TextureFormat format) noexcept {
 		return (uint64_t{3} << 60) | static_cast<uint64_t>(format);
@@ -272,8 +266,8 @@ private:
 	[[nodiscard]] static bool transparent(const MaterialInstance& material) noexcept {
 		return material.renderState.blend != eos::material::BlendMode::Opaque;
 	}
-	[[nodiscard]] static uint32_t pipelineGroup(const MaterialInstance& material) noexcept {
-		return material.definition * 4u + static_cast<uint32_t>(material.renderState.blend);
+	[[nodiscard]] static bool prepassEligible(const MaterialInstance& material) noexcept {
+		return !transparent(material) || material.renderState.depthWrite;
 	}
 
 	Result<void> requestOutputPipeline(wgpu::TextureFormat format);
@@ -300,7 +294,7 @@ private:
 	Result<void> ensureObjectBuffer(uint32_t count);
 	void buildBatches();
 	Result<void> updateFrameData(const Scene& scene, const View& view, uint32_t width, uint32_t height);
-	void sortRenderItems(std::span<const RenderItem> items);
+	void sortRenderItems(std::span<const RenderItem> items, const View& view);
 	void renderPrepass(PassContext& context, TextureHandle normal, TextureHandle id, TextureHandle depth);
 	void renderForward(PassContext& context, TextureHandle color, TextureHandle resolved, TextureHandle depth);
 	void renderOutput(PassContext& context, TextureHandle target, const wgpu::RenderPipeline& pipeline);
@@ -359,7 +353,6 @@ private:
 	std::vector<Batch> prepassBatches_;
 	std::vector<Batch> forwardBatches_;
 	std::vector<eos::render::RenderItem> renderItems_;
-	uint32_t opaqueItemCount_ = 0;
 	std::vector<ObjectData> objectData_;
 	uint32_t objectCapacity_ = 0;
 	std::vector<std::pair<std::string, double>> overrideValues_;

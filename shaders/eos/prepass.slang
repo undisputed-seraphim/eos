@@ -32,13 +32,14 @@ VSOut vsMain(
 }
 
 [shader("fragment")]
-PSOut fsMain(VSOut input) {
+PSOut fsMain(VSOut input, bool isFrontFace : SV_IsFrontFace) {
     float4 texel = albedoTex.Sample(albedoSampler, input.uv);
     if (texel.a * params.baseColor.a < params.alphaCutoff)
         discard;
 
     PSOut out;
-    out.normal = float4(input.normal * 0.5 + 0.5, 1.0);
+    float3 normal = input.normal * (isFrontFace ? 1.0 : -1.0);
+    out.normal = float4(normal * 0.5 + 0.5, 1.0);
     out.id = input.id;
     return out;
 }

@@ -20,7 +20,7 @@ thread_local bool tIsWorker = false;
 
 uint32_t defaultThreadCount() noexcept {
 #if defined(__EMSCRIPTEN__)
-	// Threads require COOP/COEP and a SharedArrayBuffer. M1 defaults to the
+	// Threads require COOP/COEP and a SharedArrayBuffer. The default is the
 	// single-thread fallback; the threaded web path is a later opt-in.
 	return 0;
 #else

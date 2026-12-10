@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <charconv>
 #include <cmath>
@@ -193,7 +194,7 @@ public:
 				return SDL_APP_FAILURE;
 		}
 
-#if defined(EOS_MATERIAL_JSON) && !defined(__EMSCRIPTEN__)
+#if defined(EOS_MATERIAL_JSON) && defined(EOS_FLAT_MATERIAL_JSON) && !defined(__EMSCRIPTEN__)
 		hotReloadCheck();
 #endif
 
@@ -410,17 +411,18 @@ private:
 		EOS_LOG_INFO(kLogger, "camera reset");
 	}
 
-#if defined(EOS_MATERIAL_JSON) && !defined(__EMSCRIPTEN__)
+#if defined(EOS_MATERIAL_JSON) && defined(EOS_FLAT_MATERIAL_JSON) && !defined(__EMSCRIPTEN__)
 	void hotReloadCheck() {
-		std::error_code error;
-		const auto writeTime = std::filesystem::last_write_time(EOS_MATERIAL_JSON, error);
-		if (error)
-			return;
-		if (writeTime == lastMaterialWrite_)
-			return;
-		lastMaterialWrite_ = writeTime;
-		if (auto result = renderer_.reloadMaterialPackFromFile(EOS_MATERIAL_JSON); !result) {
-			EOS_LOG_WARN(kLogger, "hot reload failed: {}", result.error().message);
+		const char* paths[2] = {EOS_MATERIAL_JSON, EOS_FLAT_MATERIAL_JSON};
+		for (size_t index = 0; index < 2; ++index) {
+			std::error_code error;
+			const auto writeTime = std::filesystem::last_write_time(paths[index], error);
+			if (error || writeTime == lastMaterialWrite_[index])
+				continue;
+			lastMaterialWrite_[index] = writeTime;
+			if (auto result = renderer_.reloadMaterialPackFromFile(paths[index]); !result) {
+				EOS_LOG_WARN(kLogger, "hot reload failed: {}", result.error().message);
+			}
 		}
 	}
 #endif
@@ -515,7 +517,7 @@ private:
 	wgpu::TextureView captureView_;
 	uint32_t width_ = 0;
 	uint32_t height_ = 0;
-	std::filesystem::file_time_type lastMaterialWrite_{};
+	std::array<std::filesystem::file_time_type, 2> lastMaterialWrite_{};
 	bool captureMode_ = false;
 	bool captureStarted_ = false;
 	bool captureRendered_ = false;

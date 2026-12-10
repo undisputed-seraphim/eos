@@ -2,7 +2,7 @@
   "name": "eos-web-tests",
   "private": true,
   "type": "module",
-  "description": "Headless Chrome harness for the eos M0 image tests",
+  "description": "Headless Chrome harness for the eos image tests",
   "dependencies": {
     "playwright-core": "1.61.0"
   }

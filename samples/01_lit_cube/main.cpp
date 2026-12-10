@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -219,27 +220,64 @@ public:
 			if (multiDefinition) {
 				const uint8_t white[4] = {255, 255, 255, 255};
 				const eos::render::TextureLevelView whiteLevel{white, 1, 1};
-				const eos::render::MaterialTexture whiteTexture{
-					"albedoTex", std::span<const eos::render::TextureLevelView>(&whiteLevel, 1), true};
-				const eos::render::MaterialSampler flatSampler{
-					"albedoSampler",
-					wgpu::AddressMode::ClampToEdge,
-					wgpu::AddressMode::ClampToEdge,
-					wgpu::AddressMode::ClampToEdge,
-					wgpu::FilterMode::Nearest,
-					wgpu::FilterMode::Nearest,
-					wgpu::MipmapFilterMode::Nearest,
-					1.0f,
-					wgpu::CompareFunction::Undefined};
+				const uint8_t tintPixels[2 * 2 * 4] = {
+					124,
+					237,
+					225,
+					255,
+					107,
+					218,
+					211,
+					255,
+					107,
+					218,
+					211,
+					255,
+					124,
+					237,
+					225,
+					255,
+				};
+				const eos::render::TextureLevelView tintLevel{tintPixels, 2, 2};
+				const eos::render::MaterialTexture textures[2] = {
+					{"albedoTex", std::span<const eos::render::TextureLevelView>(&whiteLevel, 1), true},
+					{"tintTex", std::span<const eos::render::TextureLevelView>(&tintLevel, 1), true},
+				};
+				const eos::render::MaterialSampler samplers[2] = {
+					{"albedoSampler",
+					 wgpu::AddressMode::Repeat,
+					 wgpu::AddressMode::Repeat,
+					 wgpu::AddressMode::Repeat,
+					 wgpu::FilterMode::Linear,
+					 wgpu::FilterMode::Linear,
+					 wgpu::MipmapFilterMode::Linear,
+					 1,
+					 wgpu::CompareFunction::Undefined},
+					{"tintSampler",
+					 wgpu::AddressMode::ClampToEdge,
+					 wgpu::AddressMode::ClampToEdge,
+					 wgpu::AddressMode::ClampToEdge,
+					 wgpu::FilterMode::Nearest,
+					 wgpu::FilterMode::Nearest,
+					 wgpu::MipmapFilterMode::Nearest,
+					 1,
+					 wgpu::CompareFunction::Undefined},
+				};
 				eos::render::MaterialDesc flat;
 				flat.definition = "lit_flat";
 				flat.variant = 0;
-				flat.baseColor = {0.2f, 0.85f, 0.75f, 1.0f};
-				flat.textures = std::span<const eos::render::MaterialTexture>(&whiteTexture, 1);
-				flat.samplers = std::span<const eos::render::MaterialSampler>(&flatSampler, 1);
+				flat.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
+				flat.textures = std::span<const eos::render::MaterialTexture>(textures, 2);
+				flat.samplers = std::span<const eos::render::MaterialSampler>(samplers, 2);
 				auto flatMaterial = renderer_.addMaterial(flat);
 				if (!flatMaterial) {
 					std::fprintf(stderr, "flat material setup failed: %s\n", flatMaterial.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				if (auto result =
+						renderer_.setMaterialParameter(*flatMaterial, "tint", eos::math::Vec4f{1.0f, 1.0f, 1.0f, 1.0f});
+					!result) {
+					std::fprintf(stderr, "flat tint setup failed: %s\n", result.error().message.c_str());
 					return SDL_APP_FAILURE;
 				}
 				eos::samples::configureMultiDefinitionScene(
@@ -276,7 +314,7 @@ public:
 			view_.outputTransform = tonemap;
 		}
 
-#if defined(EOS_MATERIAL_JSON) && !defined(__EMSCRIPTEN__)
+#if defined(EOS_MATERIAL_JSON) && defined(EOS_FLAT_MATERIAL_JSON) && !defined(__EMSCRIPTEN__)
 		hotReloadCheck();
 #endif
 
@@ -408,17 +446,18 @@ private:
 		return true;
 	}
 
-#if defined(EOS_MATERIAL_JSON) && !defined(__EMSCRIPTEN__)
+#if defined(EOS_MATERIAL_JSON) && defined(EOS_FLAT_MATERIAL_JSON) && !defined(__EMSCRIPTEN__)
 	void hotReloadCheck() {
-		std::error_code error;
-		const auto writeTime = std::filesystem::last_write_time(EOS_MATERIAL_JSON, error);
-		if (error)
-			return;
-		if (writeTime == lastMaterialWrite_)
-			return;
-		lastMaterialWrite_ = writeTime;
-		if (auto result = renderer_.reloadMaterialPackFromFile(EOS_MATERIAL_JSON); !result) {
-			EOS_LOG_WARN(kLogger, "hot reload failed: {}", result.error().message);
+		const char* paths[2] = {EOS_MATERIAL_JSON, EOS_FLAT_MATERIAL_JSON};
+		for (size_t index = 0; index < 2; ++index) {
+			std::error_code error;
+			const auto writeTime = std::filesystem::last_write_time(paths[index], error);
+			if (error || writeTime == lastMaterialWrite_[index])
+				continue;
+			lastMaterialWrite_[index] = writeTime;
+			if (auto result = renderer_.reloadMaterialPackFromFile(paths[index]); !result) {
+				EOS_LOG_WARN(kLogger, "hot reload failed: {}", result.error().message);
+			}
 		}
 	}
 #endif
@@ -512,7 +551,7 @@ private:
 	wgpu::TextureView captureView_;
 	uint32_t width_ = 0;
 	uint32_t height_ = 0;
-	std::filesystem::file_time_type lastMaterialWrite_{};
+	std::array<std::filesystem::file_time_type, 2> lastMaterialWrite_{};
 	bool captureMode_ = false;
 	bool captureStarted_ = false;
 	bool captureRendered_ = false;

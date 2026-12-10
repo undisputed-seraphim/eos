@@ -33,7 +33,16 @@ struct Options {
 	uint32_t tonemap = 1;
 	bool reloadMaterial = false;
 	std::string reloadMaterialPath = EOS_MATERIAL_JSON;
+	int32_t expectPrepassDraws = -1;
+	int32_t expectPrepassInstances = -1;
 };
+
+bool parseI32(std::string_view text, int32_t& out) {
+	const auto* begin = text.data();
+	const auto* end = text.data() + text.size();
+	const auto result = std::from_chars(begin, end, out);
+	return result.ec == std::errc{} && result.ptr == end;
+}
 
 bool parseU32(std::string_view text, uint32_t& out) {
 	const auto* begin = text.data();
@@ -73,6 +82,12 @@ bool parseArgs(int argc, char** argv, Options& options) {
 		} else if (arg == "--reload-material-path" && i + 1 < argc) {
 			options.reloadMaterial = true;
 			options.reloadMaterialPath = argv[++i];
+		} else if (arg == "--expect-prepass-draws" && i + 1 < argc) {
+			if (!parseI32(argv[++i], options.expectPrepassDraws))
+				return false;
+		} else if (arg == "--expect-prepass-instances" && i + 1 < argc) {
+			if (!parseI32(argv[++i], options.expectPrepassInstances))
+				return false;
 		} else {
 			std::fprintf(stderr, "unknown argument: %.*s\n", static_cast<int>(arg.size()), arg.data());
 			return false;
@@ -90,7 +105,8 @@ int main(int argc, char** argv) {
 			stderr,
 			"usage: eos_gltf_viewer_headless [--model FILE] [--output FILE] "
 			"[--width N] [--height N] [--ev EV100] [--tonemap N] "
-			"[--reload-material] [--reload-material-path FILE]\n");
+			"[--reload-material] [--reload-material-path FILE] "
+			"[--expect-prepass-draws N] [--expect-prepass-instances N]\n");
 		return 2;
 	}
 
@@ -189,6 +205,24 @@ int main(int argc, char** argv) {
 		}
 	}
 	renderer.stats().log("eos.samples.gltf_viewer");
+	if (options.expectPrepassDraws >= 0 &&
+		static_cast<int32_t>(renderer.stats().prepassDraws) != options.expectPrepassDraws) {
+		std::fprintf(
+			stderr,
+			"prepass draw count mismatch: actual=%u expected=%d\n",
+			renderer.stats().prepassDraws,
+			options.expectPrepassDraws);
+		return 1;
+	}
+	if (options.expectPrepassInstances >= 0 &&
+		static_cast<int32_t>(renderer.stats().prepassInstances) != options.expectPrepassInstances) {
+		std::fprintf(
+			stderr,
+			"prepass instance count mismatch: actual=%u expected=%d\n",
+			renderer.stats().prepassInstances,
+			options.expectPrepassInstances);
+		return 1;
+	}
 	if (context.errorCount() != 0) {
 		std::fprintf(stderr, "WebGPU reported %u error(s)\n", context.errorCount());
 		return 1;

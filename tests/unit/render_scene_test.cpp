@@ -74,37 +74,43 @@ BOOST_AUTO_TEST_CASE(renderable_components) {
 }
 
 BOOST_AUTO_TEST_CASE(opaque_sort_ordering) {
-	const auto key = [](uint32_t queue, uint32_t priority, uint32_t pipeline, uint32_t material, uint32_t depth) {
-		return SortKey{queue, priority, pipeline, material, depth};
-	};
+	const auto key =
+		[](uint32_t queue, uint32_t priority, uint64_t pipeline, uint32_t material, uint32_t mesh, float depth) {
+			return SortKey{queue, priority, pipeline, material, mesh, depth};
+		};
 	// Queue dominates; a material queue above 255 is representable.
-	BOOST_CHECK(opaqueLess(key(0, 0, 0, 0, 100), key(1, 0, 0, 0, 0)));
-	BOOST_CHECK(opaqueLess(key(2000, 0, 0, 0, 0), key(2001, 0, 0, 0, 0)));
+	BOOST_CHECK(opaqueLess(key(0, 0, 0, 0, 0, 100.0f), key(1, 0, 0, 0, 0, 0.0f)));
+	BOOST_CHECK(opaqueLess(key(2000, 0, 0, 0, 0, 0.0f), key(2001, 0, 0, 0, 0, 0.0f)));
 	// Higher priorities sort first.
-	BOOST_CHECK(opaqueLess(key(0, 5, 0, 0, 0), key(0, 1, 0, 0, 0)));
+	BOOST_CHECK(opaqueLess(key(0, 5, 0, 0, 0, 0.0f), key(0, 1, 0, 0, 0, 0.0f)));
 	// Pipeline grouping.
-	BOOST_CHECK(opaqueLess(key(0, 0, 1, 0, 0), key(0, 0, 2, 0, 0)));
-	// Material grouping.
-	BOOST_CHECK(opaqueLess(key(0, 0, 0, 1, 0), key(0, 0, 0, 2, 0)));
+	BOOST_CHECK(opaqueLess(key(0, 0, 1, 0, 0, 0.0f), key(0, 0, 2, 0, 0, 0.0f)));
+	// Material and mesh grouping.
+	BOOST_CHECK(opaqueLess(key(0, 0, 0, 1, 0, 0.0f), key(0, 0, 0, 2, 0, 0.0f)));
+	BOOST_CHECK(opaqueLess(key(0, 0, 0, 1, 1, 0.0f), key(0, 0, 0, 1, 2, 0.0f)));
 	// Front-to-back depth.
-	BOOST_CHECK(opaqueLess(key(0, 0, 0, 0, 10), key(0, 0, 0, 0, 20)));
+	BOOST_CHECK(opaqueLess(key(0, 0, 0, 0, 0, 10.0f), key(0, 0, 0, 0, 0, 20.0f)));
 }
 
 BOOST_AUTO_TEST_CASE(transparent_sort_ordering) {
-	const auto key = [](uint32_t queue, uint32_t priority, uint32_t pipeline, uint32_t depth, uint32_t material) {
-		return SortKey{queue, priority, pipeline, material, depth};
-	};
-	// Queue, priority and pipeline still dominate.
-	BOOST_CHECK(transparentLess(key(0, 0, 0, 100, 0), key(1, 0, 0, 0, 0)));
-	BOOST_CHECK(transparentLess(key(0, 5, 0, 0, 0), key(0, 1, 0, 0, 0)));
-	BOOST_CHECK(transparentLess(key(0, 0, 1, 0, 0), key(0, 0, 2, 0, 0)));
+	const auto key =
+		[](uint32_t queue, uint32_t priority, uint32_t pipeline, float depth, uint32_t material, uint32_t mesh) {
+			return SortKey{queue, priority, pipeline, material, mesh, depth};
+		};
+	// Queue and priority dominate.
+	BOOST_CHECK(transparentLess(key(0, 0, 0, 100.0f, 0, 0), key(1, 0, 0, 0.0f, 0, 0)));
+	BOOST_CHECK(transparentLess(key(0, 5, 0, 0.0f, 0, 0), key(0, 1, 0, 0.0f, 0, 0)));
 	// Back-to-front: the farther object sorts first.
-	BOOST_CHECK(transparentLess(key(0, 0, 0, 100, 0), key(0, 0, 0, 50, 0)));
-	// Depth dominates material within the same pipeline.
-	BOOST_CHECK(transparentLess(key(0, 0, 0, 100, 5), key(0, 0, 0, 50, 0)));
+	BOOST_CHECK(transparentLess(key(0, 0, 0, 100.0f, 0, 0), key(0, 0, 0, 50.0f, 0, 0)));
+	// Depth dominates pipeline, material and mesh.
+	BOOST_CHECK(transparentLess(key(0, 0, 9, 100.0f, 5, 5), key(0, 0, 0, 50.0f, 0, 0)));
+	// Pipeline, material and mesh are tie-breakers at equal depth.
+	BOOST_CHECK(transparentLess(key(0, 0, 1, 100.0f, 0, 0), key(0, 0, 2, 100.0f, 0, 0)));
+	BOOST_CHECK(transparentLess(key(0, 0, 0, 100.0f, 1, 0), key(0, 0, 0, 100.0f, 2, 0)));
+	BOOST_CHECK(transparentLess(key(0, 0, 0, 100.0f, 1, 1), key(0, 0, 0, 100.0f, 1, 2)));
 }
 
-BOOST_AUTO_TEST_CASE(scene_builds_visible_items_with_depth) {
+BOOST_AUTO_TEST_CASE(scene_builds_visible_items) {
 	eos::render::Scene scene;
 	scene.camera.position = {0.0f, 0.0f, 10.0f};
 
@@ -122,9 +128,7 @@ BOOST_AUTO_TEST_CASE(scene_builds_visible_items_with_depth) {
 	BOOST_REQUIRE_EQUAL(items.size(), 2u);
 	BOOST_CHECK_EQUAL(items[0].objectId, nearEntity.index + 1);
 	BOOST_CHECK_EQUAL(items[1].objectId, farEntity.index + 1);
-	// Scene no longer sorts; it records depth and leaves ordering to the renderer.
-	BOOST_CHECK_GT(items[0].depth, 0u);
-	BOOST_CHECK_LT(items[0].depth, items[1].depth);
+	// Scene no longer sorts or measures depth; the renderer does both.
 	BOOST_CHECK_EQUAL(items[0].queue, UINT32_MAX);
 	BOOST_CHECK_EQUAL(items[0].priority, UINT32_MAX);
 

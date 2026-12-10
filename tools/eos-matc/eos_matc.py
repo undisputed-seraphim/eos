@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """eos-matc: compile a Slang material to WGSL + reflection JSON.
 
-This is the M1 driver. It shells out to slangc and Tint instead of linking
-libslang, and emits both loose dev files and a generated header that embeds the
-JSON for native and wasm builds.
+This is the material compiler driver. It shells out to slangc and Tint instead
+of linking libslang, and emits both loose dev files and a generated header that
+embeds the JSON for native and wasm builds.
 """
 
 from __future__ import annotations
@@ -148,12 +148,18 @@ def collect_bindings(reflection: dict, stage_flag: int) -> dict[tuple[int, int],
                 "samplerType": "filtering",
             }
         elif kind == "resource" and shape == "structuredBuffer":
+            sizes = type_info.get("resultType", {}).get("sizes", [])
+            min_size = next(
+                (int(size.get("value", 0)) for size in sizes if size.get("kind") == "uniform"),
+                0,
+            )
             entry = {
                 "name": parameter.get("name", ""),
                 "group": group,
                 "binding": index,
                 "kind": "storageBuffer",
                 "readOnly": type_info.get("access") != "readWrite",
+                "minBindingSize": min_size,
             }
         elif kind == "resource" and isinstance(shape, str) and shape.startswith("texture"):
             entry = {
@@ -287,21 +293,11 @@ def write_header(path: Path, name: str, document: dict) -> None:
     write_atomic(path, content)
 
 
-def model_count(args: argparse.Namespace, out_dir: Path) -> int:
-    if args.variants > 0:
-        return args.variants
-    _, reflection = compile_stage(args, 0, args.fragment_entry, "fragment", out_dir)
-    models = attribute(entry_point(reflection), "eosModels")
-    if not models:
-        return 1
-    return max(1, int(models[0]))
-
-
 def compile_pack(args: argparse.Namespace) -> None:
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    variants = model_count(args, out_dir)
+    variants = max(1, args.variants)
     variant_entries: list[dict] = []
     merged_bindings: dict[tuple[int, int], dict] = {}
     parameters: list[dict] = []
@@ -336,7 +332,6 @@ def compile_pack(args: argparse.Namespace) -> None:
 
         if variant == 0:
             entry = entry_point(fragment_reflection)
-            models = attribute(entry, "eosModels") or [variants]
             queue = attribute(entry, "eosQueue") or [0]
             cull = attribute(entry, "eosCull") or ["back"]
             cull_value = str(cull[0]).lower()
@@ -344,11 +339,16 @@ def compile_pack(args: argparse.Namespace) -> None:
                 raise MatcError(f"unknown eosCull value: {cull_value}")
             depth_test = attribute(entry, "eosDepthTest") or [1]
             depth_write = attribute(entry, "eosDepthWrite") or [1]
+            blend = attribute(entry, "eosBlend") or ["opaque"]
+            blend_value = str(blend[0]).lower()
+            if blend_value not in ("opaque", "alpha", "additive", "premultiplied"):
+                raise MatcError(f"unknown eosBlend value: {blend_value}")
             render_state = {
                 "queue": int(queue[0]),
                 "cull": cull_value,
                 "depthTest": bool(depth_test[0]),
                 "depthWrite": bool(depth_write[0]),
+                "blend": blend_value,
             }
 
     bindings = sorted(merged_bindings.values(), key=lambda item: (item["group"], item["binding"]))
