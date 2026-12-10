@@ -24,6 +24,18 @@ struct eosDepthWrite {
 struct eosBlend {
     string value;
 };
+[__AttributeUsage(_AttributeTargets.Function)]
+struct eosCastShadow {
+    int value;
+};
+[__AttributeUsage(_AttributeTargets.Function)]
+struct eosReceiveShadow {
+    int value;
+};
+[__AttributeUsage(_AttributeTargets.Function)]
+struct eosSelfShadow {
+    int value;
+};
 
 // Override constant used by the override golden. The default of 1.0 keeps the
 // normal material unchanged; the runtime keys it by @id(0).

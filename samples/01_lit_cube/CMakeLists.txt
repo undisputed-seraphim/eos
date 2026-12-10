@@ -16,6 +16,12 @@ eos_add_shader_pack(lit_prepass
   PASS_NAME prepass
   PASS_KIND prepass
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
+eos_add_shader_pack(lit_shadow
+  SOURCE "${CMAKE_SOURCE_DIR}/shaders/eos/shadow.slang"
+  VARIANTS 1
+  PASS_NAME shadow
+  PASS_KIND shadow
+  INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
 eos_add_shader_pack(lit_flat
   SOURCE "${CMAKE_SOURCE_DIR}/materials/flat.slang"
   VARIANTS 1
@@ -39,6 +45,7 @@ target_include_directories(eos_lit_cube_content PUBLIC
   "${EOS_SHADER_lit_default_OUT_DIR}"
   "${EOS_SHADER_lit_output_OUT_DIR}"
   "${EOS_SHADER_lit_prepass_OUT_DIR}"
+  "${EOS_SHADER_lit_shadow_OUT_DIR}"
   "${EOS_SHADER_lit_flat_OUT_DIR}"
   "${EOS_SHADER_lit_mtoon_OUT_DIR}")
 target_link_libraries(eos_lit_cube_content PUBLIC
@@ -47,6 +54,7 @@ add_dependencies(eos_lit_cube_content
   eos_shader_pack_lit_default
   eos_shader_pack_lit_output
   eos_shader_pack_lit_prepass
+  eos_shader_pack_lit_shadow
   eos_shader_pack_lit_flat
   eos_shader_pack_lit_mtoon)
 

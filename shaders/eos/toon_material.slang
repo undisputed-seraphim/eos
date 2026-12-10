@@ -41,8 +41,8 @@ struct ToonParams {
     float pad0;                   // 188
     float4 hairColor;             // 192
     float keyLightNormalization;  // 208
-    float pad1;                   // 212
-    float pad2;                   // 216
+    float receiveShadow;          // 212
+    float selfShadow;             // 216
     float pad3;                   // 220
 };
 
@@ -127,6 +127,7 @@ SurfaceData toonSurface(ToonVSOut input, bool isFrontFace, out float alpha) {
     surface.baseColor = texel.rgb * params.baseColor.rgb;
     surface.shadeColor = params.shadeColor.rgb;
     surface.uv = input.uv;
+    surface.worldPosition = input.positionWS;
     surface.viewDir = V;
     surface.tangent = T;
     surface.bitangent = B;
@@ -150,6 +151,8 @@ SurfaceData toonSurface(ToonVSOut input, bool isFrontFace, out float alpha) {
     surface.hairShift = params.hairShift;
     surface.nonPhysical = params.nonPhysical;
     surface.keyLightNormalization = params.keyLightNormalization;
+    surface.receiveShadow = params.receiveShadow;
+    surface.selfShadow = params.selfShadow;
     surface.rampMode = params.rampMode;
     surface.rampSteps = params.rampSteps;
     return surface;

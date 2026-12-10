@@ -169,6 +169,22 @@ if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
     LABELS "image;native"
     TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME shadow_scene_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/shadow_scene_${EOS_GOLDEN_BACKEND}_512.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/shadow_scene_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=512
+      -DHEIGHT=512
+      "-DEXTRA=--shadows --tonemap 0"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(shadow_scene_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
 endif()
 
 if(TARGET eos_gltf_viewer_headless AND TARGET eos-imgdiff)
@@ -380,6 +396,22 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
         --tonemap 0
         --out "${CMAKE_BINARY_DIR}/tests/mtoon_cards_web.png")
     set_tests_properties(mtoon_cards_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 180
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME shadow_scene_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_lit_cube.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube/eos_lit_cube.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/shadow_scene_chrome_512.png"
+        --shadows
+        --tonemap 0
+        --out "${CMAKE_BINARY_DIR}/tests/shadow_scene_web.png")
+    set_tests_properties(shadow_scene_web PROPERTIES
       LABELS "image;web"
       TIMEOUT 180
       ENVIRONMENT "${_eos_web_test_env}"

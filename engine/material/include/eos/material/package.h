@@ -52,6 +52,12 @@ struct StencilState {
 	StencilFaceState back{};
 };
 
+struct ShadowState {
+	bool cast = true;
+	bool receive = true;
+	bool self = true;
+};
+
 struct RenderState {
 	uint32_t queue = 0;
 	uint32_t priority = 0;
@@ -59,9 +65,6 @@ struct RenderState {
 	bool depthTest = true;
 	bool depthWrite = true;
 	BlendMode blend = BlendMode::Opaque;
-	bool castShadow = true;
-	bool receiveShadow = true;
-	bool selfShadow = true;
 	StencilState stencil{};
 };
 
@@ -113,6 +116,7 @@ struct PassDesc {
 
 struct MaterialDesc {
 	std::string name;
+	ShadowState shadow{};
 	std::vector<PassDesc> passes;
 	std::vector<BindingDesc> bindings;
 	std::vector<ParameterDesc> parameters;

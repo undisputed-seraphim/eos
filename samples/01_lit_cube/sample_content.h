@@ -25,6 +25,7 @@ struct MaterialAssets {
 	std::span<const MaterialPack> materialPacks;
 	std::string_view outputJson;
 	std::string_view prepassJson;
+	std::string_view shadowJson;
 };
 
 [[nodiscard]] MaterialAssets materialAssets();
@@ -60,6 +61,16 @@ void configureMToonCardsScene(eos::render::Scene& scene, uint32_t mesh, std::spa
 
 // A single centred sphere, used by the key-light normalization test.
 void configureSphereScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material, float illuminance = 100000.0f);
+
+// Ground plane, a solid caster and an alpha-masked caster, used by the shadow
+// goldens.
+void configureShadowScene(
+	eos::render::Scene& scene,
+	uint32_t quadMesh,
+	uint32_t cubeMesh,
+	uint32_t groundMaterial,
+	uint32_t cubeMaterial,
+	uint32_t alphaMaterial);
 
 // Builds the lit-cube demo scene (fixed camera/light, one rotated cube).
 void configureCubeScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material);

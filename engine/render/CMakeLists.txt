@@ -4,6 +4,7 @@ add_library(eos_render STATIC
   src/renderable.cpp
   src/renderer.cpp
   src/scene.cpp
+  src/shadow.cpp
   src/transform.cpp)
 
 eos_target_defaults(eos_render)

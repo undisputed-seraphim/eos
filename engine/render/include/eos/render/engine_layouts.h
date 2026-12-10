@@ -12,14 +12,28 @@ inline constexpr uint32_t kVertexFragmentStage =
 	static_cast<uint32_t>(wgpu::ShaderStage::Vertex) | static_cast<uint32_t>(wgpu::ShaderStage::Fragment);
 inline constexpr uint32_t kFragmentStage = static_cast<uint32_t>(wgpu::ShaderStage::Fragment);
 
-// Engine-owned group 0: the view/shadow uniform block. Materials may use a
-// subset of this binding, but cannot change its kind, size or visibility.
-inline constexpr std::array<eos::material::LayoutBinding, 1> kEngineGroup0Bindings{{
+// Engine-owned group 0: the view uniform plus the CSM depth array and its
+// comparison sampler. Materials may use a subset of these bindings, but cannot
+// change their kind, size or visibility.
+inline constexpr std::array<eos::material::LayoutBinding, 3> kEngineGroup0Bindings{{
 	{
 		.binding = 0,
 		.kind = eos::material::BindingKind::UniformBuffer,
 		.visibility = kVertexFragmentStage,
-		.minBindingSize = 192,
+		.minBindingSize = 496,
+	},
+	{
+		.binding = 1,
+		.kind = eos::material::BindingKind::Texture,
+		.visibility = kFragmentStage,
+		.sampleType = wgpu::TextureSampleType::Depth,
+		.viewDimension = wgpu::TextureViewDimension::e2DArray,
+	},
+	{
+		.binding = 2,
+		.kind = eos::material::BindingKind::Sampler,
+		.visibility = kFragmentStage,
+		.samplerType = wgpu::SamplerBindingType::Comparison,
 	},
 }};
 

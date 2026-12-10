@@ -8,6 +8,10 @@
 [[vk::binding(9, 2)]] Texture2D<float4> rampTex;
 [[vk::binding(10, 2)]] SamplerState rampSampler;
 
+// Group 0 shadow resources. The engine owns both; materials only sample them.
+[[vk::binding(1, 0)]] DepthTexture2DArray shadowTex;
+[[vk::binding(2, 0)]] SamplerComparisonState shadowSampler;
+
 // Inputs supplied to a shading model for one light. The shadow mask is separate
 // from the light so a toon ramp can use it as an input rather than a multiplier.
 struct LightSample {
@@ -32,6 +36,7 @@ struct SurfaceData {
     float3 baseColor;
     float3 shadeColor;
     float2 uv;
+    float3 worldPosition;
     float3 viewDir;
     float3 tangent;
     float3 bitangent;
@@ -55,6 +60,8 @@ struct SurfaceData {
     float hairShift;
     float nonPhysical;
     float keyLightNormalization;
+    float receiveShadow;
+    float selfShadow;
     float rampMode;
     float rampSteps;
 };
@@ -70,6 +77,58 @@ float sampleToonRamp(float value, float mode, float steps) {
     }
     const float count = max(steps, 1.0);
     return floor(clamped * count + 0.5) / count;
+}
+
+
+// Samples the CSM array for a lit mask. The comparison sampler returns 1 when
+// the stored reverse-Z depth is below the receiver reference, which is exactly
+// "nothing occludes this fragment".
+float sampleShadow(float3 worldPosition, float3 normal, float receiveShadow, float selfShadow) {
+    if (receiveShadow < 0.5)
+        return 1.0;
+
+    // With self-shadowing disabled, keep external shadows but bias the lookup
+    // far enough to suppress a surface shadowing itself.
+    const float selfScale = selfShadow < 0.5 ? 8.0 : 1.0;
+
+    const float viewDepth = -mul(view.view, float4(worldPosition, 1.0)).z;
+    if (viewDepth > view.cascadeSplits.w)
+        return 1.0;
+
+    int cascade = 0;
+    [unroll]
+    for (int index = 0; index < 4; ++index) {
+        if (viewDepth <= view.cascadeSplits[index]) {
+            cascade = index;
+            break;
+        }
+    }
+
+    // Normal-offset bias: push the receiver along its normal by a fraction of a
+    // shadow texel to avoid acne on curved surfaces.
+    const float3 offsetPosition =
+        worldPosition + normal * (view.shadowParams.y * selfScale * view.cascadeTexelSize[cascade]);
+    const float4 clip = mul(view.shadowMatrices[cascade], float4(offsetPosition, 1.0));
+    if (clip.w <= 0.0)
+        return 1.0;
+
+    const float3 ndc = clip.xyz / clip.w;
+    const float2 uv = ndc.xy * float2(0.5, -0.5) + 0.5;
+    if (any(uv < 0.0) || any(uv > 1.0) || ndc.z < 0.0 || ndc.z > 1.0)
+        return 1.0;
+
+    const float reference = ndc.z + view.shadowParams.x * selfScale;
+    const float texel = view.shadowParams.w;
+    float lit = 0.0;
+    [unroll]
+    for (int y = -1; y <= 1; ++y) {
+        [unroll]
+        for (int x = -1; x <= 1; ++x) {
+            lit += shadowTex.SampleCmpLevelZero(
+                shadowSampler, float3(uv + float2(x, y) * texel, cascade), reference);
+        }
+    }
+    return saturate(lit / 9.0);
 }
 
 // User-programmable lighting loop. A material supplies a Surface type and the
@@ -110,7 +169,14 @@ struct PBCel : IShadingModel {
         // NdotL. The shadow mask feeds the ramp input rather than darkening the
         // result afterward, so a shadowed region selects the shade band.
         const float illuminance = lerp(light.illuminance, 1.0, saturate(surface.keyLightNormalization));
-        const float biased = saturate(light.ndl * light.shadow + surface.shadingShift);
+        float shadow =
+            sampleShadow(surface.worldPosition, surface.normal, surface.receiveShadow, surface.selfShadow);
+        // Fade the mask at grazing light angles; the ramp is already dark there,
+        // and it hides self-shadow acne at the terminator.
+        shadow = lerp(1.0, shadow, smoothstep(0.02, 0.3, light.ndl));
+        if (surface.nonPhysical > 0.5)
+            shadow = 1.0;
+        const float biased = saturate(light.ndl * shadow + surface.shadingShift);
         const float stepped = sampleToonRamp(biased, surface.rampMode, surface.rampSteps);
         const float ramp = lerp(biased, stepped, saturate(surface.toony));
 

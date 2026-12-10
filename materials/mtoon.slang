@@ -24,6 +24,18 @@ struct eosDepthWrite {
 struct eosBlend {
     string value;
 };
+[__AttributeUsage(_AttributeTargets.Function)]
+struct eosCastShadow {
+    int value;
+};
+[__AttributeUsage(_AttributeTargets.Function)]
+struct eosReceiveShadow {
+    int value;
+};
+[__AttributeUsage(_AttributeTargets.Function)]
+struct eosSelfShadow {
+    int value;
+};
 
 [shader("vertex")]
 ToonVSOut vsMain(

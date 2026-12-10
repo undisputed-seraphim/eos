@@ -26,6 +26,18 @@ struct eosDepthWrite {
 struct eosBlend {
     string value;
 };
+[__AttributeUsage(_AttributeTargets.Function)]
+struct eosCastShadow {
+    int value;
+};
+[__AttributeUsage(_AttributeTargets.Function)]
+struct eosReceiveShadow {
+    int value;
+};
+[__AttributeUsage(_AttributeTargets.Function)]
+struct eosSelfShadow {
+    int value;
+};
 
 // A distinct material block: it keeps the prepass-compatible baseColor and
 // alphaCutoff at the same offsets, then adds a tint parameter and a second

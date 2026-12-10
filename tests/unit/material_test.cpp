@@ -18,6 +18,7 @@ constexpr std::string_view kMaterialJson = R"json({
   "materials": [
     {
       "name": "test",
+      "shadow": {"cast": false, "receive": true, "self": false},
       "bindings": [
         {"name": "params", "group": 2, "binding": 0, "kind": "uniformBuffer", "minBindingSize": 16, "visibility": 3},
         {"name": "albedoTex", "group": 2, "binding": 1, "kind": "texture", "visibility": 2},
@@ -36,7 +37,6 @@ constexpr std::string_view kMaterialJson = R"json({
             "depthTest": true,
             "depthWrite": false,
             "blend": "alpha",
-            "shadow": {"cast": false, "receive": true, "self": false},
             "stencil": {
               "readMask": 255,
               "writeMask": 1,
@@ -147,9 +147,9 @@ BOOST_AUTO_TEST_CASE(parses_render_state) {
 	BOOST_CHECK(state.depthTest);
 	BOOST_CHECK(!state.depthWrite);
 	BOOST_CHECK(state.blend == eos::material::BlendMode::Alpha);
-	BOOST_CHECK(!state.castShadow);
-	BOOST_CHECK(state.receiveShadow);
-	BOOST_CHECK(!state.selfShadow);
+	BOOST_CHECK(!material->shadow.cast);
+	BOOST_CHECK(material->shadow.receive);
+	BOOST_CHECK(!material->shadow.self);
 	BOOST_CHECK_EQUAL(state.stencil.readMask, 255u);
 	BOOST_CHECK_EQUAL(state.stencil.writeMask, 1u);
 	BOOST_CHECK_EQUAL(state.stencil.reference, 2u);
@@ -296,9 +296,9 @@ BOOST_AUTO_TEST_CASE(defaults_and_missing_pass_kind) {
 	BOOST_CHECK(pass->renderState.depthTest);
 	BOOST_CHECK(pass->renderState.depthWrite);
 	BOOST_CHECK(pass->renderState.blend == eos::material::BlendMode::Opaque);
-	BOOST_CHECK(pass->renderState.castShadow);
-	BOOST_CHECK(pass->renderState.receiveShadow);
-	BOOST_CHECK(pass->renderState.selfShadow);
+	BOOST_CHECK(material->shadow.cast);
+	BOOST_CHECK(material->shadow.receive);
+	BOOST_CHECK(material->shadow.self);
 	BOOST_CHECK_EQUAL(pass->renderState.stencil.readMask, 0xFFu);
 	BOOST_CHECK_EQUAL(pass->renderState.stencil.writeMask, 0xFFu);
 	BOOST_CHECK_EQUAL(pass->renderState.stencil.reference, 0u);
@@ -520,7 +520,7 @@ BOOST_AUTO_TEST_CASE(validates_engine_bindings_as_a_subset) {
 	BOOST_CHECK(!eos::material::validateGroupLayout(wrongVisibility, 0, fragmentOnly));
 
 	eos::material::MaterialDesc tooLarge = material;
-	tooLarge.bindings[0].minBindingSize = 256;
+	tooLarge.bindings[0].minBindingSize = 512;
 	BOOST_CHECK(!eos::material::validateGroupLayout(tooLarge, 0, group0));
 
 	eos::material::MaterialDesc writableObjects = material;
@@ -724,6 +724,26 @@ BOOST_AUTO_TEST_CASE(shared_prepass_layout_matches_engine_table) {
 		 .kind = eos::material::BindingKind::Sampler,
 		 .visibility = 2});
 	BOOST_CHECK(eos::material::validateGroupLayout(material, 2, group2));
+}
+
+BOOST_AUTO_TEST_CASE(resolves_material_shadow_overrides) {
+	eos::material::MaterialDesc pack;
+	pack.shadow.cast = false;
+	pack.shadow.receive = true;
+	pack.shadow.self = false;
+
+	eos::render::MaterialDesc instance;
+	eos::render::ShadowFlags flags = eos::render::resolveShadowFlags(pack, instance);
+	BOOST_CHECK(!flags.cast);
+	BOOST_CHECK(flags.receive);
+	BOOST_CHECK(!flags.self);
+
+	instance.castShadow = true;
+	instance.selfShadow = true;
+	flags = eos::render::resolveShadowFlags(pack, instance);
+	BOOST_CHECK(flags.cast);
+	BOOST_CHECK(flags.receive);
+	BOOST_CHECK(flags.self);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

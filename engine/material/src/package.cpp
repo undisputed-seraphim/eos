@@ -220,15 +220,6 @@ parseRenderState(const boost::json::object& object, RenderState& out, const std:
 	if (auto result = parseOptionalEnum(object, "blend", context, out.blend, parseBlendMode); !result)
 		return result;
 
-	if (const boost::json::value* shadowValue = object.if_contains("shadow")) {
-		if (!shadowValue->is_object())
-			return makeError(context + ": shadow must be an object", "eos.material");
-		const boost::json::object& shadow = shadowValue->as_object();
-		out.castShadow = getBool(shadow, "cast", true);
-		out.receiveShadow = getBool(shadow, "receive", true);
-		out.selfShadow = getBool(shadow, "self", true);
-	}
-
 	if (const boost::json::value* stencilValue = object.if_contains("stencil")) {
 		if (!stencilValue->is_object())
 			return makeError(context + ": stencil must be an object", "eos.material");
@@ -312,6 +303,15 @@ Result<Library> Library::fromJson(std::string_view json) {
 			return makeError("material JSON contains a material without a name", "eos.material");
 		if (library.find(material.name) != nullptr)
 			return makeError("duplicate material name '" + material.name + "'", "eos.material");
+
+		if (const boost::json::value* shadowValue = object.if_contains("shadow")) {
+			if (!shadowValue->is_object())
+				return makeError("material '" + material.name + "' shadow must be an object", "eos.material");
+			const boost::json::object& shadow = shadowValue->as_object();
+			material.shadow.cast = getBool(shadow, "cast", true);
+			material.shadow.receive = getBool(shadow, "receive", true);
+			material.shadow.self = getBool(shadow, "self", true);
+		}
 
 		if (const boost::json::array* passes = getArray(object, "passes")) {
 			for (const boost::json::value& passValue : *passes) {

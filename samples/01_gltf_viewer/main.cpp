@@ -186,6 +186,7 @@ public:
 				config.materialPacks.push_back({std::string(pack.name), pack.json});
 			config.outputJson = assets.outputJson;
 			config.prepassJson = assets.prepassJson;
+			config.shadowJson = assets.shadowJson;
 			if (auto result = renderer_.initialize(context_, config); !result) {
 				std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;

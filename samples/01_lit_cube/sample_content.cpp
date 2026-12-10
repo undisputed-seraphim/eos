@@ -9,6 +9,7 @@
 #include "lit_mtoon_material.h"
 #include "lit_output_material.h"
 #include "lit_prepass_material.h"
+#include "lit_shadow_material.h"
 
 namespace eos::samples {
 namespace {
@@ -68,6 +69,7 @@ MaterialAssets materialAssets() {
 		kMaterialPacks,
 		eos::generated::kLitOutputMaterialJson,
 		eos::generated::kLitPrepassMaterialJson,
+		eos::generated::kLitShadowMaterialJson,
 	};
 }
 
@@ -429,6 +431,50 @@ void configureMToonCardsScene(eos::render::Scene& scene, uint32_t mesh, std::spa
 				eos::math::scaleMatrix({kScale, kScale, kScale}));
 		scene.renderables().add(entity, {.mesh = mesh, .material = materials[index]});
 	}
+}
+
+void configureShadowScene(
+	eos::render::Scene& scene,
+	uint32_t quadMesh,
+	uint32_t cubeMesh,
+	uint32_t groundMaterial,
+	uint32_t cubeMaterial,
+	uint32_t alphaMaterial) {
+	scene.clear();
+	scene.camera.position = {4.2f, 4.0f, 6.0f};
+	scene.camera.target = {0.0f, 0.2f, 0.0f};
+	scene.camera.fovYRadians = eos::math::radians(45.0f);
+	scene.camera.ev100 = 14.0f;
+	scene.lights.keyLight().direction = {0.45f, 0.8f, 0.45f};
+	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
+	scene.lights.keyLight().illuminance = 100000.0f;
+
+	const auto addEntity = [&](uint32_t mesh, uint32_t material, const eos::math::Mat4f& transform) {
+		const eos::render::Entity entity = scene.create();
+		scene.transforms().setLocal(entity, transform);
+		scene.renderables().add(entity, {.mesh = mesh, .material = material});
+	};
+
+	// Large flat ground box.
+	addEntity(
+		cubeMesh,
+		groundMaterial,
+		eos::math::translationMatrix({0.0f, -1.05f, 0.0f}) * eos::math::scaleMatrix({9.0f, 0.1f, 9.0f}));
+
+	// Solid caster.
+	addEntity(
+		cubeMesh,
+		cubeMaterial,
+		eos::math::translationMatrix({-1.1f, -0.1f, 0.2f}) *
+			eos::math::rotationMatrix(eos::math::fromEuler(0.0f, 0.45f, 0.0f)));
+
+	// Alpha-masked caster floating above the ground.
+	addEntity(
+		quadMesh,
+		alphaMaterial,
+		eos::math::translationMatrix({1.0f, 0.55f, -0.2f}) *
+			eos::math::rotationMatrix(eos::math::fromEuler(-1.57079632679f, 0.35f, 0.0f)) *
+			eos::math::scaleMatrix({1.6f, 1.6f, 1.0f}));
 }
 
 void configureSphereScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material, float illuminance) {

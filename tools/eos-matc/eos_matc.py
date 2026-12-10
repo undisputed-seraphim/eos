@@ -112,17 +112,22 @@ def texture_sample_type(result_type: dict) -> str:
     return "float"
 
 
-def texture_view_dimension(shape: str) -> str:
-    return {
+def texture_view_dimension(shape: str, is_array: bool) -> str:
+    base = {
         "texture2D": "2d",
         "texture2DArray": "2dArray",
         "textureCube": "cube",
         "textureCubeArray": "cubeArray",
         "texture3D": "3d",
     }.get(shape, "2d")
+    if is_array and base == "2d":
+        return "2dArray"
+    if is_array and base == "cube":
+        return "cubeArray"
+    return base
 
 
-def collect_bindings(reflection: dict, stage_flag: int) -> dict[tuple[int, int], dict]:
+def collect_bindings(reflection: dict, stage_flag: int, wgsl: str) -> dict[tuple[int, int], dict]:
     result: dict[tuple[int, int], dict] = {}
     for parameter in reflection.get("parameters", []):
         binding = parameter.get("binding", {})
@@ -135,31 +140,46 @@ def collect_bindings(reflection: dict, stage_flag: int) -> dict[tuple[int, int],
         shape = type_info.get("baseShape")
 
         if kind == "constantBuffer":
+            name = parameter.get("name", "")
+            if re.search(rf"\bvar<uniform>\s+{re.escape(name)}_\d+", wgsl) is None:
+                continue
             entry = {
-                "name": parameter.get("name", ""),
+                "name": name,
                 "group": group,
                 "binding": index,
                 "kind": "uniformBuffer",
                 "minBindingSize": uniform_size(type_info),
             }
         elif kind == "samplerState":
-            # Comparison samplers and filtering samplers reflect identically;
-            # the material marks comparison sampler usage with a future attribute.
+            # Slang reflects comparison and filtering samplers identically. The
+            # generated WGSL type is the reliable discriminator. Skip bindings
+            # the stage does not actually emit (Slang also reflects file-scope
+            # resources in the other stage).
+            name = parameter.get("name", "")
+            if re.search(rf"\bvar\s+{re.escape(name)}_\d+\s*:\s*sampler", wgsl) is None:
+                continue
+            comparison = (
+                re.search(rf"\bvar\s+{re.escape(name)}_\d+\s*:\s*sampler_comparison\b", wgsl)
+                is not None
+            )
             entry = {
-                "name": parameter.get("name", ""),
+                "name": name,
                 "group": group,
                 "binding": index,
                 "kind": "sampler",
-                "samplerType": "filtering",
+                "samplerType": "comparison" if comparison else "filtering",
             }
         elif kind == "resource" and shape == "structuredBuffer":
+            name = parameter.get("name", "")
+            if re.search(rf"\bvar<storage[^>]*>\s+{re.escape(name)}_\d+", wgsl) is None:
+                continue
             sizes = type_info.get("resultType", {}).get("sizes", [])
             min_size = next(
                 (int(size.get("value", 0)) for size in sizes if size.get("kind") == "uniform"),
                 0,
             )
             entry = {
-                "name": parameter.get("name", ""),
+                "name": name,
                 "group": group,
                 "binding": index,
                 "kind": "storageBuffer",
@@ -167,13 +187,23 @@ def collect_bindings(reflection: dict, stage_flag: int) -> dict[tuple[int, int],
                 "minBindingSize": min_size,
             }
         elif kind == "resource" and isinstance(shape, str) and shape.startswith("texture"):
+            name = parameter.get("name", "")
+            if re.search(rf"\bvar\s+{re.escape(name)}_\d+\s*:\s*texture", wgsl) is None:
+                continue
+            is_array = bool(type_info.get("array"))
+            # DepthTexture2DArray reflects as a float resource; the WGSL type
+            # carries the actual depth-texture contract.
+            depth = (
+                re.search(rf"\bvar\s+{re.escape(name)}_\d+\s*:\s*texture_depth\w*", wgsl)
+                is not None
+            )
             entry = {
-                "name": parameter.get("name", ""),
+                "name": name,
                 "group": group,
                 "binding": index,
                 "kind": "texture",
-                "sampleType": texture_sample_type(type_info.get("resultType", {})),
-                "viewDimension": texture_view_dimension(shape),
+                "sampleType": "depth" if depth else texture_sample_type(type_info.get("resultType", {})),
+                "viewDimension": texture_view_dimension(shape, is_array),
             }
         else:
             continue
@@ -336,6 +366,7 @@ def compile_pack(args: argparse.Namespace) -> None:
     merged_bindings: dict[tuple[int, int], dict] = {}
     parameters: list[dict] = []
     overrides: list[dict] = []
+    shadow_state = {"cast": True, "receive": True, "self": True}
     passes: list[dict] = []
 
     for pass_index, (pass_name, pass_kind, vertex_entry, fragment_entry) in enumerate(specs):
@@ -362,8 +393,8 @@ def compile_pack(args: argparse.Namespace) -> None:
             # Collect from both stages and every variant so a parameter or
             # binding used only in the vertex stage or a non-default variant is
             # not lost.
-            merge_bindings(merged_bindings, collect_bindings(vertex_reflection, 1))
-            merge_bindings(merged_bindings, collect_bindings(fragment_reflection, 2))
+            merge_bindings(merged_bindings, collect_bindings(vertex_reflection, 1, vertex_wgsl))
+            merge_bindings(merged_bindings, collect_bindings(fragment_reflection, 2, fragment_wgsl))
             merge_parameters(parameters, collect_parameters(vertex_reflection))
             merge_parameters(parameters, collect_parameters(fragment_reflection))
 
@@ -401,6 +432,16 @@ def compile_pack(args: argparse.Namespace) -> None:
                     "blend": blend_value,
                 }
 
+                if pass_kind == "forward" or (pass_index == 0 and variant == 0):
+                    cast_shadow = attribute(entry, "eosCastShadow") or [1]
+                    receive_shadow = attribute(entry, "eosReceiveShadow") or [1]
+                    self_shadow = attribute(entry, "eosSelfShadow") or [1]
+                    shadow_state = {
+                        "cast": bool(cast_shadow[0]),
+                        "receive": bool(receive_shadow[0]),
+                        "self": bool(self_shadow[0]),
+                    }
+
         passes.append(
             {
                 "name": pass_name,
@@ -416,6 +457,7 @@ def compile_pack(args: argparse.Namespace) -> None:
         "materials": [
             {
                 "name": args.name,
+                "shadow": shadow_state,
                 "passes": passes,
                 "bindings": bindings,
                 "parameters": parameters,

@@ -13,6 +13,15 @@ struct ViewParams {
     float4 cameraPosExposure;
     // rgb: ambient irradiance in physical units, w: unused.
     float4 ambient;
+    // One light-space view-projection per cascade.
+    float4x4 shadowMatrices[4];
+    // x..w: far distance of cascades 0..3.
+    float4 cascadeSplits;
+    // x..w: world units per shadow texel for cascades 0..3.
+    float4 cascadeTexelSize;
+    // x: depth bias, y: normal-offset texel scale, z: cascade count,
+    // w: one over the shadow-map size.
+    float4 shadowParams;
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<ViewParams> view;

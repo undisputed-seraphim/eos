@@ -21,6 +21,9 @@ struct Camera {
 	eos::math::Vec3f up{0.0f, 1.0f, 0.0f};
 	float fovYRadians = eos::math::radians(60.0f);
 	float nearPlane = 0.1f;
+	// Distance covered by the shadow cascade range. The camera projection is
+	// infinite far; this only bounds CSM fitting.
+	float shadowDistance = 100.0f;
 	float ev100 = 15.0f;
 
 	// Filament-style photographic exposure: EV100 = log2(N^2 / t * 100 / S).

@@ -10,7 +10,8 @@ add_executable(eos_unit_tests
   assets_test.cpp
   scene_test.cpp
   render_scene_test.cpp
-  pipeline_key_test.cpp)
+  pipeline_key_test.cpp
+  shadow_test.cpp)
 
 eos_target_defaults(eos_unit_tests)
 target_link_libraries(eos_unit_tests PRIVATE

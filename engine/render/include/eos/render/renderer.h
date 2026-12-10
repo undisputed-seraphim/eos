@@ -1,8 +1,10 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -21,6 +23,7 @@
 #include "eos/render/frame_graph.h"
 #include "eos/render/pipeline_key.h"
 #include "eos/render/scene.h"
+#include "eos/render/shadow.h"
 
 namespace eos::render {
 
@@ -111,6 +114,12 @@ struct MaterialDesc {
 	eos::math::Vec4f outlineColor{0.0f, 0.0f, 0.0f, 1.0f};
 	float outlineWidth = 0.0f;
 
+	// Optional per-instance shadow overrides. Empty uses the material pack's
+	// material-level shadow flags.
+	std::optional<bool> castShadow;
+	std::optional<bool> receiveShadow;
+	std::optional<bool> selfShadow;
+
 	// Runtime override for glTF alpha-mode BLEND and similar content. The
 	// material pack's per-pass state remains the default.
 	eos::material::BlendMode blend = eos::material::BlendMode::Opaque;
@@ -122,6 +131,16 @@ struct MaterialDesc {
 // Copies the fields above into a reflected parameter block by name. Parameters
 // absent from the material definition are skipped.
 void applyMaterialParameters(const MaterialDesc& description, eos::material::ParameterBlock& parameters);
+
+struct ShadowFlags {
+	bool cast = true;
+	bool receive = true;
+	bool self = true;
+};
+
+// Resolves pack-level shadow flags against optional per-instance overrides.
+[[nodiscard]] ShadowFlags
+resolveShadowFlags(const eos::material::MaterialDesc& pack, const MaterialDesc& instance) noexcept;
 
 // Per-view overrides only. The active camera, light and ambient environment
 // live on Scene so a view cannot drift from the scene it renders.
@@ -138,8 +157,10 @@ struct RendererConfig {
 	std::vector<MaterialPackSource> materialPacks;
 	std::string_view outputJson;
 	std::string_view prepassJson;
+	std::string_view shadowJson;
 	std::string_view outputName = "lit_output";
 	std::string_view prepassName = "lit_prepass";
+	std::string_view shadowName = "lit_shadow";
 };
 
 // Group-3 storage layout, one entry per render item.
@@ -221,6 +242,12 @@ private:
 		uint32_t definition = UINT32_MAX;
 		uint32_t variant = 0;
 		bool doubleSided = false;
+		bool castShadow = true;
+		bool receiveShadow = true;
+		bool selfShadow = true;
+		std::optional<bool> castShadowOverride;
+		std::optional<bool> receiveShadowOverride;
+		std::optional<bool> selfShadowOverride;
 		eos::material::BlendMode blend = eos::material::BlendMode::Opaque;
 		bool overrideBlend = false;
 		eos::material::RenderState renderState;
@@ -231,6 +258,7 @@ private:
 		std::vector<SamplerResource> samplers;
 		wgpu::BindGroup bindGroup;
 		wgpu::BindGroup prepassBindGroup;
+		wgpu::BindGroup shadowBindGroup;
 		std::vector<std::byte> parameters;
 		eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
 		float alphaCutoff = 0.0f;
@@ -279,6 +307,9 @@ private:
 		return pipelineStateKey(
 			{state.cull, state.depthTest, state.depthWrite, eos::material::BlendMode::Opaque, false});
 	}
+	[[nodiscard]] static uint64_t shadowStateKey(const eos::material::RenderState& state) noexcept {
+		return pipelineStateKey({state.cull, true, true, eos::material::BlendMode::Opaque, false});
+	}
 	[[nodiscard]] static uint64_t
 	materialPipelineKey(uint32_t definition, uint32_t pass, uint32_t variant, uint64_t stateKey) noexcept {
 		return (uint64_t{1} << 60) | (uint64_t{definition & 0xFFF} << 48) | (uint64_t{pass & 0xF} << 44) |
@@ -286,6 +317,9 @@ private:
 	}
 	[[nodiscard]] static uint64_t fallbackPrepassPipelineKey(const eos::material::RenderState& state) noexcept {
 		return (uint64_t{2} << 60) | (prepassStateKey(state) << 8);
+	}
+	[[nodiscard]] static uint64_t fallbackShadowPipelineKey(const eos::material::RenderState& state) noexcept {
+		return (uint64_t{4} << 60) | (shadowStateKey(state) << 8);
 	}
 	[[nodiscard]] static uint64_t outputPipelineKey(wgpu::TextureFormat format) noexcept {
 		return (uint64_t{3} << 60) | static_cast<uint64_t>(format);
@@ -297,6 +331,7 @@ private:
 
 	[[nodiscard]] uint64_t forwardPipelineKey(const MaterialInstance& material) const noexcept;
 	[[nodiscard]] uint64_t prepassPipelineKey(const MaterialInstance& material) const noexcept;
+	[[nodiscard]] uint64_t shadowPipelineKey(const MaterialInstance& material) const noexcept;
 	[[nodiscard]] static bool transparent(const MaterialInstance& material) noexcept {
 		return material.renderState.blend != eos::material::BlendMode::Opaque;
 	}
@@ -307,6 +342,7 @@ private:
 	Result<void> requestOutputPipeline(wgpu::TextureFormat format);
 	Result<void> requestMaterialPipeline(const MaterialInstance& material);
 	Result<void> requestPrepassPipeline(const MaterialInstance& material);
+	Result<void> requestShadowPipeline(const MaterialInstance& material);
 	Result<void> requestAllPipelines(wgpu::TextureFormat format);
 	Result<void> createEngineLayouts();
 	Result<MaterialDefinition> buildDefinition(size_t libraryIndex, const eos::material::MaterialDesc& description);
@@ -327,7 +363,8 @@ private:
 		const MaterialDefinition& definition,
 		const MaterialInstance& material,
 		wgpu::BindGroup& bindGroup,
-		wgpu::BindGroup& prepassBindGroup);
+		wgpu::BindGroup& prepassBindGroup,
+		wgpu::BindGroup& shadowBindGroup);
 	Result<MaterialDefinition>
 	rebuildDefinition(const MaterialDefinition& definition, const eos::material::MaterialDesc& description);
 	Result<void> ensureHdrBindGroup(const wgpu::TextureView& view);
@@ -335,6 +372,7 @@ private:
 	void buildBatches();
 	Result<void> updateFrameData(const Scene& scene, const View& view, uint32_t width, uint32_t height);
 	void sortRenderItems(std::span<const RenderItem> items, const Camera& camera);
+	void renderShadow(PassContext& context);
 	void renderPrepass(PassContext& context, TextureHandle normal, TextureHandle id, TextureHandle depth);
 	void renderForward(PassContext& context, TextureHandle color, TextureHandle resolved, TextureHandle depth);
 	void renderOutput(PassContext& context, TextureHandle target, const wgpu::RenderPipeline& pipeline);
@@ -347,17 +385,23 @@ private:
 
 	eos::material::Library outputLibrary_;
 	eos::material::Library prepassLibrary_;
+	eos::material::Library shadowLibrary_;
 	const eos::material::MaterialDesc* output_ = nullptr;
 	const eos::material::MaterialDesc* prepass_ = nullptr;
+	const eos::material::MaterialDesc* shadow_ = nullptr;
 	const eos::material::PassDesc* outputPass_ = nullptr;
 	const eos::material::PassDesc* prepassPass_ = nullptr;
+	const eos::material::PassDesc* shadowPass_ = nullptr;
 
 	std::vector<wgpu::ShaderModule> outputVertexModules_;
 	std::vector<wgpu::ShaderModule> outputFragmentModules_;
 	std::vector<wgpu::ShaderModule> prepassVertexModules_;
 	std::vector<wgpu::ShaderModule> prepassFragmentModules_;
+	std::vector<wgpu::ShaderModule> shadowVertexModules_;
+	std::vector<wgpu::ShaderModule> shadowFragmentModules_;
 
 	wgpu::BindGroupLayout viewLayout_;
+	wgpu::BindGroupLayout shadowViewLayout_;
 	wgpu::BindGroupLayout passLayout_;
 	wgpu::BindGroupLayout objectLayout_;
 	wgpu::BindGroupLayout prepassMaterialLayout_;
@@ -365,6 +409,7 @@ private:
 	wgpu::BindGroupLayout outputGroup1Layout_;
 
 	wgpu::PipelineLayout prepassPipelineLayout_;
+	wgpu::PipelineLayout shadowPipelineLayout_;
 	wgpu::PipelineLayout outputPipelineLayout_;
 
 	eos::gpu::PipelineCache pipelines_;
@@ -372,10 +417,16 @@ private:
 	eos::gpu::FrameStats stats_;
 
 	wgpu::Buffer viewBuffer_;
+	std::array<wgpu::Buffer, kShadowCascadeCount> shadowViewBuffers_{};
 	wgpu::Buffer objectBuffer_;
 	wgpu::Buffer outputBuffer_;
 
 	wgpu::Sampler hdrSampler_;
+	wgpu::Sampler shadowSampler_;
+	wgpu::Texture shadowTexture_;
+	wgpu::TextureView shadowArrayView_;
+	std::array<wgpu::TextureView, kShadowCascadeCount> shadowCascadeViews_{};
+	std::array<wgpu::BindGroup, kShadowCascadeCount> shadowViewBindGroups_{};
 	std::vector<std::pair<SamplerKey, wgpu::Sampler>> samplerCache_;
 	std::vector<TextureResource> defaultTextures_;
 
@@ -393,6 +444,7 @@ private:
 	std::vector<MaterialInstance> materials_;
 	std::vector<Batch> prepassBatches_;
 	std::vector<Batch> forwardBatches_;
+	std::vector<Batch> shadowBatches_;
 	std::vector<eos::render::RenderItem> renderItems_;
 	std::vector<ObjectData> objectData_;
 	uint32_t objectCapacity_ = 0;

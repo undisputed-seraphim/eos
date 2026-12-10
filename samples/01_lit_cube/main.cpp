@@ -59,6 +59,9 @@ EM_JS(int, eos_multi_definition_param, (),
 EM_JS(int, eos_mtoon_cards_param, (),
       { return new URLSearchParams(location.search).has('mtoon') ? 1 : 0; });
 
+EM_JS(int, eos_shadows_param, (),
+      { return new URLSearchParams(location.search).has('shadows') ? 1 : 0; });
+
 EM_JS(void, eos_set_ready, (), { window.eosReady = true; });
 
 EM_JS(void, eos_publish_capture, (const unsigned char* data, int size), {
@@ -177,6 +180,7 @@ public:
 				config.materialPacks.push_back({std::string(pack.name), pack.json});
 			config.outputJson = assets.outputJson;
 			config.prepassJson = assets.prepassJson;
+			config.shadowJson = assets.shadowJson;
 			if (auto result = renderer_.initialize(context_, config); !result) {
 				std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;
@@ -199,6 +203,7 @@ public:
 			const bool multiMaterial = eos_multi_material_param() != 0;
 			const bool multiDefinition = eos_multi_definition_param() != 0;
 			const bool mtoonCards = eos_mtoon_cards_param() != 0;
+			const bool shadows = eos_shadows_param() != 0;
 #else
 			const uint32_t variant = 1;
 			const uint32_t tonemap = 1;
@@ -206,6 +211,7 @@ public:
 			const bool multiMaterial = false;
 			const bool multiDefinition = false;
 			const bool mtoonCards = false;
+			const bool shadows = false;
 #endif
 			eos::render::MaterialDesc opaque;
 			opaque.definition = "lit_default";
@@ -222,7 +228,61 @@ public:
 				return SDL_APP_FAILURE;
 			}
 
-			if (mtoonCards) {
+			if (shadows) {
+				auto quad = eos::samples::makeQuadMesh();
+				auto quadMesh = renderer_.addMesh(quad.vertices, quad.indices);
+				if (!quadMesh) {
+					std::fprintf(stderr, "quad mesh setup failed: %s\n", quadMesh.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+
+				eos::render::MaterialDesc ground;
+				ground.definition = "lit_default";
+				ground.variant = 1;
+				ground.baseColor = {0.6f, 0.6f, 0.65f, 1.0f};
+				ground.castShadow = false;
+				auto groundMaterial = renderer_.addMaterial(ground);
+				if (!groundMaterial) {
+					std::fprintf(stderr, "ground material setup failed: %s\n", groundMaterial.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+
+				eos::render::MaterialDesc caster;
+				caster.definition = "lit_default";
+				caster.variant = 1;
+				caster.baseColor = {0.95f, 0.55f, 0.25f, 1.0f};
+				auto casterMaterial = renderer_.addMaterial(caster);
+				if (!casterMaterial) {
+					std::fprintf(stderr, "caster material setup failed: %s\n", casterMaterial.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+
+				auto alphaTexture = eos::samples::makeAlphaCheckerTexture();
+				const eos::render::TextureLevelView alphaLevel{alphaTexture.data(), 16, 16};
+				const eos::render::MaterialTexture alphaBinding{
+					"albedoTex", std::span<const eos::render::TextureLevelView>(&alphaLevel, 1), true};
+				eos::render::MaterialDesc alphaCaster;
+				alphaCaster.definition = "lit_default";
+				alphaCaster.variant = 1;
+				alphaCaster.baseColor = {0.55f, 0.8f, 1.0f, 1.0f};
+				alphaCaster.alphaCutoff = 0.5f;
+				alphaCaster.doubleSided = true;
+				alphaCaster.textures = std::span<const eos::render::MaterialTexture>(&alphaBinding, 1);
+				auto alphaCasterMaterial = renderer_.addMaterial(alphaCaster);
+				if (!alphaCasterMaterial) {
+					std::fprintf(
+						stderr, "alpha caster setup failed: %s\n", alphaCasterMaterial.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+
+				eos::samples::configureShadowScene(
+					scene_,
+					quadMesh->index,
+					cubeMesh->index,
+					groundMaterial->index,
+					casterMaterial->index,
+					alphaCasterMaterial->index);
+			} else if (mtoonCards) {
 				auto sphere = eos::samples::makeSphereMesh();
 				auto sphereMesh = renderer_.addMesh(sphere.vertices, sphere.indices);
 				if (!sphereMesh) {
