@@ -310,7 +310,6 @@ public:
 			} else {
 				eos::samples::configureCubeScene(scene_, cubeMesh->index, opaqueMaterial->index);
 			}
-			view_.camera = scene_.camera;
 			view_.outputTransform = tonemap;
 		}
 

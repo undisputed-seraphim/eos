@@ -1334,7 +1334,7 @@ bool Renderer::ready(wgpu::TextureFormat targetFormat) const {
 	return true;
 }
 
-void Renderer::sortRenderItems(std::span<const RenderItem> items, const View& view) {
+void Renderer::sortRenderItems(std::span<const RenderItem> items, const Camera& camera) {
 	struct Sortable {
 		size_t index = 0;
 		SortKey key;
@@ -1350,10 +1350,7 @@ void Renderer::sortRenderItems(std::span<const RenderItem> items, const View& vi
 			continue;
 		const MaterialInstance& material = materials_[item.material];
 		const Mesh& mesh = meshes_[item.mesh];
-		const eos::math::Vec3f origin = mesh.bounds.valid()
-											? eos::math::transformed(mesh.bounds, item.transform).center()
-											: eos::math::transformPointAffine(item.transform, {0.0f, 0.0f, 0.0f});
-		const float depth = eos::math::length(origin - view.camera.position);
+		const float depth = sortDepth(mesh.bounds, item.transform, camera.position);
 		const SortKey key{
 			item.queue != UINT32_MAX ? item.queue : material.renderState.queue,
 			item.priority != UINT32_MAX ? item.priority : material.renderState.priority,
@@ -1416,20 +1413,21 @@ void Renderer::buildBatches() {
 }
 
 Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uint32_t width, uint32_t height) {
-	const Camera& camera = view.camera;
+	const Camera& camera = scene.camera;
 	const float aspect = static_cast<float>(width) / static_cast<float>(height);
 	const float exposure = camera.exposure();
-	const eos::math::Vec3f lightDirection = eos::math::normalize(scene.light.direction);
-	const float ambientFraction = std::max(0.0f, view.ambientFraction);
+	const DirectionalLight& light = scene.lights.keyLight();
+	const eos::math::Vec3f lightDirection = eos::math::normalize(light.direction);
+	const float ambientFraction = scene.lights.ambientFraction();
 
 	const eos::math::Mat4f viewMatrix = camera.view();
 	ViewParams viewParams{};
 	viewParams.viewProj = camera.projection(aspect) * viewMatrix;
 	viewParams.view = viewMatrix;
-	viewParams.lightDirIntensity = {lightDirection, scene.light.illuminance};
-	viewParams.lightColor = {scene.light.color, 1.0f};
+	viewParams.lightDirIntensity = {lightDirection, light.illuminance};
+	viewParams.lightColor = {light.color, 1.0f};
 	viewParams.cameraPosExposure = {camera.position, exposure};
-	viewParams.ambient = {scene.light.color * (scene.light.illuminance * ambientFraction), 0.0f};
+	viewParams.ambient = {light.color * (light.illuminance * ambientFraction), 0.0f};
 	if (auto result = upload_.write(viewBuffer_, 0, &viewParams, sizeof(viewParams)); !result)
 		return result;
 
@@ -1474,7 +1472,7 @@ Result<void> Renderer::render(
 		return makeError("no materials were added", "eos.render");
 
 	const std::span<const RenderItem> items = scene.buildRenderItems();
-	sortRenderItems(items, view);
+	sortRenderItems(items, scene.camera);
 	buildBatches();
 	if (forwardBatches_.empty())
 		return makeError("no drawable render items", "eos.render");

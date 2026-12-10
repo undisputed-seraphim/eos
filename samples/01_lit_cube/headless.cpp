@@ -247,7 +247,6 @@ int main(int argc, char** argv) {
 	}
 
 	eos::render::View renderView;
-	renderView.camera = scene.camera;
 	renderView.outputTransform = options.tonemap;
 
 	if (!options.reloadMaterialPath.empty()) {

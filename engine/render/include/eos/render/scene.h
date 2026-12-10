@@ -8,6 +8,7 @@
 #include "eos/core/handle.h"
 #include "eos/core/math.h"
 #include "eos/render/entity.h"
+#include "eos/render/light.h"
 #include "eos/render/renderable.h"
 #include "eos/render/transform.h"
 
@@ -39,14 +40,10 @@ struct Camera {
 	[[nodiscard]] eos::math::Mat4f viewProjection(float aspect) const noexcept { return projection(aspect) * view(); }
 };
 
-struct DirectionalLight {
-	eos::math::Vec3f direction{0.0f, 1.0f, 0.0f};
-	eos::math::Vec3f color{1.0f, 1.0f, 1.0f};
-	float illuminance = 100000.0f;
-};
-
 // A set of entities plus the environment. The managers hold the components;
-// Scene only coordinates lifetime and builds the sorted draw list.
+// Scene only coordinates lifetime and builds the sorted draw list. The scene
+// owns the active camera and environment; a View only carries per-view output
+// overrides.
 class Scene {
 public:
 	[[nodiscard]] Entity create() { return entities_.create(); }
@@ -77,7 +74,7 @@ public:
 	[[nodiscard]] std::span<const RenderItem> renderItems() const noexcept { return items_; }
 
 	Camera camera;
-	DirectionalLight light;
+	LightManager lights;
 
 private:
 	EntityManager entities_;

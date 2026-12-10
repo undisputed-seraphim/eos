@@ -125,9 +125,9 @@ void configureCubeScene(eos::render::Scene& scene, uint32_t mesh, uint32_t mater
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
 	scene.camera.fovYRadians = eos::math::radians(60.0f);
 	scene.camera.ev100 = 14.0f;
-	scene.light.direction = {0.6f, 0.8f, 0.5f};
-	scene.light.color = {1.0f, 0.96f, 0.9f};
-	scene.light.illuminance = 100000.0f;
+	scene.lights.keyLight().direction = {0.6f, 0.8f, 0.5f};
+	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
+	scene.lights.keyLight().illuminance = 100000.0f;
 
 	const eos::render::Entity cube = scene.create();
 	scene.transforms().setLocal(cube, eos::math::rotationMatrix(eos::math::fromEuler(0.55f, 0.25f, 0.0f)));
@@ -145,9 +145,9 @@ void configureMultiMaterialScene(
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
 	scene.camera.fovYRadians = eos::math::radians(45.0f);
 	scene.camera.ev100 = 14.0f;
-	scene.light.direction = {0.5f, 0.8f, 0.5f};
-	scene.light.color = {1.0f, 0.96f, 0.9f};
-	scene.light.illuminance = 100000.0f;
+	scene.lights.keyLight().direction = {0.5f, 0.8f, 0.5f};
+	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
+	scene.lights.keyLight().illuminance = 100000.0f;
 
 	const auto addCube = [&](const eos::math::Vec3f& position, float angle) {
 		const eos::render::Entity entity = scene.create();
@@ -184,9 +184,9 @@ void configureMultiDefinitionScene(
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
 	scene.camera.fovYRadians = eos::math::radians(45.0f);
 	scene.camera.ev100 = 14.0f;
-	scene.light.direction = {0.5f, 0.8f, 0.5f};
-	scene.light.color = {1.0f, 0.96f, 0.9f};
-	scene.light.illuminance = 100000.0f;
+	scene.lights.keyLight().direction = {0.5f, 0.8f, 0.5f};
+	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
+	scene.lights.keyLight().illuminance = 100000.0f;
 
 	const auto addCube = [&](const eos::math::Vec3f& position, float angle, uint32_t material) {
 		const eos::render::Entity entity = scene.create();

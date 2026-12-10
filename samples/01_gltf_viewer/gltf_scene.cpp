@@ -92,9 +92,9 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 	result.scene.camera.position += eos::math::normalize(eos::math::Vec3f{0.6f, 0.35f, 1.0f}) * distance;
 	result.scene.camera.target = asset.bounds.center();
 	result.scene.camera.ev100 = ev100;
-	result.scene.light.direction = {0.4f, 0.8f, 0.6f};
-	result.scene.light.color = {1.0f, 0.96f, 0.9f};
-	result.scene.light.illuminance = 100000.0f;
+	result.scene.lights.keyLight().direction = {0.4f, 0.8f, 0.6f};
+	result.scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
+	result.scene.lights.keyLight().illuminance = 100000.0f;
 
 	for (const eos::assets::RenderNode& node : asset.nodes) {
 		const eos::render::MaterialHandle material =
@@ -106,7 +106,6 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 		result.scene.renderables().add(entity, {.mesh = node.mesh, .material = material.index});
 	}
 
-	result.view.camera = result.scene.camera;
 	return result;
 }
 

@@ -30,7 +30,7 @@ BOOST_AUTO_TEST_CASE(entity_generations_reuse_slots) {
 	BOOST_CHECK(!entities.valid(first));
 }
 
-BOOST_AUTO_TEST_CASE(transform_hierarchy_and_revision_invalidation) {
+BOOST_AUTO_TEST_CASE(transform_hierarchy_updates_and_rejects_cycles) {
 	eos::render::TransformManager transforms;
 	const Entity parent{0, 1};
 	const Entity child{1, 1};
@@ -48,10 +48,88 @@ BOOST_AUTO_TEST_CASE(transform_hierarchy_and_revision_invalidation) {
 	BOOST_CHECK_CLOSE(second.x, 3.0f, 0.01f);
 	BOOST_CHECK_CLOSE(second.y, 2.0f, 0.01f);
 
-	// A cycle is cut off by the depth guard instead of recursing forever.
+	// A cycle is rejected, so the hierarchy stays finite and the old parent
+	// relationship is preserved.
 	transforms.setParent(parent, child);
+	BOOST_CHECK(!transforms.parent(parent));
+	BOOST_CHECK(transforms.parent(child) == parent);
 	const eos::math::Mat4f cyclic = transforms.world(child);
 	BOOST_CHECK(std::isfinite(cyclic(3, 0)));
+	BOOST_CHECK_CLOSE(cyclic(3, 0), 3.0f, 0.01f);
+	BOOST_CHECK_CLOSE(cyclic(3, 1), 2.0f, 0.01f);
+}
+
+BOOST_AUTO_TEST_CASE(transform_dirty_flags_recompute_only_affected_nodes) {
+	eos::render::TransformManager transforms;
+	const Entity parent{0, 1};
+	const Entity child{1, 1};
+	const Entity other{2, 1};
+	transforms.setLocal(parent, eos::math::translationMatrix({1.0f, 0.0f, 0.0f}));
+	transforms.setLocal(child, eos::math::translationMatrix({0.0f, 2.0f, 0.0f}));
+	transforms.setLocal(other, eos::math::translationMatrix({0.0f, 0.0f, 4.0f}));
+	transforms.setParent(child, parent);
+	(void)transforms.world(child);
+
+	BOOST_CHECK_EQUAL(transforms.dirtyCount(), 0u);
+	const std::size_t initial = transforms.lastUpdatedCount();
+	BOOST_CHECK_EQUAL(initial, 3u);
+
+	// Writing the same local matrix is a no-op and does not schedule work.
+	transforms.setLocal(child, eos::math::translationMatrix({0.0f, 2.0f, 0.0f}));
+	BOOST_CHECK_EQUAL(transforms.dirtyCount(), 0u);
+	transforms.update();
+	BOOST_CHECK_EQUAL(transforms.lastUpdatedCount(), 0u);
+
+	// A child move recomputes only the child, not its parent or sibling.
+	transforms.setLocal(child, eos::math::translationMatrix({0.0f, 3.0f, 0.0f}));
+	BOOST_CHECK_EQUAL(transforms.dirtyCount(), 1u);
+	transforms.update();
+	BOOST_CHECK_EQUAL(transforms.lastUpdatedCount(), 1u);
+
+	// A parent move propagates through the dirty child without touching the
+	// unrelated branch.
+	transforms.setLocal(parent, eos::math::translationMatrix({5.0f, 0.0f, 0.0f}));
+	BOOST_CHECK_EQUAL(transforms.dirtyCount(), 1u);
+	transforms.update();
+	BOOST_CHECK_EQUAL(transforms.lastUpdatedCount(), 2u);
+
+	const eos::math::Vec3f moved = eos::math::transformPointAffine(transforms.world(child), {0.0f, 0.0f, 0.0f});
+	BOOST_CHECK_CLOSE(moved.x, 5.0f, 0.01f);
+	BOOST_CHECK_CLOSE(moved.y, 3.0f, 0.01f);
+	const eos::math::Vec3f sibling = eos::math::transformPointAffine(transforms.world(other), {0.0f, 0.0f, 0.0f});
+	BOOST_CHECK_CLOSE(sibling.z, 4.0f, 0.01f);
+}
+
+BOOST_AUTO_TEST_CASE(sort_depth_follows_the_active_camera) {
+	const eos::math::AABB bounds{{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
+	const eos::math::Mat4f transform = eos::math::translationMatrix({0.0f, 0.0f, -5.0f});
+
+	BOOST_CHECK_CLOSE(eos::render::sortDepth(bounds, transform, {0.0f, 0.0f, 10.0f}), 15.0f, 0.01f);
+	BOOST_CHECK_CLOSE(eos::render::sortDepth(bounds, transform, {0.0f, 0.0f, 20.0f}), 25.0f, 0.01f);
+
+	// A bounds-less mesh falls back to its transformed origin.
+	BOOST_CHECK_CLOSE(eos::render::sortDepth(eos::math::AABB::empty(), transform, {0.0f, 0.0f, 10.0f}), 15.0f, 0.01f);
+}
+
+BOOST_AUTO_TEST_CASE(scene_owns_camera_and_environment) {
+	eos::render::Scene first;
+	eos::render::Scene second;
+	first.camera.position = {1.0f, 2.0f, 3.0f};
+	first.lights.keyLight().direction = {0.0f, 0.0f, 1.0f};
+	first.lights.keyLight().color = {0.5f, 0.25f, 0.125f};
+	first.lights.keyLight().illuminance = 1234.0f;
+	first.lights.setAmbientFraction(0.25f);
+
+	BOOST_CHECK_CLOSE(second.camera.position.z, 5.0f, 0.01f);
+	BOOST_CHECK_CLOSE(second.lights.keyLight().illuminance, 100000.0f, 0.01f);
+	BOOST_CHECK_CLOSE(second.lights.ambientFraction(), 0.05f, 0.01f);
+
+	first.clear();
+	BOOST_CHECK_CLOSE(first.lights.keyLight().illuminance, 1234.0f, 0.01f);
+	BOOST_CHECK_CLOSE(first.lights.ambientFraction(), 0.25f, 0.01f);
+
+	first.lights.setAmbientFraction(-2.0f);
+	BOOST_CHECK_EQUAL(first.lights.ambientFraction(), 0.0f);
 }
 
 BOOST_AUTO_TEST_CASE(renderable_components) {

@@ -62,9 +62,9 @@ void buildScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material) {
 	scene.camera.fovYRadians = eos::math::radians(45.0f);
 	scene.camera.ev100 = 14.0f;
 
-	scene.light.direction = {0.6f, 0.8f, 0.5f};
-	scene.light.color = {1.0f, 0.96f, 0.9f};
-	scene.light.illuminance = 100000.0f;
+	scene.lights.keyLight().direction = {0.6f, 0.8f, 0.5f};
+	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
+	scene.lights.keyLight().illuminance = 100000.0f;
 
 	const float offset = (static_cast<float>(kGridSize) - 1.0f) * kSpacing * 0.5f;
 	const eos::math::Mat4f scale = eos::math::scaleMatrix({kCubeScale, kCubeScale, kCubeScale});
@@ -86,17 +86,24 @@ void buildScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material) {
 
 bool checkStats(const eos::gpu::FrameStats& stats, uint32_t itemCount) {
 	const uint32_t expectedInstances = itemCount * 2; // prepass and forward
+	// The whole grid shares one mesh and one material, so each pass must
+	// collapse to a single instanced draw rather than fragmenting per item.
 	const bool ok = stats.passes == 3 && stats.draws == 3 && stats.instances == expectedInstances &&
-					stats.bindGroups == 8 && stats.pipelineBinds == 3;
+					stats.prepassDraws == 1 && stats.forwardDraws == 1 && stats.prepassInstances == itemCount &&
+					stats.forwardInstances == itemCount && stats.bindGroups == 8 && stats.pipelineBinds == 3;
 	if (!ok) {
 		std::fprintf(
 			stderr,
-			"scale stats mismatch: passes=%u draws=%u instances=%u (expected %u) bindGroups=%u "
-			"pipelineBinds=%u\n",
+			"scale stats mismatch: passes=%u draws=%u instances=%u (expected %u) prepass=%u/%u "
+			"forward=%u/%u bindGroups=%u pipelineBinds=%u\n",
 			stats.passes,
 			stats.draws,
 			stats.instances,
 			expectedInstances,
+			stats.prepassDraws,
+			stats.prepassInstances,
+			stats.forwardDraws,
+			stats.forwardInstances,
 			stats.bindGroups,
 			stats.pipelineBinds);
 	}
@@ -171,7 +178,6 @@ int main(int argc, char** argv) {
 	eos::render::Scene scene;
 	buildScene(scene, mesh->index, materialHandle->index);
 	eos::render::View renderView;
-	renderView.camera = scene.camera;
 
 	if (auto result = renderer.prepare(wgpu::TextureFormat::RGBA8Unorm); !result) {
 		std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());

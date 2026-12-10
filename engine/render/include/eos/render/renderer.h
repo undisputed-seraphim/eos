@@ -89,10 +89,10 @@ struct MaterialDesc {
 	std::span<const MaterialSampler> samplers;
 };
 
+// Per-view overrides only. The active camera, light and ambient environment
+// live on Scene so a view cannot drift from the scene it renders.
 struct View {
-	Camera camera;
 	uint32_t outputTransform = 1;
-	float ambientFraction = 0.05f;
 };
 
 struct MaterialPackSource {
@@ -294,7 +294,7 @@ private:
 	Result<void> ensureObjectBuffer(uint32_t count);
 	void buildBatches();
 	Result<void> updateFrameData(const Scene& scene, const View& view, uint32_t width, uint32_t height);
-	void sortRenderItems(std::span<const RenderItem> items, const View& view);
+	void sortRenderItems(std::span<const RenderItem> items, const Camera& camera);
 	void renderPrepass(PassContext& context, TextureHandle normal, TextureHandle id, TextureHandle depth);
 	void renderForward(PassContext& context, TextureHandle color, TextureHandle resolved, TextureHandle depth);
 	void renderOutput(PassContext& context, TextureHandle target, const wgpu::RenderPipeline& pipeline);

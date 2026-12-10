@@ -297,8 +297,8 @@ public:
 				resetCamera();
 			} else if (event.key.key == SDLK_LEFTBRACKET || event.key.key == SDLK_RIGHTBRACKET) {
 				const float step = event.key.key == SDLK_LEFTBRACKET ? -0.5f : 0.5f;
-				view_.camera.ev100 = std::clamp(view_.camera.ev100 + step, -10.0f, 30.0f);
-				EOS_LOG_INFO(kLogger, "EV100: {}", view_.camera.ev100);
+				scene_.camera.ev100 = std::clamp(scene_.camera.ev100 + step, -10.0f, 30.0f);
+				EOS_LOG_INFO(kLogger, "EV100: {}", scene_.camera.ev100);
 			}
 			return SDL_APP_CONTINUE;
 		case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -382,8 +382,8 @@ private:
 	}
 
 	void initOrbit() {
-		orbitTarget_ = view_.camera.target;
-		const eos::math::Vec3f offset = view_.camera.position - orbitTarget_;
+		orbitTarget_ = scene_.camera.target;
+		const eos::math::Vec3f offset = scene_.camera.position - orbitTarget_;
 		orbitDistance_ = std::max(eos::math::length(offset), 1.0e-3f);
 		orbitYaw_ = std::atan2(offset.x, offset.z);
 		orbitPitch_ = std::asin(std::clamp(offset.y / orbitDistance_, -1.0f, 1.0f));
@@ -395,11 +395,11 @@ private:
 
 	void updateCameraFromOrbit() {
 		const float cosPitch = std::cos(orbitPitch_);
-		view_.camera.position = orbitTarget_ + eos::math::Vec3f{
-												   orbitDistance_ * cosPitch * std::sin(orbitYaw_),
-												   orbitDistance_ * std::sin(orbitPitch_),
-												   orbitDistance_ * cosPitch * std::cos(orbitYaw_)};
-		view_.camera.target = orbitTarget_;
+		scene_.camera.position = orbitTarget_ + eos::math::Vec3f{
+													orbitDistance_ * cosPitch * std::sin(orbitYaw_),
+													orbitDistance_ * std::sin(orbitPitch_),
+													orbitDistance_ * cosPitch * std::cos(orbitYaw_)};
+		scene_.camera.target = orbitTarget_;
 	}
 
 	void resetCamera() {

@@ -29,7 +29,7 @@ struct Renderable {
 
 // One instance submitted to the renderer. objectId is written to the prepass ID
 // target and must be non-zero. The renderer computes per-pass depth from the
-// view camera and the mesh bounds.
+// active scene camera and the mesh bounds.
 struct RenderItem {
 	eos::math::Mat4f transform = eos::math::Mat4f::identity();
 	uint32_t objectId = 1;
@@ -38,6 +38,18 @@ struct RenderItem {
 	uint32_t queue = UINT32_MAX;
 	uint32_t priority = UINT32_MAX;
 };
+
+// Distance from the active camera to the world-space mesh-bounds centre. A
+// bounds-less mesh falls back to its transformed origin. Keeping this here
+// makes the camera dependency explicit and directly testable.
+[[nodiscard]] inline float sortDepth(
+	const eos::math::AABB& bounds,
+	const eos::math::Mat4f& transform,
+	const eos::math::Vec3f& cameraPosition) noexcept {
+	const eos::math::Vec3f origin = bounds.valid() ? eos::math::transformed(bounds, transform).center()
+												   : eos::math::transformPointAffine(transform, {0.0f, 0.0f, 0.0f});
+	return eos::math::length(origin - cameraPosition);
+}
 
 // Blend mode selects the opaque or transparent bucket. Queue and priority only
 // order within a bucket, so an opaque item at queue 3000 still draws before

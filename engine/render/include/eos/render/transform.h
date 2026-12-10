@@ -10,9 +10,10 @@
 namespace eos::render {
 
 // Local/world transforms with an optional parent. World matrices are resolved
-// lazily; any local or parent change bumps a revision, which invalidates all
-// cached worlds. Children are not explicitly marked dirty, so this stays
-// correct for arbitrary hierarchies without walking subtrees on every edit.
+// lazily in topological order. A local edit marks only that node dirty; the
+// update pass then propagates recomputation to its descendants, so a parent
+// move invalidates its subtree without walking it at edit time and an
+// unrelated branch keeps its cached world matrix.
 class TransformManager {
 public:
 	void setLocal(Entity entity, const eos::math::Mat4f& local) noexcept;
@@ -25,24 +26,36 @@ public:
 	void update() noexcept;
 	[[nodiscard]] std::size_t size() const noexcept { return alive_; }
 
+	// Diagnostics for dirty-update tests and profiling.
+	[[nodiscard]] std::size_t dirtyCount() const noexcept { return dirtyCount_; }
+	[[nodiscard]] std::size_t lastUpdatedCount() const noexcept { return lastUpdatedCount_; }
+
 private:
 	struct Node {
 		uint32_t generation = 0;
 		eos::math::Mat4f local = eos::math::Mat4f::identity();
 		eos::math::Mat4f world = eos::math::Mat4f::identity();
 		Entity parent{};
-		uint64_t worldRevision = 0;
+		std::vector<Entity> children;
 		bool alive = false;
+		bool dirty = true;
+		bool updated = false;
 	};
 
 	[[nodiscard]] Node* find(Entity entity) noexcept;
 	[[nodiscard]] const Node* find(Entity entity) const noexcept;
 	[[nodiscard]] Node& ensure(Entity entity);
-	[[nodiscard]] const eos::math::Mat4f& resolve(Node& node, uint32_t depth) noexcept;
+	[[nodiscard]] bool isAncestor(Entity ancestor, Entity entity) const noexcept;
+	void markDirty(Node& node) noexcept;
+	void detach(Node& node, Entity self) noexcept;
+	void rebuildOrder();
 
 	std::vector<Node> nodes_;
+	std::vector<uint32_t> order_;
 	std::size_t alive_ = 0;
-	uint64_t revision_ = 1;
+	std::size_t dirtyCount_ = 0;
+	std::size_t lastUpdatedCount_ = 0;
+	bool orderDirty_ = true;
 };
 
 } // namespace eos::render

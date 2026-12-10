@@ -1,18 +1,17 @@
 #include "eos/render/transform.h"
 
+#include <algorithm>
+
 namespace eos::render {
-namespace {
-
-constexpr uint32_t kMaxParentDepth = 64;
-
-} // namespace
 
 void TransformManager::setLocal(Entity entity, const eos::math::Mat4f& local) noexcept {
 	if (!entity)
 		return;
 	Node& node = ensure(entity);
+	if (node.local.data == local.data)
+		return;
 	node.local = local;
-	++revision_;
+	markDirty(node);
 }
 
 eos::math::Mat4f TransformManager::local(Entity entity) const noexcept {
@@ -23,9 +22,25 @@ eos::math::Mat4f TransformManager::local(Entity entity) const noexcept {
 void TransformManager::setParent(Entity child, Entity parent) noexcept {
 	if (!child || child == parent)
 		return;
-	Node& node = ensure(child);
-	node.parent = parent;
-	++revision_;
+	(void)ensure(child);
+	if (parent)
+		(void)ensure(parent);
+
+	Node* childNode = find(child);
+	if (childNode == nullptr)
+		return;
+	Node* parentNode = parent ? find(parent) : nullptr;
+	if (parentNode != nullptr && isAncestor(child, parent))
+		return;
+	if (childNode->parent == parent)
+		return;
+
+	detach(*childNode, child);
+	childNode->parent = parent;
+	if (parentNode != nullptr)
+		parentNode->children.push_back(child);
+	markDirty(*childNode);
+	orderDirty_ = true;
 }
 
 Entity TransformManager::parent(Entity entity) const noexcept {
@@ -37,28 +52,75 @@ void TransformManager::remove(Entity entity) noexcept {
 	Node* node = find(entity);
 	if (node == nullptr)
 		return;
+
+	// Children become roots; their cached worlds and all of their descendants
+	// must be recomputed.
+	for (Entity child : node->children) {
+		if (Node* childNode = find(child); childNode != nullptr) {
+			childNode->parent = {};
+			markDirty(*childNode);
+		}
+	}
+	node->children.clear();
+	detach(*node, entity);
+
+	if (node->dirty)
+		--dirtyCount_;
 	node->alive = false;
 	node->generation = 0;
 	node->parent = {};
-	++revision_;
+	node->dirty = false;
+	node->updated = false;
 	--alive_;
+	orderDirty_ = true;
 }
 
 void TransformManager::clear() noexcept {
 	nodes_.clear();
+	order_.clear();
 	alive_ = 0;
-	++revision_;
+	dirtyCount_ = 0;
+	lastUpdatedCount_ = 0;
+	orderDirty_ = true;
 }
 
 eos::math::Mat4f TransformManager::world(Entity entity) noexcept {
-	Node* node = find(entity);
-	return node != nullptr ? resolve(*node, 0) : eos::math::Mat4f::identity();
+	update();
+	const Node* node = find(entity);
+	return node != nullptr ? node->world : eos::math::Mat4f::identity();
 }
 
 void TransformManager::update() noexcept {
-	for (Node& node : nodes_) {
-		if (node.alive)
-			(void)resolve(node, 0);
+	if (dirtyCount_ == 0) {
+		lastUpdatedCount_ = 0;
+		return;
+	}
+	if (orderDirty_)
+		rebuildOrder();
+
+	lastUpdatedCount_ = 0;
+	for (uint32_t index : order_) {
+		if (index >= nodes_.size())
+			continue;
+		Node& node = nodes_[index];
+		if (!node.alive)
+			continue;
+
+		const Node* parentNode = node.parent ? find(node.parent) : nullptr;
+		const bool parentAlive = parentNode != nullptr && parentNode->alive;
+		const bool parentUpdated = parentAlive && parentNode->updated;
+		if (!node.dirty && !parentUpdated) {
+			node.updated = false;
+			continue;
+		}
+
+		node.world = (parentAlive ? parentNode->world : eos::math::Mat4f::identity()) * node.local;
+		if (node.dirty) {
+			node.dirty = false;
+			--dirtyCount_;
+		}
+		node.updated = true;
+		++lastUpdatedCount_;
 	}
 }
 
@@ -83,29 +145,119 @@ const TransformManager::Node* TransformManager::find(Entity entity) const noexce
 TransformManager::Node& TransformManager::ensure(Entity entity) {
 	if (entity.index >= nodes_.size())
 		nodes_.resize(entity.index + 1);
+
 	Node& node = nodes_[entity.index];
-	if (!node.alive || node.generation != entity.generation) {
-		node = Node{};
-		node.generation = entity.generation;
-		node.alive = true;
-		++alive_;
+	if (node.alive && node.generation == entity.generation)
+		return node;
+
+	if (node.alive) {
+		// The slot was reused without remove(): orphan the old children and
+		// detach the old node before resetting it.
+		for (Entity child : node.children) {
+			if (Node* childNode = find(child); childNode != nullptr) {
+				childNode->parent = {};
+				markDirty(*childNode);
+			}
+		}
+		detach(node, Entity{entity.index, node.generation});
+		if (node.dirty)
+			--dirtyCount_;
+		--alive_;
 	}
+
+	node = Node{};
+	node.generation = entity.generation;
+	node.alive = true;
+	node.dirty = false;
+	++alive_;
+	markDirty(node);
+	orderDirty_ = true;
 	return node;
 }
 
-const eos::math::Mat4f& TransformManager::resolve(Node& node, uint32_t depth) noexcept {
-	if (node.worldRevision == revision_)
-		return node.world;
+bool TransformManager::isAncestor(Entity ancestor, Entity entity) const noexcept {
+	Entity current = entity;
+	std::size_t guard = 0;
+	while (current && guard++ <= nodes_.size()) {
+		if (current == ancestor)
+			return true;
+		const Node* node = find(current);
+		if (node == nullptr)
+			return false;
+		current = node->parent;
+	}
+	return false;
+}
 
-	eos::math::Mat4f parentWorld = eos::math::Mat4f::identity();
-	if (node.parent && depth < kMaxParentDepth) {
-		if (Node* parentNode = find(node.parent))
-			parentWorld = resolve(*parentNode, depth + 1);
+void TransformManager::markDirty(Node& node) noexcept {
+	if (node.dirty)
+		return;
+	node.dirty = true;
+	++dirtyCount_;
+}
+
+void TransformManager::detach(Node& node, Entity self) noexcept {
+	if (!node.parent)
+		return;
+	if (Node* oldParent = find(node.parent); oldParent != nullptr) {
+		auto& children = oldParent->children;
+		const auto it = std::find(children.begin(), children.end(), self);
+		if (it != children.end())
+			children.erase(it);
+	}
+	node.parent = {};
+}
+
+void TransformManager::rebuildOrder() {
+	order_.clear();
+	order_.reserve(alive_);
+	if (nodes_.empty()) {
+		orderDirty_ = false;
+		return;
 	}
 
-	node.world = parentWorld * node.local;
-	node.worldRevision = revision_;
-	return node.world;
+	std::vector<uint8_t> visited(nodes_.size(), 0);
+	std::vector<uint32_t> stack;
+	stack.reserve(alive_);
+
+	const auto pushChildren = [&](uint32_t index) {
+		const auto& children = nodes_[index].children;
+		for (auto it = children.rbegin(); it != children.rend(); ++it) {
+			if (const Node* child = find(*it); child != nullptr) {
+				const auto childIndex = static_cast<uint32_t>(child - nodes_.data());
+				if (!visited[childIndex])
+					stack.push_back(childIndex);
+			}
+		}
+	};
+
+	for (uint32_t index = 0; index < nodes_.size(); ++index) {
+		if (!nodes_[index].alive || visited[index])
+			continue;
+		const Node* parentNode = nodes_[index].parent ? find(nodes_[index].parent) : nullptr;
+		if (parentNode != nullptr && parentNode->alive)
+			continue;
+
+		stack.push_back(index);
+		while (!stack.empty()) {
+			const uint32_t current = stack.back();
+			stack.pop_back();
+			if (visited[current])
+				continue;
+			visited[current] = 1;
+			order_.push_back(current);
+			pushChildren(current);
+		}
+	}
+
+	// A cycle or a dangling parented node can leave nodes unreachable from a
+	// root. Keep them alive in index order; setParent rejects cycles, so this is
+	// only a defensive fallback.
+	for (uint32_t index = 0; index < nodes_.size(); ++index) {
+		if (nodes_[index].alive && !visited[index])
+			order_.push_back(index);
+	}
+	orderDirty_ = false;
 }
 
 } // namespace eos::render
