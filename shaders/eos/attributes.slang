@@ -37,6 +37,10 @@ struct eosReceiveShadow {
 struct eosSelfShadow {
     int value;
 };
+[__AttributeUsage(_AttributeTargets.Function)]
+struct eosSkinned {
+    int value;
+};
 
 // Parameter defaults emitted into the pack and applied when an instance is
 // created. Vector parameters use the four-component form.

@@ -142,6 +142,24 @@ BOOST_AUTO_TEST_CASE(mip_chain_odd_dimensions) {
 	BOOST_CHECK_EQUAL(levels[2].height, 1u);
 }
 
+BOOST_AUTO_TEST_CASE(loads_authored_tangents) {
+	const std::string path = std::string(EOS_ASSET_DIR) + "/AlphaBlendModeTest/AlphaBlendModeTest.gltf";
+	auto asset = eos::assets::loadGltf(path);
+	BOOST_REQUIRE(asset);
+	bool found = false;
+	for (const eos::assets::Mesh& mesh : asset->meshes) {
+		for (const eos::assets::MeshVertex& vertex : mesh.vertices) {
+			if (eos::math::length(vertex.tangent.xyz()) > 1.0e-4f) {
+				found = true;
+				break;
+			}
+		}
+		if (found)
+			break;
+	}
+	BOOST_CHECK(found);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 } // namespace

@@ -32,6 +32,8 @@ struct Vertex {
 	eos::math::Vec3f position{};
 	eos::math::Vec3f normal{0.0f, 1.0f, 0.0f};
 	eos::math::Vec2f uv{};
+	// xyz: tangent, w: bitangent sign. A zero xyz means "derive from UVs".
+	eos::math::Vec4f tangent{0.0f, 0.0f, 0.0f, 1.0f};
 };
 
 struct MeshHandle {

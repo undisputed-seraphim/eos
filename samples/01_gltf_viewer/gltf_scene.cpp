@@ -25,6 +25,7 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 				vertex.position,
 				vertex.normal,
 				vertex.uv,
+				vertex.tangent,
 			});
 		}
 		auto handle = renderer.addMesh(vertices, mesh.indices);

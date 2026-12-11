@@ -282,12 +282,15 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 			const cgltf_accessor* positions = nullptr;
 			const cgltf_accessor* normals = nullptr;
 			const cgltf_accessor* texcoords = nullptr;
+			const cgltf_accessor* tangents = nullptr;
 			for (cgltf_size attributeIndex = 0; attributeIndex < primitive.attributes_count; ++attributeIndex) {
 				const cgltf_attribute& attribute = primitive.attributes[attributeIndex];
 				if (attribute.type == cgltf_attribute_type_position)
 					positions = attribute.data;
 				else if (attribute.type == cgltf_attribute_type_normal)
 					normals = attribute.data;
+				else if (attribute.type == cgltf_attribute_type_tangent)
+					tangents = attribute.data;
 				else if (
 					attribute.type == cgltf_attribute_type_texcoord &&
 					static_cast<cgltf_size>(attribute.index) == texcoordIndex)
@@ -298,7 +301,7 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 			if (texcoords == nullptr && texcoordIndex != 0)
 				return makeError("glTF primitive is missing the requested TEXCOORD set", "eos.assets");
 			if (positions->is_sparse || (normals != nullptr && normals->is_sparse) ||
-				(texcoords != nullptr && texcoords->is_sparse) ||
+				(texcoords != nullptr && texcoords->is_sparse) || (tangents != nullptr && tangents->is_sparse) ||
 				(primitive.indices != nullptr && primitive.indices->is_sparse)) {
 				return makeError("sparse glTF accessors are not supported", "eos.assets");
 			}
@@ -310,17 +313,21 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 				float position[3] = {0.0f, 0.0f, 0.0f};
 				float normal[3] = {0.0f, 1.0f, 0.0f};
 				float uv[2] = {0.0f, 0.0f};
+				float tangent[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 				if (!readAccessorFloat(*positions, vertexIndex, position, 3))
 					return makeError("failed to read a glTF position accessor", "eos.assets");
 				if (normals != nullptr && !readAccessorFloat(*normals, vertexIndex, normal, 3))
 					return makeError("failed to read a glTF normal accessor", "eos.assets");
 				if (texcoords != nullptr && !readAccessorFloat(*texcoords, vertexIndex, uv, 2))
 					return makeError("failed to read a glTF texcoord accessor", "eos.assets");
+				if (tangents != nullptr && !readAccessorFloat(*tangents, vertexIndex, tangent, 4))
+					return makeError("failed to read a glTF tangent accessor", "eos.assets");
 
 				MeshVertex& vertex = mesh.vertices[vertexIndex];
 				vertex.position = {position[0], position[1], position[2]};
 				vertex.normal = {normal[0], normal[1], normal[2]};
 				vertex.uv = {uv[0], uv[1]};
+				vertex.tangent = {tangent[0], tangent[1], tangent[2], tangent[3]};
 				mesh.bounds = mesh.bounds.merged({vertex.position, vertex.position});
 			}
 

@@ -15,6 +15,8 @@ struct MeshVertex {
 	eos::math::Vec3f position{};
 	eos::math::Vec3f normal{0.0f, 1.0f, 0.0f};
 	eos::math::Vec2f uv{};
+	// xyz: tangent, w: bitangent sign. Zero xyz means derive from UVs.
+	eos::math::Vec4f tangent{0.0f, 0.0f, 0.0f, 1.0f};
 };
 
 struct Mesh {

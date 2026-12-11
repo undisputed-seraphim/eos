@@ -405,6 +405,7 @@ def compile_pack(args: argparse.Namespace) -> None:
     parameters: list[dict] = []
     overrides: list[dict] = []
     shadow_state = {"cast": True, "receive": True, "self": True}
+    skinned_state = False
     passes: list[dict] = []
 
     for pass_index, (pass_name, pass_kind, vertex_entry, fragment_entry) in enumerate(specs):
@@ -456,6 +457,11 @@ def compile_pack(args: argparse.Namespace) -> None:
                     f"pass '{pass_name}' render state differs across variants"
                 )
 
+            if pass_kind == "forward" and variant == 0:
+                vertex_reflection_entry = entry_point(vertex_reflection)
+                skinned = attribute(vertex_reflection_entry, "eosSkinned") or [0]
+                skinned_state = bool(skinned[0])
+
             if variant == 0 and (pass_kind == "forward" or pass_index == 0):
                 cast_shadow = attribute(entry, "eosCastShadow") or [1]
                 receive_shadow = attribute(entry, "eosReceiveShadow") or [1]
@@ -475,12 +481,18 @@ def compile_pack(args: argparse.Namespace) -> None:
             }
         )
 
+    if skinned_state:
+        kinds = {kind for (_, kind, _, _) in specs}
+        if "prepass" not in kinds or "shadow" not in kinds:
+            raise MatcError("skinned material must declare prepass and shadow passes")
+
     bindings = sorted(merged_bindings.values(), key=lambda item: (item["group"], item["binding"]))
     document = {
         "name": args.name,
         "materials": [
             {
                 "name": args.name,
+                "skinned": skinned_state,
                 "shadow": shadow_state,
                 "passes": passes,
                 "bindings": bindings,

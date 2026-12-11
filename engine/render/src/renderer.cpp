@@ -1348,7 +1348,7 @@ Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material)
 	if (pipelines_.failed(key))
 		return makeError("material pipeline failed to compile", "eos.render");
 
-	wgpu::VertexAttribute attributes[3]{};
+	wgpu::VertexAttribute attributes[4]{};
 	attributes[0].format = wgpu::VertexFormat::Float32x3;
 	attributes[0].offset = offsetof(Vertex, position);
 	attributes[0].shaderLocation = 0;
@@ -1358,11 +1358,14 @@ Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material)
 	attributes[2].format = wgpu::VertexFormat::Float32x2;
 	attributes[2].offset = offsetof(Vertex, uv);
 	attributes[2].shaderLocation = 2;
+	attributes[3].format = wgpu::VertexFormat::Float32x4;
+	attributes[3].offset = offsetof(Vertex, tangent);
+	attributes[3].shaderLocation = 3;
 
 	wgpu::VertexBufferLayout vertexLayout{};
 	vertexLayout.arrayStride = sizeof(Vertex);
 	vertexLayout.stepMode = wgpu::VertexStepMode::Vertex;
-	vertexLayout.attributeCount = 3;
+	vertexLayout.attributeCount = 4;
 	vertexLayout.attributes = attributes;
 
 	wgpu::ColorTargetState target{};
@@ -1489,7 +1492,7 @@ Result<void> Renderer::requestPrepassPipeline(const MaterialInstance& material) 
 	if (pipelines_.failed(key))
 		return makeError("prepass pipeline failed to compile", "eos.render");
 
-	wgpu::VertexAttribute attributes[3]{};
+	wgpu::VertexAttribute attributes[4]{};
 	attributes[0].format = wgpu::VertexFormat::Float32x3;
 	attributes[0].offset = offsetof(Vertex, position);
 	attributes[0].shaderLocation = 0;
@@ -1499,11 +1502,14 @@ Result<void> Renderer::requestPrepassPipeline(const MaterialInstance& material) 
 	attributes[2].format = wgpu::VertexFormat::Float32x2;
 	attributes[2].offset = offsetof(Vertex, uv);
 	attributes[2].shaderLocation = 2;
+	attributes[3].format = wgpu::VertexFormat::Float32x4;
+	attributes[3].offset = offsetof(Vertex, tangent);
+	attributes[3].shaderLocation = 3;
 
 	wgpu::VertexBufferLayout vertexLayout{};
 	vertexLayout.arrayStride = sizeof(Vertex);
 	vertexLayout.stepMode = wgpu::VertexStepMode::Vertex;
-	vertexLayout.attributeCount = 3;
+	vertexLayout.attributeCount = 4;
 	vertexLayout.attributes = attributes;
 
 	wgpu::ColorTargetState targets[2]{};
@@ -1638,7 +1644,7 @@ Result<void> Renderer::requestShadowPipeline(const MaterialInstance& material) {
 	if (pipelines_.failed(key))
 		return makeError("shadow pipeline failed to compile", "eos.render");
 
-	wgpu::VertexAttribute attributes[3]{};
+	wgpu::VertexAttribute attributes[4]{};
 	attributes[0].format = wgpu::VertexFormat::Float32x3;
 	attributes[0].offset = offsetof(Vertex, position);
 	attributes[0].shaderLocation = 0;
@@ -1648,11 +1654,14 @@ Result<void> Renderer::requestShadowPipeline(const MaterialInstance& material) {
 	attributes[2].format = wgpu::VertexFormat::Float32x2;
 	attributes[2].offset = offsetof(Vertex, uv);
 	attributes[2].shaderLocation = 2;
+	attributes[3].format = wgpu::VertexFormat::Float32x4;
+	attributes[3].offset = offsetof(Vertex, tangent);
+	attributes[3].shaderLocation = 3;
 
 	wgpu::VertexBufferLayout vertexLayout{};
 	vertexLayout.arrayStride = sizeof(Vertex);
 	vertexLayout.stepMode = wgpu::VertexStepMode::Vertex;
-	vertexLayout.attributeCount = 3;
+	vertexLayout.attributeCount = 4;
 	vertexLayout.attributes = attributes;
 
 	wgpu::FragmentState fragment{};

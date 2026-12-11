@@ -701,6 +701,61 @@ BOOST_AUTO_TEST_CASE(resolves_material_shadow_overrides) {
 	BOOST_CHECK(flags.self);
 }
 
+BOOST_AUTO_TEST_CASE(requires_skinned_prepass_and_shadow_passes) {
+	constexpr std::string_view complete = R"json({
+  "materials": [{
+    "name": "skinned",
+    "skinned": true,
+    "passes": [
+      {"name": "main", "kind": "forward", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]},
+      {"name": "prepass", "kind": "prepass", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]},
+      {"name": "shadow", "kind": "shadow", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]}
+    ]
+  }]
+})json";
+	constexpr std::string_view missingPrepass = R"json({
+  "materials": [{
+    "name": "skinned",
+    "skinned": true,
+    "passes": [
+      {"name": "main", "kind": "forward", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]},
+      {"name": "shadow", "kind": "shadow", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]}
+    ]
+  }]
+})json";
+	constexpr std::string_view missingShadow = R"json({
+  "materials": [{
+    "name": "skinned",
+    "skinned": true,
+    "passes": [
+      {"name": "main", "kind": "forward", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]},
+      {"name": "prepass", "kind": "prepass", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]}
+    ]
+  }]
+})json";
+	constexpr std::string_view missingVariant = R"json({
+  "materials": [{
+    "name": "skinned",
+    "skinned": true,
+    "passes": [
+      {"name": "main", "kind": "forward", "variants": [
+        {"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""},
+        {"key": 1, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}
+      ]},
+      {"name": "prepass", "kind": "prepass", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]},
+      {"name": "shadow", "kind": "shadow", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]}
+    ]
+  }]
+})json";
+
+	auto library = eos::material::Library::fromJson(complete);
+	BOOST_REQUIRE(library);
+	BOOST_CHECK(library->find("skinned")->skinned);
+	BOOST_CHECK(!eos::material::Library::fromJson(missingPrepass));
+	BOOST_CHECK(!eos::material::Library::fromJson(missingShadow));
+	BOOST_CHECK(!eos::material::Library::fromJson(missingVariant));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 } // namespace

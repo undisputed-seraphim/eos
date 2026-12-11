@@ -6,8 +6,9 @@ MToonVSOut vsMain(
     float3 position : POSITION,
     float3 normal : NORMAL,
     float2 uv : UV,
+    float4 tangent : TANGENT,
     uint instance : SV_InstanceID) {
-    return mtoonVertex(position, normal, uv, instance);
+    return mtoonVertex(position, normal, uv, tangent, instance);
 }
 
 [shader("fragment")]
@@ -38,6 +39,7 @@ ShadowVSOut vsShadow(
     float3 position : POSITION,
     float3 normal : NORMAL,
     float2 uv : UV,
+    float4 tangent : TANGENT,
     uint instance : SV_InstanceID) {
     ObjectData object = objects[instance];
     ShadowVSOut out;
@@ -75,6 +77,7 @@ PrepassVSOut vsPrepass(
     float3 position : POSITION,
     float3 normal : NORMAL,
     float2 uv : UV,
+    float4 tangent : TANGENT,
     uint instance : SV_InstanceID) {
     ObjectData object = objects[instance];
     PrepassVSOut out;

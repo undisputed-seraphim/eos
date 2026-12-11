@@ -121,6 +121,9 @@ struct PassDesc {
 
 struct MaterialDesc {
 	std::string name;
+	// Skinned definitions must declare their own prepass and shadow passes so
+	// those passes can use the same deformation stage as the forward pass.
+	bool skinned = false;
 	ShadowState shadow{};
 	std::vector<PassDesc> passes;
 	std::vector<BindingDesc> bindings;
@@ -165,6 +168,10 @@ struct LayoutBinding {
 // unknown, mismatched or over-broad bindings are rejected.
 [[nodiscard]] Result<void>
 validateGroupLayout(const MaterialDesc& material, uint32_t group, std::span<const LayoutBinding> engineBindings);
+
+// Skinned materials must declare prepass and shadow passes that cover every
+// forward variant.
+[[nodiscard]] Result<void> validateSkinnedMaterial(const MaterialDesc& material);
 
 // Typed view over a material's reflected parameter block. The renderer copies
 // values into a CPU byte buffer and uploads it to the material UBO.

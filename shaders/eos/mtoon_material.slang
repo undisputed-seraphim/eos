@@ -68,12 +68,14 @@ struct MToonVSOut {
     float3 normal : NORMAL;
     float2 uv : UV;
     float3 positionWS : POSITION_WS;
+    float4 tangent : TANGENT;
 };
 
 MToonVSOut mtoonVertex(
     float3 position : POSITION,
     float3 normal : NORMAL,
     float2 uv : UV,
+    float4 tangent : TANGENT,
     uint instance : SV_InstanceID) {
     ObjectData object = objects[instance];
     MToonVSOut out;
@@ -82,14 +84,28 @@ MToonVSOut mtoonVertex(
     out.normal = normalize(mul(object.normalMatrix, float4(normal, 0.0)).xyz);
     out.uv = uv;
     out.positionWS = world.xyz;
+    out.tangent = tangent;
     return out;
 }
 
-void mtoonTangentBasis(MToonVSOut input, float3 normal, out float3 tangent, out float3 bitangent) {
+void mtoonTangentBasis(
+    MToonVSOut input,
+    float3 normal,
+    out float3 tangent,
+    out float3 bitangent) {
+    // Derivatives must be evaluated in uniform control flow, before the
+    // authored-tangent branch.
     const float3 dp1 = ddx(input.positionWS);
     const float3 dp2 = ddy(input.positionWS);
     const float2 duv1 = ddx(input.uv);
     const float2 duv2 = ddy(input.uv);
+
+    if (dot(input.tangent.xyz, input.tangent.xyz) > 1.0e-8) {
+        tangent = normalize(input.tangent.xyz);
+        bitangent = normalize(cross(normal, tangent) * input.tangent.w);
+        return;
+    }
+
     const float3 dp2perp = cross(dp2, normal);
     const float3 dp1perp = cross(normal, dp1);
     tangent = dp2perp * duv1.x + dp1perp * duv2.x;

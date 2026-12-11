@@ -304,6 +304,7 @@ Result<Library> Library::fromJson(std::string_view json) {
 		if (library.find(material.name) != nullptr)
 			return makeError("duplicate material name '" + material.name + "'", "eos.material");
 
+		material.skinned = getBool(object, "skinned", false);
 		if (const boost::json::value* shadowValue = object.if_contains("shadow")) {
 			if (!shadowValue->is_object())
 				return makeError("material '" + material.name + "' shadow must be an object", "eos.material");
@@ -495,6 +496,8 @@ Result<Library> Library::fromJson(std::string_view json) {
 			}
 		}
 
+		if (auto result = validateSkinnedMaterial(material); !result)
+			return makeError(result.error().message, result.error().code);
 		library.materials_.push_back(std::move(material));
 	}
 
@@ -567,6 +570,29 @@ validateGroupLayout(const MaterialDesc& material, uint32_t group, std::span<cons
 				return mismatch("minBindingSize");
 		} else if (engine->minBindingSize != 0 && binding.minBindingSize > engine->minBindingSize) {
 			return mismatch("minBindingSize");
+		}
+	}
+	return {};
+}
+
+Result<void> validateSkinnedMaterial(const MaterialDesc& material) {
+	if (!material.skinned)
+		return {};
+	const PassDesc* forward = material.findForwardPass();
+	if (forward == nullptr)
+		return makeError("skinned material '" + material.name + "' has no forward pass", "eos.material");
+	for (const PassKind kind : {PassKind::Prepass, PassKind::Shadow}) {
+		const PassDesc* pass = material.findPass(kind);
+		if (pass == nullptr) {
+			return makeError(
+				"skinned material '" + material.name + "' must declare its own prepass and shadow passes",
+				"eos.material");
+		}
+		for (const VariantDesc& variant : forward->variants) {
+			if (pass->findVariant(variant.key) == nullptr) {
+				return makeError(
+					"skinned material '" + material.name + "' is missing a prepass or shadow variant", "eos.material");
+			}
 		}
 	}
 	return {};

@@ -10,8 +10,9 @@ ToonVSOut vsMain(
     float3 position : POSITION,
     float3 normal : NORMAL,
     float2 uv : UV,
+    float4 tangent : TANGENT,
     uint instance : SV_InstanceID) {
-    return toonVertex(position, normal, uv, instance);
+    return toonVertex(position, normal, uv, tangent, instance);
 }
 
 [shader("fragment")]
