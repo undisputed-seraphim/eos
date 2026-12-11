@@ -166,8 +166,7 @@ int main(int argc, char** argv) {
 	const eos::render::MaterialTexture texture{
 		"albedoTex", std::span<const eos::render::TextureLevelView>(&level, 1), true};
 	eos::render::MaterialDesc material;
-	material.definition = "lit_default";
-	material.variant = 1;
+	material.definition = "lit_pbcel";
 	material.baseColor = {1.0f, 0.6f, 0.45f, 1.0f};
 	material.textures = std::span<const eos::render::MaterialTexture>(&texture, 1);
 	auto materialHandle = renderer.addMaterial(material);

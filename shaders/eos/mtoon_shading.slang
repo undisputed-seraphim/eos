@@ -45,12 +45,13 @@ struct MToon : IShadingModel {
         const float3 V = normalize(surface.viewDir);
 
         // MToon keeps signed N.L and applies the shift before the width
-        // operator. The shadow mask feeds the geometric term.
+        // operator. The shadow mask multiplies the width result, matching
+        // three-vrm's getShading(), so a cast shadow reaches the full shade
+        // colour at every toony value.
         const float ndl = dot(N, L);
-        const float shadow = lerp(1.0, light.shadow, smoothstep(0.02, 0.3, saturate(ndl)));
-        const float shifted = ndl * shadow + surface.shadingShift;
-        const float feather = 1.0 - saturate(surface.shadingToony);
-        const float shading = mtoonLinearStep(-feather, feather, shifted);
+        const float toony = saturate(surface.shadingToony);
+        const float shifted = ndl + surface.shadingShift;
+        const float shading = mtoonLinearStep(-1.0 + toony, 1.0 - toony, shifted) * light.shadow;
         const float3 toon = lerp(surface.shadeColor, surface.baseColor, shading);
 
         const bool nonPhysical = surface.nonPhysical > 0.5;

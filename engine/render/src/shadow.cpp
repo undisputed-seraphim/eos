@@ -63,13 +63,16 @@ std::array<float, kShadowCascadeCount> cascadeSplitDistances(float nearPlane, fl
 	return splits;
 }
 
-ShadowCascades computeShadowCascades(
+namespace {
+
+template <class ReachFn>
+[[nodiscard]] ShadowCascades fitCascades(
 	const Camera& camera,
 	const DirectionalLight& light,
 	float aspect,
 	uint32_t cascadeCount,
 	uint32_t mapSize,
-	float casterReach) {
+	ReachFn&& reachFor) {
 	ShadowCascades result;
 	result.count = std::clamp(cascadeCount, 1u, kShadowCascadeCount);
 	result.mapSize = std::max(mapSize, 1u);
@@ -114,7 +117,8 @@ ShadowCascades computeShadowCascades(
 		// centred on the snapped light-space coordinate, so it only ever jumps
 		// by whole texels. The z offset includes any caster reach toward the
 		// light that lies outside the cascade sphere.
-		const float eyeOffset = 2.0f * radius + std::max(casterReach, 0.0f);
+		const float casterReach = std::max(reachFor(center, radius, lightForward), 0.0f);
+		const float eyeOffset = 2.0f * radius + casterReach;
 		const eos::math::Vec3f eye = lightForward * (centerForward - eyeOffset);
 		const eos::math::Mat4f lightView = eos::math::lookAt(eye, eye + lightForward, lightUp);
 		const float nearDistance = 1.0e-3f;
@@ -132,6 +136,57 @@ ShadowCascades computeShadowCascades(
 	}
 
 	return result;
+}
+
+} // namespace
+
+ShadowCascades computeShadowCascades(
+	const Camera& camera,
+	const DirectionalLight& light,
+	float aspect,
+	uint32_t cascadeCount,
+	uint32_t mapSize,
+	float casterReach) {
+	return fitCascades(
+		camera,
+		light,
+		aspect,
+		cascadeCount,
+		mapSize,
+		[casterReach](const eos::math::Vec3f&, float, const eos::math::Vec3f&) { return casterReach; });
+}
+
+ShadowCascades computeShadowCascades(
+	const Camera& camera,
+	const DirectionalLight& light,
+	float aspect,
+	uint32_t cascadeCount,
+	uint32_t mapSize,
+	std::span<const eos::math::AABB> casterBounds) {
+	return fitCascades(
+		camera,
+		light,
+		aspect,
+		cascadeCount,
+		mapSize,
+		[casterBounds](const eos::math::Vec3f& center, float radius, const eos::math::Vec3f& lightForward) {
+			float reach = 0.0f;
+			for (const eos::math::AABB& bounds : casterBounds) {
+				if (!bounds.valid())
+					continue;
+				float minAlong = 3.402823466e+38f;
+				for (int corner = 0; corner < 8; ++corner) {
+					const eos::math::Vec3f point{
+						(corner & 1) ? bounds.max.x : bounds.min.x,
+						(corner & 2) ? bounds.max.y : bounds.min.y,
+						(corner & 4) ? bounds.max.z : bounds.min.z,
+					};
+					minAlong = std::min(minAlong, eos::math::dot(point - center, lightForward));
+				}
+				reach = std::max(reach, -minAlong - radius);
+			}
+			return reach;
+		});
 }
 
 } // namespace eos::render

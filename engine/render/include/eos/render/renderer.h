@@ -108,7 +108,10 @@ private:
 struct MaterialDesc {
 	// Empty selects the first loaded material definition.
 	std::string definition;
-	uint32_t variant = 0;
+	// Mesh/material feature bits declared by [eosVariants]. Shading models are
+	// definitions, not bits. M2.7 derives this from mesh and material state; the
+	// explicit override remains for samples and tests.
+	uint32_t featureMask = 0;
 	eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
 	float alphaCutoff = 0.0f;
 	bool doubleSided = false;
@@ -197,10 +200,11 @@ public:
 	Result<MaterialHandle> addMaterial(const MaterialDesc& desc);
 	Result<void> setMaterialBaseColor(MaterialHandle handle, const eos::math::Vec4f& color);
 	Result<void> setMaterialAlphaCutoff(MaterialHandle handle, float cutoff);
-	Result<void> setMaterialParameter(MaterialHandle handle, std::string_view name, const void* data, size_t size);
+	Result<void>
+	setMaterialParameter(MaterialHandle handle, std::string_view name, const MaterialParameterValue& value);
 	template <class T>
 	Result<void> setMaterialParameter(MaterialHandle handle, std::string_view name, const T& value) {
-		return setMaterialParameter(handle, name, &value, sizeof(T));
+		return setMaterialParameter(handle, name, MaterialParameterValue{value});
 	}
 	Result<void> setOverride(std::string_view name, double value);
 
@@ -243,7 +247,7 @@ private:
 
 	struct MaterialInstance {
 		uint32_t definition = UINT32_MAX;
-		uint32_t variant = 0;
+		uint32_t featureMask = 0;
 		bool doubleSided = false;
 		bool castShadow = true;
 		bool receiveShadow = true;
@@ -316,9 +320,9 @@ private:
 		return pipelineStateKey({state.cull, true, true, eos::material::BlendMode::Opaque, false});
 	}
 	[[nodiscard]] static uint64_t
-	materialPipelineKey(uint32_t definition, uint32_t pass, uint32_t variant, uint64_t stateKey) noexcept {
+	materialPipelineKey(uint32_t definition, uint32_t pass, uint32_t featureMask, uint64_t stateKey) noexcept {
 		return (uint64_t{1} << 60) | (uint64_t{definition & 0xFFF} << 48) | (uint64_t{pass & 0xF} << 44) |
-			   (uint64_t{variant & 0xFF} << 36) | (stateKey << 8);
+			   (uint64_t{featureMask & 0xFF} << 36) | (stateKey << 8);
 	}
 	[[nodiscard]] static uint64_t fallbackPrepassPipelineKey(const eos::material::RenderState& state) noexcept {
 		return (uint64_t{2} << 60) | (prepassStateKey(state) << 8);

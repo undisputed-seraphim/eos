@@ -41,6 +41,11 @@ struct eosSelfShadow {
 struct eosSkinned {
     int value;
 };
+[__AttributeUsage(_AttributeTargets.Function)]
+struct eosVariants {
+    // Comma-separated feature axes, e.g. "skinning,morph".
+    string value;
+};
 
 // Parameter defaults emitted into the pack and applied when an instance is
 // created. Vector parameters use the four-component form.

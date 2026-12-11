@@ -17,8 +17,13 @@ namespace eos::render {
 }
 
 [[nodiscard]] inline float mtoonShading(float dotNL, float shadow, float shift, float toony) noexcept {
-	const float feather = 1.0f - std::clamp(toony, 0.0f, 1.0f);
-	return mtoonLinearStep(-feather, feather, dotNL * shadow + shift);
+	// three-vrm's getShading():
+	//   shading = dotNL + shadingShift
+	//   shading = linearstep(-1 + toony, 1 - toony, shading)
+	//   shading *= shadow
+	const float clampedToony = std::clamp(toony, 0.0f, 1.0f);
+	const float shading = mtoonLinearStep(-1.0f + clampedToony, 1.0f - clampedToony, dotNL + shift);
+	return shading * std::clamp(shadow, 0.0f, 1.0f);
 }
 
 [[nodiscard]] inline eos::math::Vec3f

@@ -4,12 +4,13 @@
 #include <array>
 #include <cmath>
 
-#include "lit_default_material.h"
 #include "lit_flat_material.h"
 #include "lit_mtoon_material.h"
 #include "lit_output_material.h"
+#include "lit_pbcel_material.h"
 #include "lit_prepass_material.h"
 #include "lit_shadow_material.h"
+#include "lit_unlit_material.h"
 #include "mtoon_material.h"
 #include "toon_material.h"
 
@@ -59,7 +60,8 @@ constexpr uint16_t kCubeIndices[] = {
 namespace {
 
 constexpr MaterialPack kMaterialPacks[] = {
-	{"lit_default", eos::generated::kLitDefaultMaterialJson},
+	{"lit_pbcel", eos::generated::kLitPbcelMaterialJson},
+	{"lit_unlit", eos::generated::kLitUnlitMaterialJson},
 	{"lit_flat", eos::generated::kLitFlatMaterialJson},
 	{"lit_mtoon", eos::generated::kLitMtoonMaterialJson},
 };
@@ -295,8 +297,7 @@ eos::Result<std::vector<eos::render::MaterialHandle>> createMToonCards(eos::rend
 							 bool occlusionMap,
 							 bool rampMap,
 							 bool matcapMap,
-							 std::string_view definition,
-							 uint32_t variant) -> eos::Result<void> {
+							 std::string_view definition) -> eos::Result<void> {
 		std::vector<eos::render::TextureLevelView> levels;
 		levels.reserve(6);
 		std::vector<eos::render::MaterialTexture> textures;
@@ -334,7 +335,6 @@ eos::Result<std::vector<eos::render::MaterialHandle>> createMToonCards(eos::rend
 
 		eos::render::MaterialDesc description;
 		description.definition = definition;
-		description.variant = variant;
 		description.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
 		description.parameters = parameters.span();
 		description.textures = textures;
@@ -353,23 +353,23 @@ eos::Result<std::vector<eos::render::MaterialHandle>> createMToonCards(eos::rend
 	card.normalScale = 1.0f;
 	card.occlusionStrength = 1.0f;
 
-	if (auto result = addCard(mtoonParameters(card), false, false, false, false, false, "lit_mtoon", 0); !result)
+	if (auto result = addCard(mtoonParameters(card), false, false, false, false, false, "lit_mtoon"); !result)
 		return eos::makeError(result.error().message, result.error().code);
 
 	card.shadingShift = 0.25f;
-	if (auto result = addCard(mtoonParameters(card), false, false, false, false, false, "lit_mtoon", 0); !result)
+	if (auto result = addCard(mtoonParameters(card), false, false, false, false, false, "lit_mtoon"); !result)
 		return eos::makeError(result.error().message, result.error().code);
 
 	card.shadingShift = 0.0f;
 	card.shadingToony = 0.0f;
-	if (auto result = addCard(mtoonParameters(card), false, false, false, false, false, "lit_mtoon", 0); !result)
+	if (auto result = addCard(mtoonParameters(card), false, false, false, false, false, "lit_mtoon"); !result)
 		return eos::makeError(result.error().message, result.error().code);
 
 	card = {};
 	card.shadeColor = {0.3f, 0.08f, 0.02f, 1.0f};
 	card.shadingToony = 1.0f;
 	card.nonPhysical = true;
-	if (auto result = addCard(mtoonParameters(card), false, false, false, false, false, "lit_mtoon", 0); !result)
+	if (auto result = addCard(mtoonParameters(card), false, false, false, false, false, "lit_mtoon"); !result)
 		return eos::makeError(result.error().message, result.error().code);
 
 	// Specular/hair extension card uses the eos-native PBCel definition.
@@ -383,7 +383,7 @@ eos::Result<std::vector<eos::render::MaterialHandle>> createMToonCards(eos::rend
 	specular.hairColor = {1.0f, 0.7f, 0.2f, 1.0f};
 	specular.hairIntensity = 1.0f;
 	specular.hairShift = 16.0f;
-	if (auto result = addCard(toonParameters(specular), false, false, false, false, false, "lit_default", 1); !result)
+	if (auto result = addCard(toonParameters(specular), false, false, false, false, false, "lit_pbcel"); !result)
 		return eos::makeError(result.error().message, result.error().code);
 
 	card = {};
@@ -395,7 +395,7 @@ eos::Result<std::vector<eos::render::MaterialHandle>> createMToonCards(eos::rend
 	card.rimLightingMix = 0.0f;
 	card.matcapColor = {1.0f, 1.0f, 1.0f, 1.0f};
 	card.matcapIntensity = 1.0f;
-	if (auto result = addCard(mtoonParameters(card), false, false, false, false, true, "lit_mtoon", 0); !result)
+	if (auto result = addCard(mtoonParameters(card), false, false, false, false, true, "lit_mtoon"); !result)
 		return eos::makeError(result.error().message, result.error().code);
 
 	card = {};
@@ -403,7 +403,7 @@ eos::Result<std::vector<eos::render::MaterialHandle>> createMToonCards(eos::rend
 	card.shadingToony = 1.0f;
 	card.emissive = {1.0f, 0.35f, 0.1f, 1.0f};
 	card.occlusionStrength = 0.9f;
-	if (auto result = addCard(mtoonParameters(card), false, true, true, false, false, "lit_mtoon", 0); !result)
+	if (auto result = addCard(mtoonParameters(card), false, true, true, false, false, "lit_mtoon"); !result)
 		return eos::makeError(result.error().message, result.error().code);
 
 	card = {};
@@ -411,7 +411,7 @@ eos::Result<std::vector<eos::render::MaterialHandle>> createMToonCards(eos::rend
 	card.shadingToony = 1.0f;
 	card.normalScale = 2.5f;
 	card.keyLightNormalization = true;
-	if (auto result = addCard(mtoonParameters(card), true, false, false, false, false, "lit_mtoon", 0); !result)
+	if (auto result = addCard(mtoonParameters(card), true, false, false, false, false, "lit_mtoon"); !result)
 		return eos::makeError(result.error().message, result.error().code);
 
 	// Extra card: a mirrored-UV quad with a detail normal map, covering the
@@ -419,7 +419,7 @@ eos::Result<std::vector<eos::render::MaterialHandle>> createMToonCards(eos::rend
 	ToonSettings mirrored;
 	mirrored.normalScale = 2.0f;
 	mirrored.shadingToony = 0.0f;
-	if (auto result = addCard(toonParameters(mirrored), true, false, false, false, false, "lit_default", 1); !result)
+	if (auto result = addCard(toonParameters(mirrored), true, false, false, false, false, "lit_pbcel"); !result)
 		return eos::makeError(result.error().message, result.error().code);
 
 	return handles;
@@ -481,7 +481,9 @@ void configureShadowScene(
 	scene.camera.target = {0.0f, 0.2f, 0.0f};
 	scene.camera.fovYRadians = eos::math::radians(45.0f);
 	scene.camera.ev100 = 14.0f;
-	scene.lights.keyLight().direction = {0.45f, 0.8f, 0.45f};
+	// Low sun: long shadows across the ground expose the grazing-angle receiver
+	// bias and the cascade depth range.
+	scene.lights.keyLight().direction = {0.88f, 0.18f, 0.44f};
 	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
 	scene.lights.keyLight().illuminance = 100000.0f;
 
@@ -503,6 +505,14 @@ void configureShadowScene(
 		cubeMaterial,
 		eos::math::translationMatrix({-1.1f, -0.45f, 0.2f}) *
 			eos::math::rotationMatrix(eos::math::fromEuler(0.0f, 0.45f, 0.0f)));
+
+	// Character-sized caster close to the camera: 1.6 m tall, standing on the
+	// ground. Its long low-sun shadow crosses the foreground and exercises the
+	// contact-shadow range that an 8-texel normal offset erased.
+	addEntity(
+		cubeMesh,
+		cubeMaterial,
+		eos::math::translationMatrix({1.35f, -0.2f, 1.5f}) * eos::math::scaleMatrix({0.45f, 1.6f, 0.45f}));
 
 	// L-shaped self-shadowing caster.
 	addEntity(

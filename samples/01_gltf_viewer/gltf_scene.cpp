@@ -73,8 +73,7 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 		addTexture("occlusionTex", source.occlusionTexture, false, occlusionLevels);
 
 		eos::render::MaterialDesc description;
-		description.definition = "lit_default";
-		description.variant = 1;
+		description.definition = "lit_pbcel";
 		description.baseColor = source.baseColor;
 		description.alphaCutoff = source.alphaMode == eos::assets::AlphaMode::Mask ? source.alphaCutoff : 0.0f;
 		description.doubleSided = source.doubleSided;
@@ -100,8 +99,7 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 		const eos::render::MaterialTexture texture{
 			"albedoTex", std::span<const eos::render::TextureLevelView>(&level, 1), true};
 		eos::render::MaterialDesc description;
-		description.definition = "lit_default";
-		description.variant = 1;
+		description.definition = "lit_pbcel";
 		description.textures = std::span<const eos::render::MaterialTexture>(&texture, 1);
 		auto handle = renderer.addMaterial(description);
 		if (!handle)

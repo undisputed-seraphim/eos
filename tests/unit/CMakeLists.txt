@@ -1,3 +1,9 @@
+eos_add_shader_pack(test_variant_axes
+  SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/variant_axes.slang"
+  PASS_NAME main
+  PASS_KIND forward
+  INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
+
 add_executable(eos_unit_tests
   main.cpp
   math_test.cpp
@@ -11,7 +17,8 @@ add_executable(eos_unit_tests
   scene_test.cpp
   render_scene_test.cpp
   pipeline_key_test.cpp
-  shadow_test.cpp)
+  shadow_test.cpp
+  variant_test.cpp)
 
 eos_target_defaults(eos_unit_tests)
 target_link_libraries(eos_unit_tests PRIVATE
@@ -20,6 +27,9 @@ target_link_libraries(eos_unit_tests PRIVATE
   eos::render
   eos::material
   eos::assets)
+target_include_directories(eos_unit_tests PRIVATE
+  "${CMAKE_CURRENT_BINARY_DIR}/shaders/test_variant_axes")
+add_dependencies(eos_unit_tests eos_shader_pack_test_variant_axes)
 target_compile_definitions(eos_unit_tests PRIVATE
   EOS_ASSET_DIR="${CMAKE_SOURCE_DIR}/tests/assets")
 

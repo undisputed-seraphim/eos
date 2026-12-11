@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 
 #include "eos/core/math.h"
 #include "eos/render/scene.h"
@@ -37,6 +38,17 @@ struct ShadowCascades {
 	uint32_t cascadeCount = kShadowCascadeCount,
 	uint32_t mapSize = 1024,
 	float casterReach = 0.0f);
+
+// Fits cascades using the actual world-space caster bounds. Each cascade's
+// depth range is extended toward the light by the furthest caster that lies
+// outside its sphere, so off-centre casters are not clipped.
+[[nodiscard]] ShadowCascades computeShadowCascades(
+	const Camera& camera,
+	const DirectionalLight& light,
+	float aspect,
+	uint32_t cascadeCount,
+	uint32_t mapSize,
+	std::span<const eos::math::AABB> casterBounds);
 
 // Practical split distances with a logarithmic/linear blend.
 [[nodiscard]] std::array<float, kShadowCascadeCount>

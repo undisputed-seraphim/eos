@@ -214,8 +214,7 @@ public:
 			const bool shadows = false;
 #endif
 			eos::render::MaterialDesc opaque;
-			opaque.definition = "lit_default";
-			opaque.variant = variant;
+			opaque.definition = variant == 0 ? "lit_unlit" : "lit_pbcel";
 			opaque.baseColor = {1.0f, 0.6f, 0.45f, 1.0f};
 			opaque.textures = std::span<const eos::render::MaterialTexture>(&checkerTexture, 1);
 			auto opaqueMaterial = renderer_.addMaterial(opaque);
@@ -237,8 +236,7 @@ public:
 				}
 
 				eos::render::MaterialDesc ground;
-				ground.definition = "lit_default";
-				ground.variant = 1;
+				ground.definition = "lit_pbcel";
 				ground.baseColor = {0.6f, 0.6f, 0.65f, 1.0f};
 				ground.castShadow = false;
 				auto groundMaterial = renderer_.addMaterial(ground);
@@ -248,8 +246,7 @@ public:
 				}
 
 				eos::render::MaterialDesc caster;
-				caster.definition = "lit_default";
-				caster.variant = 1;
+				caster.definition = "lit_pbcel";
 				caster.baseColor = {0.95f, 0.55f, 0.25f, 1.0f};
 				auto casterMaterial = renderer_.addMaterial(caster);
 				if (!casterMaterial) {
@@ -262,8 +259,7 @@ public:
 				const eos::render::MaterialTexture alphaBinding{
 					"albedoTex", std::span<const eos::render::TextureLevelView>(&alphaLevel, 1), true};
 				eos::render::MaterialDesc alphaCaster;
-				alphaCaster.definition = "lit_default";
-				alphaCaster.variant = 1;
+				alphaCaster.definition = "lit_pbcel";
 				alphaCaster.baseColor = {0.55f, 0.8f, 1.0f, 1.0f};
 				alphaCaster.alphaCutoff = 0.5f;
 				alphaCaster.doubleSided = true;
@@ -280,8 +276,7 @@ public:
 				const eos::render::MaterialTexture gradientBinding{
 					"albedoTex", std::span<const eos::render::TextureLevelView>(&gradientLevel, 1), true};
 				eos::render::MaterialDesc blended;
-				blended.definition = "lit_default";
-				blended.variant = 1;
+				blended.definition = "lit_pbcel";
 				blended.baseColor = {0.9f, 0.6f, 1.0f, 1.0f};
 				blended.overrideBlend = true;
 				blended.blend = eos::material::BlendMode::Alpha;
@@ -371,7 +366,6 @@ public:
 				};
 				eos::render::MaterialDesc flat;
 				flat.definition = "lit_flat";
-				flat.variant = 0;
 				flat.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
 				flat.textures = std::span<const eos::render::MaterialTexture>(textures, 2);
 				flat.samplers = std::span<const eos::render::MaterialSampler>(samplers, 2);
@@ -400,8 +394,7 @@ public:
 				const eos::render::MaterialTexture alphaTextureBinding{
 					"albedoTex", std::span<const eos::render::TextureLevelView>(&alphaLevel, 1), true};
 				eos::render::MaterialDesc alpha;
-				alpha.definition = "lit_default";
-				alpha.variant = 1;
+				alpha.definition = "lit_pbcel";
 				alpha.baseColor = {0.55f, 0.8f, 1.0f, 1.0f};
 				alpha.alphaCutoff = 0.5f;
 				alpha.doubleSided = true;
@@ -419,7 +412,8 @@ public:
 			view_.outputTransform = tonemap;
 		}
 
-#if defined(EOS_MATERIAL_JSON) && defined(EOS_FLAT_MATERIAL_JSON) && !defined(__EMSCRIPTEN__)
+#if defined(EOS_MATERIAL_JSON) && defined(EOS_UNLIT_MATERIAL_JSON) && defined(EOS_FLAT_MATERIAL_JSON) &&               \
+	!defined(__EMSCRIPTEN__)
 		hotReloadCheck();
 #endif
 
@@ -551,10 +545,11 @@ private:
 		return true;
 	}
 
-#if defined(EOS_MATERIAL_JSON) && defined(EOS_FLAT_MATERIAL_JSON) && !defined(__EMSCRIPTEN__)
+#if defined(EOS_MATERIAL_JSON) && defined(EOS_UNLIT_MATERIAL_JSON) && defined(EOS_FLAT_MATERIAL_JSON) &&               \
+	!defined(__EMSCRIPTEN__)
 	void hotReloadCheck() {
-		const char* paths[2] = {EOS_MATERIAL_JSON, EOS_FLAT_MATERIAL_JSON};
-		for (size_t index = 0; index < 2; ++index) {
+		const char* paths[3] = {EOS_MATERIAL_JSON, EOS_UNLIT_MATERIAL_JSON, EOS_FLAT_MATERIAL_JSON};
+		for (size_t index = 0; index < 3; ++index) {
 			std::error_code error;
 			const auto writeTime = std::filesystem::last_write_time(paths[index], error);
 			if (error || writeTime == lastMaterialWrite_[index])
@@ -656,7 +651,7 @@ private:
 	wgpu::TextureView captureView_;
 	uint32_t width_ = 0;
 	uint32_t height_ = 0;
-	std::array<std::filesystem::file_time_type, 2> lastMaterialWrite_{};
+	std::array<std::filesystem::file_time_type, 3> lastMaterialWrite_{};
 	bool captureMode_ = false;
 	bool captureStarted_ = false;
 	bool captureRendered_ = false;

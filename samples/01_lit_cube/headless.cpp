@@ -163,8 +163,7 @@ int main(int argc, char** argv) {
 	const eos::render::MaterialTexture checkerTexture{
 		"albedoTex", std::span<const eos::render::TextureLevelView>(&checkerLevel, 1), true};
 	eos::render::MaterialDesc opaque;
-	opaque.definition = "lit_default";
-	opaque.variant = options.variant;
+	opaque.definition = options.variant == 0 ? "lit_unlit" : "lit_pbcel";
 	opaque.baseColor = {1.0f, 0.6f, 0.45f, 1.0f};
 	opaque.textures = std::span<const eos::render::MaterialTexture>(&checkerTexture, 1);
 	auto opaqueMaterial = renderer.addMaterial(opaque);
@@ -187,8 +186,7 @@ int main(int argc, char** argv) {
 		}
 
 		eos::render::MaterialDesc ground;
-		ground.definition = "lit_default";
-		ground.variant = 1;
+		ground.definition = "lit_pbcel";
 		ground.baseColor = {0.6f, 0.6f, 0.65f, 1.0f};
 		ground.castShadow = false;
 		auto groundMaterial = renderer.addMaterial(ground);
@@ -198,8 +196,7 @@ int main(int argc, char** argv) {
 		}
 
 		eos::render::MaterialDesc caster;
-		caster.definition = "lit_default";
-		caster.variant = 1;
+		caster.definition = "lit_pbcel";
 		caster.baseColor = {0.95f, 0.55f, 0.25f, 1.0f};
 		auto casterMaterial = renderer.addMaterial(caster);
 		if (!casterMaterial) {
@@ -212,8 +209,7 @@ int main(int argc, char** argv) {
 		const eos::render::MaterialTexture alphaBinding{
 			"albedoTex", std::span<const eos::render::TextureLevelView>(&alphaLevel, 1), true};
 		eos::render::MaterialDesc alphaCaster;
-		alphaCaster.definition = "lit_default";
-		alphaCaster.variant = 1;
+		alphaCaster.definition = "lit_pbcel";
 		alphaCaster.baseColor = {0.55f, 0.8f, 1.0f, 1.0f};
 		alphaCaster.alphaCutoff = 0.5f;
 		alphaCaster.doubleSided = true;
@@ -229,8 +225,7 @@ int main(int argc, char** argv) {
 		const eos::render::MaterialTexture gradientBinding{
 			"albedoTex", std::span<const eos::render::TextureLevelView>(&gradientLevel, 1), true};
 		eos::render::MaterialDesc blended;
-		blended.definition = "lit_default";
-		blended.variant = 1;
+		blended.definition = "lit_pbcel";
 		blended.baseColor = {0.9f, 0.6f, 1.0f, 1.0f};
 		blended.overrideBlend = true;
 		blended.blend = eos::material::BlendMode::Alpha;
@@ -286,7 +281,6 @@ int main(int argc, char** argv) {
 		auto parameters = eos::samples::mtoonParameters(settings);
 		eos::render::MaterialDesc normalized;
 		normalized.definition = "lit_mtoon";
-		normalized.variant = 0;
 		normalized.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
 		normalized.parameters = parameters.span();
 		auto material = renderer.addMaterial(normalized);
@@ -344,7 +338,6 @@ int main(int argc, char** argv) {
 		};
 		eos::render::MaterialDesc flat;
 		flat.definition = "lit_flat";
-		flat.variant = 0;
 		flat.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
 		flat.textures = std::span<const eos::render::MaterialTexture>(textures, 2);
 		flat.samplers = std::span<const eos::render::MaterialSampler>(samplers, 2);
@@ -372,8 +365,7 @@ int main(int argc, char** argv) {
 		const eos::render::MaterialTexture alphaTextureBinding{
 			"albedoTex", std::span<const eos::render::TextureLevelView>(&alphaLevel, 1), true};
 		eos::render::MaterialDesc alpha;
-		alpha.definition = "lit_default";
-		alpha.variant = 1;
+		alpha.definition = "lit_pbcel";
 		alpha.baseColor = {0.55f, 0.8f, 1.0f, 1.0f};
 		alpha.alphaCutoff = 0.5f;
 		alpha.doubleSided = true;

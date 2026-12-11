@@ -105,9 +105,14 @@ float sampleShadow(float3 worldPosition, float3 geometricNormal, float receiveSh
     }
 
     // Normal-offset bias uses the geometric normal so detail normal maps do not
-    // make the offset swim.
+    // make the offset swim. Both the offset and the depth bias widen at grazing
+    // light angles, where the receiver's depth slope in the shadow map is
+    // largest.
+    const float receiverNdl = saturate(dot(geometricNormal, normalize(view.lightDirIntensity.xyz)));
+    const float normalScale = 1.0 + (1.0 - receiverNdl);
+    const float slopeScale = 1.0 + 2.0 * (1.0 - receiverNdl);
     const float3 offsetPosition =
-        worldPosition + geometricNormal * (view.shadowParams.y * view.cascadeTexelSize[cascade]);
+        worldPosition + geometricNormal * (view.shadowParams.y * view.cascadeTexelSize[cascade] * normalScale);
     const float4 clip = mul(view.shadowMatrices[cascade], float4(offsetPosition, 1.0));
     if (clip.w <= 0.0)
         return 1.0;
@@ -117,7 +122,7 @@ float sampleShadow(float3 worldPosition, float3 geometricNormal, float receiveSh
     if (any(uv < 0.0) || any(uv > 1.0) || ndc.z < 0.0 || ndc.z > 1.0)
         return 1.0;
 
-    const float reference = ndc.z + view.shadowParams.x * view.cascadeTexelSize[cascade] *
+    const float reference = ndc.z + view.shadowParams.x * slopeScale * view.cascadeTexelSize[cascade] *
                                        view.cascadeDepthScale[cascade];
     const float texel = view.shadowParams.w;
     float lit = 0.0;
@@ -172,12 +177,11 @@ struct PBCel : IShadingModel {
         // The toon ramp selects the shade colour. Shading shift biases the
         // geometric term and toony blends the stepped ramp back toward smooth
         // NdotL. The shadow mask feeds the ramp input rather than darkening the
-        // result afterward, so a shadowed region selects the shade band.
+        // result afterward, so a shadowed region selects the shade band. A
+        // positive shift can intentionally lighten a shadowed band; that is an
+        // artist control rather than a receiver-bias bug.
         const float illuminance = light.illuminance;
-        // Fade the mask at grazing light angles; the ramp is already dark there,
-        // and it hides self-shadow acne at the terminator.
-        const float shadow = lerp(1.0, light.shadow, smoothstep(0.02, 0.3, light.ndl));
-        const float biased = saturate(light.ndl * shadow + surface.shadingShift);
+        const float biased = saturate(light.ndl * light.shadow + surface.shadingShift);
         const float stepped = sampleToonRamp(biased, surface.rampMode, surface.rampSteps);
         const float ramp = lerp(biased, stepped, saturate(surface.toony));
 

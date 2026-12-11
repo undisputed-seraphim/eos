@@ -5,30 +5,18 @@
 #include <cstddef>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <utility>
 
 #include "eos/core/log.h"
 #include "eos/render/engine_layouts.h"
+#include "eos/render/frame_data.h"
 
 namespace eos::render {
 namespace {
 
 constexpr const char* kLogger = "eos.render";
-
-struct ViewParams {
-	eos::math::Mat4f viewProj;
-	eos::math::Mat4f view;
-	eos::math::Vec4f lightDirIntensity;
-	eos::math::Vec4f lightColor;
-	eos::math::Vec4f cameraPosExposure;
-	eos::math::Vec4f ambient;
-	std::array<eos::math::Mat4f, kShadowCascadeCount> shadowMatrices{};
-	eos::math::Vec4f cascadeSplits;
-	eos::math::Vec4f cascadeTexelSize;
-	eos::math::Vec4f cascadeDepthScale;
-	eos::math::Vec4f shadowParams;
-};
 
 struct ShadowViewParams {
 	eos::math::Mat4f viewProj;
@@ -41,7 +29,6 @@ struct OutputParams {
 	float pad1 = 0.0f;
 };
 
-static_assert(sizeof(ViewParams) == 512);
 static_assert(sizeof(ShadowViewParams) == 64);
 static_assert(kEngineGroup0Bindings[0].minBindingSize == sizeof(ViewParams));
 static_assert(kEngineGroup3Bindings[0].minBindingSize == sizeof(ObjectData));
@@ -120,7 +107,7 @@ group2Compatible(const eos::material::MaterialDesc& oldMaterial, const eos::mate
 	for (size_t index = 0; index < oldMaterial.parameters.size(); ++index) {
 		const auto& a = oldMaterial.parameters[index];
 		const auto& b = newMaterial.parameters[index];
-		if (a.name != b.name || a.offset != b.offset || a.size != b.size)
+		if (a.name != b.name || a.offset != b.offset || a.size != b.size || a.type != b.type)
 			return false;
 	}
 	return true;
@@ -169,7 +156,7 @@ validatePrepassResources(const eos::material::MaterialDesc& material, const eos:
 			}
 		}
 		if (parameter == nullptr || parameter->offset != prepassParameter.offset ||
-			parameter->size != prepassParameter.size) {
+			parameter->size != prepassParameter.size || parameter->type != prepassParameter.type) {
 			return makeError(
 				"material '" + material.name + "' prepass parameter '" + prepassParameter.name +
 					"' does not match the material block",
@@ -189,27 +176,128 @@ ShadowFlags resolveShadowFlags(const eos::material::MaterialDesc& pack, const Ma
 	};
 }
 
+namespace {
+
+[[nodiscard]] std::optional<std::vector<std::byte>>
+encodeParameter(const eos::material::ParameterDesc& parameter, const MaterialParameterValue& value) {
+	const auto write = [&](const auto& typed) -> std::optional<std::vector<std::byte>> {
+		if (parameter.size < sizeof(typed))
+			return std::nullopt;
+		std::vector<std::byte> bytes(parameter.size, std::byte{0});
+		std::memcpy(bytes.data(), &typed, sizeof(typed));
+		return bytes;
+	};
+
+	switch (parameter.type) {
+	case eos::material::ParameterType::Float: {
+		float typed = 0.0f;
+		if (const auto* floatValue = std::get_if<float>(&value))
+			typed = *floatValue;
+		else if (const auto* intValue = std::get_if<int>(&value))
+			typed = static_cast<float>(*intValue);
+		else if (const auto* boolValue = std::get_if<bool>(&value))
+			typed = *boolValue ? 1.0f : 0.0f;
+		else
+			return std::nullopt;
+		return write(typed);
+	}
+	case eos::material::ParameterType::Int: {
+		int32_t typed = 0;
+		if (const auto* intValue = std::get_if<int>(&value))
+			typed = static_cast<int32_t>(*intValue);
+		else if (const auto* boolValue = std::get_if<bool>(&value))
+			typed = *boolValue ? 1 : 0;
+		else if (const auto* floatValue = std::get_if<float>(&value)) {
+			const double asDouble = static_cast<double>(*floatValue);
+			if (!std::isfinite(asDouble) || std::floor(asDouble) != asDouble || asDouble < INT32_MIN ||
+				asDouble > INT32_MAX)
+				return std::nullopt;
+			typed = static_cast<int32_t>(asDouble);
+		} else {
+			return std::nullopt;
+		}
+		return write(typed);
+	}
+	case eos::material::ParameterType::Uint: {
+		uint32_t typed = 0;
+		if (const auto* intValue = std::get_if<int>(&value)) {
+			if (*intValue < 0)
+				return std::nullopt;
+			typed = static_cast<uint32_t>(*intValue);
+		} else if (const auto* boolValue = std::get_if<bool>(&value)) {
+			typed = *boolValue ? 1u : 0u;
+		} else if (const auto* floatValue = std::get_if<float>(&value)) {
+			const double asDouble = static_cast<double>(*floatValue);
+			if (!std::isfinite(asDouble) || std::floor(asDouble) != asDouble || asDouble < 0.0 || asDouble > UINT32_MAX)
+				return std::nullopt;
+			typed = static_cast<uint32_t>(asDouble);
+		} else {
+			return std::nullopt;
+		}
+		return write(typed);
+	}
+	case eos::material::ParameterType::Bool: {
+		uint32_t typed = 0;
+		if (const auto* boolValue = std::get_if<bool>(&value))
+			typed = *boolValue ? 1u : 0u;
+		else if (const auto* intValue = std::get_if<int>(&value))
+			typed = *intValue != 0 ? 1u : 0u;
+		else if (const auto* floatValue = std::get_if<float>(&value))
+			typed = *floatValue != 0.0f ? 1u : 0u;
+		else
+			return std::nullopt;
+		return write(typed);
+	}
+	case eos::material::ParameterType::Vec2:
+		if (const auto* vec2Value = std::get_if<eos::math::Vec2f>(&value))
+			return write(*vec2Value);
+		return std::nullopt;
+	case eos::material::ParameterType::Vec3:
+		if (const auto* vec3Value = std::get_if<eos::math::Vec3f>(&value))
+			return write(*vec3Value);
+		return std::nullopt;
+	case eos::material::ParameterType::Vec4:
+		if (const auto* vec4Value = std::get_if<eos::math::Vec4f>(&value))
+			return write(*vec4Value);
+		return std::nullopt;
+	case eos::material::ParameterType::Unknown:
+		break;
+	}
+
+	// Hand-written packs without a reflected type keep the old variant-based
+	// behaviour. Generated packs always carry a type.
+	if (const auto* floatValue = std::get_if<float>(&value))
+		return write(*floatValue);
+	if (const auto* intValue = std::get_if<int>(&value))
+		return write(*intValue);
+	if (const auto* boolValue = std::get_if<bool>(&value)) {
+		const float typed = *boolValue ? 1.0f : 0.0f;
+		return write(typed);
+	}
+	if (const auto* vec2Value = std::get_if<eos::math::Vec2f>(&value))
+		return write(*vec2Value);
+	if (const auto* vec3Value = std::get_if<eos::math::Vec3f>(&value))
+		return write(*vec3Value);
+	if (const auto* vec4Value = std::get_if<eos::math::Vec4f>(&value))
+		return write(*vec4Value);
+	return std::nullopt;
+}
+
+} // namespace
+
 Result<void>
 applyMaterialParameters(std::span<const MaterialParameter> parameters, eos::material::ParameterBlock& block) {
 	for (const MaterialParameter& parameter : parameters) {
-		bool written = false;
-		if (const auto* floatValue = std::get_if<float>(&parameter.value)) {
-			written = block.set(parameter.name, *floatValue);
-		} else if (const auto* intValue = std::get_if<int>(&parameter.value)) {
-			written = block.set(parameter.name, *intValue);
-		} else if (const auto* boolValue = std::get_if<bool>(&parameter.value)) {
-			const float asFloat = *boolValue ? 1.0f : 0.0f;
-			written = block.set(parameter.name, asFloat);
-		} else if (const auto* vec2 = std::get_if<eos::math::Vec2f>(&parameter.value)) {
-			written = block.set(parameter.name, *vec2);
-		} else if (const auto* vec3 = std::get_if<eos::math::Vec3f>(&parameter.value)) {
-			written = block.set(parameter.name, *vec3);
-		} else if (const auto* vec4 = std::get_if<eos::math::Vec4f>(&parameter.value)) {
-			written = block.set(parameter.name, *vec4);
-		}
-		if (!written)
+		const eos::material::ParameterDesc* description = block.find(parameter.name);
+		if (description == nullptr)
+			return makeError("material parameter '" + parameter.name + "' is not declared", "eos.render");
+		const auto bytes = encodeParameter(*description, parameter.value);
+		if (!bytes)
 			return makeError(
-				"material parameter '" + parameter.name + "' is not declared or has the wrong size", "eos.render");
+				"material parameter '" + parameter.name + "' has a value that does not match its reflected type",
+				"eos.render");
+		if (!block.setBytes(parameter.name, bytes->data(), bytes->size()))
+			return makeError("material parameter '" + parameter.name + "' has the wrong size", "eos.render");
 	}
 	return {};
 }
@@ -702,7 +790,7 @@ uint64_t Renderer::forwardPipelineKey(const MaterialInstance& material) const no
 	const uint32_t index = passIndex(definition, eos::material::PassKind::Forward);
 	if (index == UINT32_MAX)
 		return 0;
-	return materialPipelineKey(material.definition, index, material.variant, forwardStateKey(material.renderState));
+	return materialPipelineKey(material.definition, index, material.featureMask, forwardStateKey(material.renderState));
 }
 
 uint64_t Renderer::prepassPipelineKey(const MaterialInstance& material) const noexcept {
@@ -712,7 +800,8 @@ uint64_t Renderer::prepassPipelineKey(const MaterialInstance& material) const no
 	const uint32_t index = passIndex(definition, eos::material::PassKind::Prepass);
 	if (index == UINT32_MAX)
 		return fallbackPrepassPipelineKey(material.prepassState);
-	return materialPipelineKey(material.definition, index, material.variant, prepassStateKey(material.prepassState));
+	return materialPipelineKey(
+		material.definition, index, material.featureMask, prepassStateKey(material.prepassState));
 }
 
 uint64_t Renderer::shadowPipelineKey(const MaterialInstance& material) const noexcept {
@@ -722,7 +811,7 @@ uint64_t Renderer::shadowPipelineKey(const MaterialInstance& material) const noe
 	const uint32_t index = passIndex(definition, eos::material::PassKind::Shadow);
 	if (index == UINT32_MAX)
 		return fallbackShadowPipelineKey(material.shadowState);
-	return materialPipelineKey(material.definition, index, material.variant, shadowStateKey(material.shadowState));
+	return materialPipelineKey(material.definition, index, material.featureMask, shadowStateKey(material.shadowState));
 }
 
 Result<void> Renderer::ensureObjectBuffer(uint32_t count) {
@@ -810,10 +899,20 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 	const uint32_t forwardIndex = passIndex(definition, eos::material::PassKind::Forward);
 	if (forward == nullptr || forwardIndex == UINT32_MAX)
 		return makeError("material definition '" + definition.name + "' has no forward pass", "eos.render");
-	if (desc.variant >= definition.passes[forwardIndex].vertex.size() ||
-		!definition.passes[forwardIndex].vertex[desc.variant] ||
-		!definition.passes[forwardIndex].fragment[desc.variant]) {
-		return makeError("material variant is not available", "eos.render");
+	if (forward->findVariant(desc.featureMask) == nullptr ||
+		desc.featureMask >= definition.passes[forwardIndex].vertex.size() ||
+		!definition.passes[forwardIndex].vertex[desc.featureMask] ||
+		!definition.passes[forwardIndex].fragment[desc.featureMask]) {
+		return makeError("material feature variant is not available", "eos.render");
+	}
+	if (desc.featureMask != 0) {
+		// The shared fallback prepass and shadow packs only compile feature bit
+		// 0. A material using deformation or another feature axis must provide
+		// its own passes so every pass sees the same variant.
+		if (prepassPass(definition) == nullptr)
+			return makeError("material feature variants require a declared prepass pass", "eos.render");
+		if (definition.desc->findPass(eos::material::PassKind::Shadow) == nullptr)
+			return makeError("material feature variants require a declared shadow pass", "eos.render");
 	}
 
 	ShadowFlags shadowFlags = resolveShadowFlags(*definition.desc, desc);
@@ -821,7 +920,7 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 		shadowFlags.cast = false;
 	MaterialInstance material;
 	material.definition = definitionIndex;
-	material.variant = desc.variant;
+	material.featureMask = desc.featureMask;
 	material.doubleSided = desc.doubleSided;
 	material.castShadow = shadowFlags.cast;
 	material.receiveShadow = shadowFlags.receive;
@@ -1242,7 +1341,7 @@ Result<void> Renderer::bindMaterial(MaterialInstance& material) {
 }
 
 Result<void>
-Renderer::setMaterialParameter(MaterialHandle handle, std::string_view name, const void* data, size_t size) {
+Renderer::setMaterialParameter(MaterialHandle handle, std::string_view name, const MaterialParameterValue& value) {
 	if (handle.index >= materials_.size())
 		return makeError("invalid material handle", "eos.render");
 	MaterialInstance& material = materials_[handle.index];
@@ -1259,11 +1358,14 @@ Renderer::setMaterialParameter(MaterialHandle handle, std::string_view name, con
 	if (parameter == nullptr)
 		return makeError(
 			"material '" + description.name + "' has no parameter '" + std::string(name) + "'", "eos.render");
-	if (data == nullptr || size > parameter->size)
-		return makeError("material parameter '" + std::string(name) + "' has the wrong size", "eos.render");
-	if (static_cast<size_t>(parameter->offset) + size > material.parameters.size())
+	const auto bytes = encodeParameter(*parameter, value);
+	if (!bytes)
+		return makeError(
+			"material parameter '" + std::string(name) + "' has a value that does not match its reflected type",
+			"eos.render");
+	if (static_cast<size_t>(parameter->offset) + bytes->size() > material.parameters.size())
 		return makeError("material parameter '" + std::string(name) + "' exceeds the parameter block", "eos.render");
-	std::memcpy(material.parameters.data() + parameter->offset, data, size);
+	std::memcpy(material.parameters.data() + parameter->offset, bytes->data(), bytes->size());
 	return uploadMaterialUniform(material);
 }
 
@@ -1331,18 +1433,18 @@ Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material)
 	if (forwardIndex == UINT32_MAX)
 		return makeError("material definition has no forward pass", "eos.render");
 	const PassModules& modules = definition.passes[forwardIndex];
-	if (material.variant >= modules.vertex.size() || !modules.vertex[material.variant] ||
-		!modules.fragment[material.variant]) {
+	if (material.featureMask >= modules.vertex.size() || !modules.vertex[material.featureMask] ||
+		!modules.fragment[material.featureMask]) {
 		return makeError("material variant is not available", "eos.render");
 	}
-	const eos::material::VariantDesc* variant = modules.desc->findVariant(material.variant);
+	const eos::material::VariantDesc* variant = modules.desc->findVariant(material.featureMask);
 	if (variant == nullptr || variant->vertexEntry.empty() || variant->fragmentEntry.empty())
 		return makeError("material variant has no entry point names", "eos.render");
 	if (!isDefaultStencil(material.renderState.stencil))
 		return makeError("stencil state requires a depth-stencil attachment", "eos.render");
 
-	const uint64_t key =
-		materialPipelineKey(material.definition, forwardIndex, material.variant, forwardStateKey(material.renderState));
+	const uint64_t key = materialPipelineKey(
+		material.definition, forwardIndex, material.featureMask, forwardStateKey(material.renderState));
 	if (pipelines_.get(key) || pipelines_.pending(key))
 		return {};
 	if (pipelines_.failed(key))
@@ -1392,7 +1494,7 @@ Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material)
 	}
 
 	wgpu::FragmentState fragment{};
-	fragment.module = modules.fragment[material.variant];
+	fragment.module = modules.fragment[material.featureMask];
 	fragment.entryPoint = wgpu::StringView(variant->fragmentEntry);
 	fragment.targetCount = 1;
 	fragment.targets = &target;
@@ -1406,7 +1508,7 @@ Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material)
 	for (const eos::material::OverrideDesc& override : definition.desc->overrides) {
 		if (override.pass != UINT32_MAX && override.pass != forwardIndex)
 			continue;
-		if (override.variant != UINT32_MAX && override.variant != material.variant)
+		if (override.variant != UINT32_MAX && override.variant != material.featureMask)
 			continue;
 		const auto value = std::find_if(overrideValues_.begin(), overrideValues_.end(), [&](const auto& entry) {
 			return entry.first == override.name;
@@ -1444,7 +1546,7 @@ Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material)
 	wgpu::RenderPipelineDescriptor descriptor{};
 	descriptor.label = "material pipeline";
 	descriptor.layout = definition.pipelineLayout;
-	descriptor.vertex.module = modules.vertex[material.variant];
+	descriptor.vertex.module = modules.vertex[material.featureMask];
 	descriptor.vertex.entryPoint = wgpu::StringView(variant->vertexEntry);
 	descriptor.vertex.bufferCount = 1;
 	descriptor.vertex.buffers = &vertexLayout;
@@ -1474,7 +1576,7 @@ Result<void> Renderer::requestPrepassPipeline(const MaterialInstance& material) 
 	const bool usesDefinitionPass = index != UINT32_MAX;
 	const eos::material::VariantDesc* variant = nullptr;
 	if (usesDefinitionPass) {
-		variant = definition.passes[index].desc->findVariant(material.variant);
+		variant = definition.passes[index].desc->findVariant(material.featureMask);
 	} else if (!prepassPass_->variants.empty()) {
 		variant = &prepassPass_->variants.front();
 	}
@@ -1485,7 +1587,8 @@ Result<void> Renderer::requestPrepassPipeline(const MaterialInstance& material) 
 
 	const uint64_t key =
 		usesDefinitionPass
-			? materialPipelineKey(material.definition, index, material.variant, prepassStateKey(material.prepassState))
+			? materialPipelineKey(
+				  material.definition, index, material.featureMask, prepassStateKey(material.prepassState))
 			: fallbackPrepassPipelineKey(material.prepassState);
 	if (pipelines_.get(key) || pipelines_.pending(key))
 		return {};
@@ -1519,11 +1622,11 @@ Result<void> Renderer::requestPrepassPipeline(const MaterialInstance& material) 
 	wgpu::FragmentState fragment{};
 	if (usesDefinitionPass) {
 		const PassModules& modules = definition.passes[index];
-		if (material.variant >= modules.vertex.size() || !modules.vertex[material.variant] ||
-			!modules.fragment[material.variant]) {
+		if (material.featureMask >= modules.vertex.size() || !modules.vertex[material.featureMask] ||
+			!modules.fragment[material.featureMask]) {
 			return makeError("prepass variant is not available", "eos.render");
 		}
-		fragment.module = modules.fragment[material.variant];
+		fragment.module = modules.fragment[material.featureMask];
 	} else {
 		fragment.module = prepassFragmentModules_.front();
 	}
@@ -1541,7 +1644,7 @@ Result<void> Renderer::requestPrepassPipeline(const MaterialInstance& material) 
 		for (const eos::material::OverrideDesc& override : definition.desc->overrides) {
 			if (override.pass != UINT32_MAX && override.pass != index)
 				continue;
-			if (override.variant != UINT32_MAX && override.variant != material.variant)
+			if (override.variant != UINT32_MAX && override.variant != material.featureMask)
 				continue;
 			const auto value = std::find_if(overrideValues_.begin(), overrideValues_.end(), [&](const auto& entry) {
 				return entry.first == override.name;
@@ -1581,7 +1684,7 @@ Result<void> Renderer::requestPrepassPipeline(const MaterialInstance& material) 
 	descriptor.label = "prepass pipeline";
 	descriptor.layout = usesDefinitionPass ? definition.pipelineLayout : prepassPipelineLayout_;
 	if (usesDefinitionPass)
-		descriptor.vertex.module = definition.passes[index].vertex[material.variant];
+		descriptor.vertex.module = definition.passes[index].vertex[material.featureMask];
 	else
 		descriptor.vertex.module = prepassVertexModules_.front();
 	descriptor.vertex.entryPoint = wgpu::StringView(variant->vertexEntry);
@@ -1619,14 +1722,14 @@ Result<void> Renderer::requestShadowPipeline(const MaterialInstance& material) {
 	wgpu::ShaderModule fragmentModule;
 	wgpu::PipelineLayout pipelineLayout = shadowPipelineLayout_;
 	if (declared) {
-		variant = definition.passes[index].desc->findVariant(material.variant);
-		if (variant == nullptr || material.variant >= definition.passes[index].vertex.size() ||
-			!definition.passes[index].vertex[material.variant] ||
-			!definition.passes[index].fragment[material.variant]) {
+		variant = definition.passes[index].desc->findVariant(material.featureMask);
+		if (variant == nullptr || material.featureMask >= definition.passes[index].vertex.size() ||
+			!definition.passes[index].vertex[material.featureMask] ||
+			!definition.passes[index].fragment[material.featureMask]) {
 			return makeError("declared shadow variant is not available", "eos.render");
 		}
-		vertexModule = definition.passes[index].vertex[material.variant];
-		fragmentModule = definition.passes[index].fragment[material.variant];
+		vertexModule = definition.passes[index].vertex[material.featureMask];
+		fragmentModule = definition.passes[index].fragment[material.featureMask];
 		pipelineLayout = definition.shadowPipelineLayout;
 	} else {
 		variant = shadowPass_->variants.empty() ? nullptr : &shadowPass_->variants.front();
@@ -1855,32 +1958,24 @@ void Renderer::buildBatches() {
 Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uint32_t width, uint32_t height) {
 	const Camera& camera = scene.camera;
 	const float aspect = static_cast<float>(width) / static_cast<float>(height);
-	const float exposure = camera.exposure();
 	const DirectionalLight& light = scene.lights.keyLight();
-	const eos::math::Vec3f lightDirection = eos::math::normalize(light.direction);
-	const float ambientFraction = scene.lights.ambientFraction();
 
-	const eos::math::Mat4f viewMatrix = camera.view();
-	ViewParams viewParams{};
-	viewParams.viewProj = camera.projection(aspect) * viewMatrix;
-	viewParams.view = viewMatrix;
-	viewParams.lightDirIntensity = {lightDirection, light.illuminance};
-	viewParams.lightColor = {light.color, 1.0f};
-	viewParams.cameraPosExposure = {camera.position, exposure};
-	viewParams.ambient = {light.color * (light.illuminance * ambientFraction), 0.0f};
-
-	const ShadowCascades cascades = computeShadowCascades(camera, light, aspect, kShadowCascadeCount, kShadowMapSize);
-	for (uint32_t index = 0; index < kShadowCascadeCount; ++index) {
-		viewParams.shadowMatrices[index] = cascades.cascades[index].lightViewProjection;
-		viewParams.cascadeSplits[index] = cascades.cascades[index].splitDistance;
-		viewParams.cascadeTexelSize[index] = cascades.cascades[index].texelWorldSize;
+	std::vector<eos::math::AABB> casterBounds;
+	casterBounds.reserve(renderItems_.size());
+	for (const RenderItem& item : renderItems_) {
+		if (item.material >= materials_.size() || !materials_[item.material].castShadow)
+			continue;
+		if (item.mesh >= meshes_.size())
+			continue;
+		const Mesh& mesh = meshes_[item.mesh];
+		if (!mesh.bounds.valid())
+			continue;
+		casterBounds.push_back(eos::math::transformed(mesh.bounds, item.transform));
 	}
-	viewParams.shadowParams = {
-		0.02f,
-		8.0f,
-		static_cast<float>(cascades.count),
-		1.0f / static_cast<float>(cascades.mapSize),
-	};
+
+	const ShadowCascades cascades =
+		computeShadowCascades(camera, light, aspect, kShadowCascadeCount, kShadowMapSize, casterBounds);
+	const ViewParams viewParams = packViewParams(scene, cascades, width, height);
 	if (auto result = upload_.write(viewBuffer_, 0, &viewParams, sizeof(viewParams)); !result)
 		return result;
 
@@ -2339,7 +2434,7 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 		const eos::material::PassDesc* prepass = prepassPass(definition);
 		if (forward == nullptr)
 			return makeError("reloaded material has no forward pass", "eos.render");
-		if (forward->findVariant(material.variant) == nullptr)
+		if (forward->findVariant(material.featureMask) == nullptr)
 			return makeError("reloaded material is missing the requested variant", "eos.render");
 
 		MaterialDesc instanceOverrides;
@@ -2378,11 +2473,11 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 		}
 		if (!isDefaultStencil(candidate.renderState.stencil) || !isDefaultStencil(candidate.prepassState.stencil))
 			return makeError("stencil state requires a depth-stencil attachment", "eos.render");
-		if (prepass != nullptr && prepassEligible(candidate) && prepass->findVariant(candidate.variant) == nullptr)
+		if (prepass != nullptr && prepassEligible(candidate) && prepass->findVariant(candidate.featureMask) == nullptr)
 			return makeError("reloaded material is missing the requested prepass variant", "eos.render");
 		const uint32_t shadowIndex = passIndex(definition, eos::material::PassKind::Shadow);
 		if (shadowIndex != UINT32_MAX &&
-			definition.passes[shadowIndex].desc->findVariant(candidate.variant) == nullptr) {
+			definition.passes[shadowIndex].desc->findVariant(candidate.featureMask) == nullptr) {
 			return makeError("reloaded material is missing the requested shadow variant", "eos.render");
 		}
 

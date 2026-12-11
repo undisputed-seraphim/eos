@@ -1,5 +1,6 @@
 add_library(eos_render STATIC
   src/entity.cpp
+  src/frame_data.cpp
   src/frame_graph.cpp
   src/renderable.cpp
   src/renderer.cpp

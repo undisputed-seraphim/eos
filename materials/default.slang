@@ -27,11 +27,7 @@ float4 fsMain(ToonVSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     if (alpha < params.alphaCutoff)
         discard;
 
-#if EOS_MODEL == 0
-    Unlit model;
-#else
     PBCel model;
-#endif
 
     const float shadow = sampleShadow(input.positionWS, surface.geometricNormal, params.receiveShadow);
     // Alpha blends use the material alpha; opaque and masked materials ignore it

@@ -2,6 +2,7 @@
 
 #include <cmath>
 
+#include "eos/render/frame_data.h"
 #include "eos/render/shadow.h"
 
 namespace {
@@ -82,6 +83,70 @@ BOOST_AUTO_TEST_CASE(cascades_include_casters_toward_the_light) {
 	const eos::math::Vec3f caster = cascade.center + lightToward * (cascade.radius + casterReach * 0.5f);
 	const eos::math::Vec3f ndc = eos::math::transformPoint(cascade.lightViewProjection, caster);
 	BOOST_CHECK(ndc.z >= 0.0f && ndc.z <= 1.0f);
+}
+
+BOOST_AUTO_TEST_CASE(cascades_use_caster_bounds) {
+	Camera camera;
+	camera.position = {0.0f, 0.0f, 10.0f};
+	camera.target = {0.0f, 0.0f, 0.0f};
+	camera.fovYRadians = eos::math::radians(45.0f);
+	camera.nearPlane = 0.1f;
+	camera.shadowDistance = 50.0f;
+
+	DirectionalLight light;
+	light.direction = {0.4f, 0.8f, 0.5f};
+	const eos::math::Vec3f lightToward = eos::math::normalize(light.direction);
+
+	const eos::render::ShadowCascades without = eos::render::computeShadowCascades(camera, light, 1.0f, 4, 1024);
+	const eos::render::ShadowCascade& cascade = without.cascades[0];
+	const eos::math::Vec3f casterCenter = cascade.center + lightToward * (cascade.radius + 10.0f);
+	const eos::math::AABB caster{
+		casterCenter - eos::math::Vec3f{0.5f, 0.5f, 0.5f},
+		casterCenter + eos::math::Vec3f{0.5f, 0.5f, 0.5f},
+	};
+
+	const eos::render::ShadowCascades withBounds =
+		eos::render::computeShadowCascades(camera, light, 1.0f, 4, 1024, std::span<const eos::math::AABB>(&caster, 1));
+	const eos::math::Vec3f ndc = eos::math::transformPoint(withBounds.cascades[0].lightViewProjection, casterCenter);
+	BOOST_CHECK(ndc.z >= 0.0f && ndc.z <= 1.0f);
+	BOOST_CHECK(withBounds.cascades[0].depthScale < without.cascades[0].depthScale);
+}
+
+BOOST_AUTO_TEST_CASE(packed_view_params_fill_every_cascade) {
+	eos::render::Scene scene;
+	scene.camera.position = {0.0f, 1.0f, 6.0f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.camera.fovYRadians = eos::math::radians(60.0f);
+	scene.camera.ev100 = 14.0f;
+	scene.camera.shadowDistance = 100.0f;
+	scene.lights.keyLight().direction = {0.4f, 0.8f, 0.5f};
+	scene.lights.keyLight().illuminance = 100000.0f;
+	scene.lights.setAmbientFraction(0.05f);
+
+	const eos::render::ShadowCascades cascades =
+		eos::render::computeShadowCascades(scene.camera, scene.lights.keyLight(), 16.0f / 9.0f, 4, 1024);
+	const eos::render::ViewParams params = eos::render::packViewParams(scene, cascades, 1920, 1080);
+
+	BOOST_CHECK_CLOSE(params.shadowParams.x, eos::render::kShadowDepthBiasTexels, 0.001f);
+	BOOST_CHECK_CLOSE(params.shadowParams.y, eos::render::kShadowNormalOffsetTexels, 0.001f);
+	BOOST_CHECK_EQUAL(params.shadowParams.z, 4.0f);
+	BOOST_CHECK_CLOSE(params.shadowParams.w, 1.0f / 1024.0f, 0.001f);
+	for (uint32_t index = 0; index < kShadowCascadeCount; ++index) {
+		BOOST_CHECK(params.cascadeTexelSize[index] > 0.0f);
+		BOOST_CHECK(params.cascadeDepthScale[index] > 0.0f);
+		BOOST_CHECK(std::abs(params.shadowMatrices[index](3, 3)) > 0.0f);
+		if (index > 0) {
+			BOOST_CHECK(params.cascadeSplits[index] > params.cascadeSplits[index - 1]);
+			BOOST_CHECK(params.cascadeTexelSize[index] > params.cascadeTexelSize[index - 1]);
+		}
+	}
+
+	// A partial cascade count repeats the last active split so the shader's
+	// cascadeSplits.w far-distance check stays valid.
+	const eos::render::ShadowCascades two =
+		eos::render::computeShadowCascades(scene.camera, scene.lights.keyLight(), 16.0f / 9.0f, 2, 1024);
+	const eos::render::ViewParams partial = eos::render::packViewParams(scene, two, 1920, 1080);
+	BOOST_CHECK_CLOSE(partial.cascadeSplits.w, partial.cascadeSplits.y, 0.001f);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -73,6 +73,26 @@ namespace {
 	return std::nullopt;
 }
 
+[[nodiscard]] std::optional<ParameterType> parseParameterType(std::string_view text) {
+	if (text == "float")
+		return ParameterType::Float;
+	if (text == "int")
+		return ParameterType::Int;
+	if (text == "uint")
+		return ParameterType::Uint;
+	if (text == "bool")
+		return ParameterType::Bool;
+	if (text == "vec2")
+		return ParameterType::Vec2;
+	if (text == "vec3")
+		return ParameterType::Vec3;
+	if (text == "vec4")
+		return ParameterType::Vec4;
+	if (text == "unknown")
+		return ParameterType::Unknown;
+	return std::nullopt;
+}
+
 [[nodiscard]] std::optional<BlendMode> parseBlendMode(std::string_view text) {
 	if (text == "opaque")
 		return BlendMode::Opaque;
@@ -442,6 +462,18 @@ Result<Library> Library::fromJson(std::string_view json) {
 				parameter.name = getString(parameterObject, "name");
 				parameter.offset = static_cast<uint32_t>(getInt(parameterObject, "offset", 0));
 				parameter.size = static_cast<uint32_t>(getInt(parameterObject, "size", 0));
+				if (const boost::json::value* typeValue = parameterObject.if_contains("type")) {
+					if (!typeValue->is_string())
+						return makeError(
+							"material '" + material.name + "' parameter '" + parameter.name + "' has a non-string type",
+							"eos.material");
+					const auto parsedType = parseParameterType(typeValue->as_string());
+					if (!parsedType)
+						return makeError(
+							"material '" + material.name + "' parameter '" + parameter.name + "' has an unknown type",
+							"eos.material");
+					parameter.type = *parsedType;
+				}
 				if (const boost::json::value* defaultValue = parameterObject.if_contains("default")) {
 					if (defaultValue->is_number()) {
 						parameter.defaultValue.push_back(static_cast<float>(defaultValue->as_double()));
@@ -605,9 +637,31 @@ ParameterBlock::ParameterBlock(const MaterialDesc& material)
 		size = std::max(size, static_cast<size_t>(parameter.offset) + parameter.size);
 	bytes_.resize(size, std::byte{0});
 	for (const ParameterDesc& parameter : material.parameters) {
-		const size_t bytes = std::min<size_t>(parameter.defaultValue.size() * sizeof(float), parameter.size);
-		if (bytes != 0) {
-			std::memcpy(bytes_.data() + parameter.offset, parameter.defaultValue.data(), bytes);
+		const size_t componentCount =
+			std::min<size_t>(parameter.defaultValue.size(), static_cast<size_t>(parameter.size) / sizeof(float));
+		for (size_t index = 0; index < componentCount; ++index) {
+			const float value = parameter.defaultValue[index];
+			void* destination = bytes_.data() + parameter.offset + index * sizeof(float);
+			switch (parameter.type) {
+			case ParameterType::Int: {
+				const int32_t typed = static_cast<int32_t>(value);
+				std::memcpy(destination, &typed, sizeof(typed));
+				break;
+			}
+			case ParameterType::Uint: {
+				const uint32_t typed = value < 0.0f ? 0u : static_cast<uint32_t>(value);
+				std::memcpy(destination, &typed, sizeof(typed));
+				break;
+			}
+			case ParameterType::Bool: {
+				const uint32_t typed = value != 0.0f ? 1u : 0u;
+				std::memcpy(destination, &typed, sizeof(typed));
+				break;
+			}
+			default:
+				std::memcpy(destination, &value, sizeof(value));
+				break;
+			}
 		}
 	}
 }

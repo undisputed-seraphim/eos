@@ -1,6 +1,12 @@
-eos_add_shader_pack(lit_default
+eos_add_shader_pack(lit_pbcel
   SOURCE "${CMAKE_SOURCE_DIR}/materials/default.slang"
-  VARIANTS 2
+  VARIANTS 1
+  PASS_NAME main
+  PASS_KIND forward
+  INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
+eos_add_shader_pack(lit_unlit
+  SOURCE "${CMAKE_SOURCE_DIR}/materials/unlit.slang"
+  VARIANTS 1
   PASS_NAME main
   PASS_KIND forward
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
@@ -43,7 +49,8 @@ add_library(eos_lit_cube_content STATIC
 eos_target_defaults(eos_lit_cube_content)
 target_include_directories(eos_lit_cube_content PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}"
-  "${EOS_SHADER_lit_default_OUT_DIR}"
+  "${EOS_SHADER_lit_pbcel_OUT_DIR}"
+  "${EOS_SHADER_lit_unlit_OUT_DIR}"
   "${EOS_SHADER_lit_output_OUT_DIR}"
   "${EOS_SHADER_lit_prepass_OUT_DIR}"
   "${EOS_SHADER_lit_shadow_OUT_DIR}"
@@ -52,7 +59,8 @@ target_include_directories(eos_lit_cube_content PUBLIC
 target_link_libraries(eos_lit_cube_content PUBLIC
   eos::render)
 add_dependencies(eos_lit_cube_content
-  eos_shader_pack_lit_default
+  eos_shader_pack_lit_pbcel
+  eos_shader_pack_lit_unlit
   eos_shader_pack_lit_output
   eos_shader_pack_lit_prepass
   eos_shader_pack_lit_shadow
@@ -77,7 +85,8 @@ if(EOS_BUILD_WINDOWED)
     eos::sdl3
     eos::sample::common)
   target_compile_definitions(eos_lit_cube PRIVATE
-    EOS_MATERIAL_JSON="${EOS_SHADER_lit_default_OUT_DIR}/lit_default.json"
+    EOS_MATERIAL_JSON="${EOS_SHADER_lit_pbcel_OUT_DIR}/lit_pbcel.json"
+    EOS_UNLIT_MATERIAL_JSON="${EOS_SHADER_lit_unlit_OUT_DIR}/lit_unlit.json"
     EOS_FLAT_MATERIAL_JSON="${EOS_SHADER_lit_flat_OUT_DIR}/lit_flat.json")
 
   if(EMSCRIPTEN)

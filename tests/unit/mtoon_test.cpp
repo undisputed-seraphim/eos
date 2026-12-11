@@ -1,5 +1,8 @@
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
+#include <cmath>
+
 #include "eos/render/mtoon_reference.h"
 
 namespace {
@@ -22,6 +25,49 @@ BOOST_AUTO_TEST_CASE(shading_uses_signed_ndl_and_width) {
 
 	// toony=0.5 gives a feathered band from -0.5 to +0.5.
 	BOOST_CHECK_CLOSE(eos::render::mtoonShading(0.25f, 1.0f, 0.0f, 0.5f), 0.75f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(shadow_mask_applies_after_width_operator) {
+	// A cast shadow must reach the full shade colour at every toony value.
+	// This is the case the old ndl*shadow formula missed: shadow=0 returned 0.5
+	// for feathered toony and stayed fully lit at toony=1.
+	for (const float toony : {0.0f, 0.5f, 0.9f, 1.0f}) {
+		BOOST_CHECK_SMALL(eos::render::mtoonShading(0.3f, 0.0f, 0.0f, toony), 1.0e-6f);
+		BOOST_CHECK_SMALL(eos::render::mtoonShading(0.8f, 0.0f, 0.0f, toony), 1.0e-6f);
+		BOOST_CHECK_SMALL(eos::render::mtoonShading(-0.3f, 0.0f, 0.25f, toony), 1.0e-6f);
+	}
+
+	// A fully lit mask keeps the width result.
+	BOOST_CHECK_CLOSE(eos::render::mtoonShading(0.3f, 1.0f, 0.0f, 0.5f), 0.8f, 0.001f);
+	BOOST_CHECK_CLOSE(eos::render::mtoonShading(0.3f, 1.0f, 0.0f, 1.0f), 1.0f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(matches_three_vrm_get_shading) {
+	// Port of three-vrm's getShading() with a non-zero-width guard, kept here
+	// so the reference is anchored to the spec rather than to the shader.
+	const auto threeVrm = [](float dotNL, float shadow, float shift, float toony) {
+		float shading = dotNL + shift;
+		const float a = -1.0f + toony;
+		const float b = 1.0f - toony;
+		if (std::abs(b - a) < 1.0e-5f)
+			shading = shading >= a ? 1.0f : 0.0f;
+		else
+			shading = std::clamp((shading - a) / (b - a), 0.0f, 1.0f);
+		return shading * shadow;
+	};
+
+	for (const float toony : {0.0f, 0.2f, 0.5f, 0.8f}) {
+		for (const float shadow : {0.0f, 0.5f, 1.0f}) {
+			for (const float shift : {-0.25f, 0.0f, 0.25f}) {
+				for (const float ndl : {-0.6f, -0.1f, 0.1f, 0.6f}) {
+					BOOST_CHECK_CLOSE(
+						eos::render::mtoonShading(ndl, shadow, shift, toony),
+						threeVrm(ndl, shadow, shift, toony),
+						0.001f);
+				}
+			}
+		}
+	}
 }
 
 BOOST_AUTO_TEST_CASE(diffuse_mixes_shade_and_base) {

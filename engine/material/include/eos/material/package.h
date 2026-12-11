@@ -59,7 +59,7 @@ struct ShadowState {
 };
 
 struct RenderState {
-	uint32_t queue = 0;
+	uint32_t queue = 2000;
 	uint32_t priority = 0;
 	wgpu::CullMode cull = wgpu::CullMode::Back;
 	bool depthTest = true;
@@ -85,12 +85,24 @@ struct BindingDesc {
 	std::string semantic;
 };
 
+enum class ParameterType {
+	Unknown,
+	Float,
+	Int,
+	Uint,
+	Bool,
+	Vec2,
+	Vec3,
+	Vec4,
+};
+
 struct ParameterDesc {
 	std::string name;
 	uint32_t offset = 0;
 	uint32_t size = 0;
 	// Values emitted by the material source; empty means zero-initialised.
 	std::vector<float> defaultValue;
+	ParameterType type = ParameterType::Unknown;
 };
 
 struct OverrideDesc {

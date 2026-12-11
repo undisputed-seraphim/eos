@@ -13,10 +13,9 @@ inline constexpr uint32_t kVertexFragmentStage =
 inline constexpr uint32_t kFragmentStage = static_cast<uint32_t>(wgpu::ShaderStage::Fragment);
 
 // Engine-owned group 0 for forward/prepass pipelines: the view uniform plus the
-// CSM depth array and its comparison sampler. Group 0 is per-pass; shadow
-// pipelines use a smaller ShadowView block at the same binding. Materials may
-// use a subset of these bindings, but cannot change their kind, size or
-// visibility.
+// CSM depth array and its comparison sampler. Shadow pipelines use the same
+// layout but bind a smaller ShadowView block at binding 3. Materials may use a
+// subset of these bindings, but cannot change their kind, size or visibility.
 inline constexpr std::array<eos::material::LayoutBinding, 4> kEngineGroup0Bindings{{
 	{
 		.binding = 0,

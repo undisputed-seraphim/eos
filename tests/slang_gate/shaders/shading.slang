@@ -97,7 +97,7 @@ float4 fsMain(VertexOut input) : SV_Target {
     float4 tex = albedoTex.Sample(albedoSampler, input.uv);
     float3 n = normalize(float3(input.uv * 2.0 - 1.0, 1.0));
 
-#if EOS_MODEL == 0
+#if EOS_GATE_MODEL == 0
     CelModel model;
 #else
     PbrModel model;
@@ -111,7 +111,7 @@ float4 fsMain(VertexOut input) : SV_Target {
 
 // Second generic entry point, specialized through slangc's -specialize path.
 // This exercises the mechanism the material compiler will use for variants,
-// separate from the EOS_MODEL preprocessor selection above.
+// separate from the EOS_GATE_MODEL preprocessor selection above.
 interface IScalarModel {
     float3 apply(float3 n);
 };

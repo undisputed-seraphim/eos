@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import time
+from itertools import product
 from pathlib import Path
 
 RAW_DELIMITER = "EOSMATERIALJSON"
@@ -50,12 +51,13 @@ def entry_point(reflection: dict) -> dict:
 def compile_stage(
     args: argparse.Namespace,
     pass_name: str,
-    variant: int,
+    key: int,
     entry: str,
     stage: str,
     out_dir: Path,
+    defines: list[str],
 ) -> tuple[str, dict]:
-    stem = f"{args.name}.{pass_name}.{variant}.{stage}"
+    stem = f"{args.name}.{pass_name}.{key}.{stage}"
     wgsl_path = out_dir / f"{stem}.wgsl"
     reflection_path = out_dir / f"{stem}.json"
     command = [
@@ -71,12 +73,18 @@ def compile_stage(
         str(wgsl_path),
         "-reflection-json",
         str(reflection_path),
-        f"-DEOS_MODEL={variant}",
     ]
+    merged_defines = {name: "0" for name in VARIANT_DEFINES.values()}
+    for define in defines:
+        name, _, value = define.partition("=")
+        merged_defines[name] = value or "1"
+    for define in args.defines:
+        name, _, value = define.partition("=")
+        merged_defines[name] = value or "1"
+    for name, value in merged_defines.items():
+        command.append(f"-D{name}={value}")
     for include in args.includes:
         command += ["-I", include]
-    for define in args.defines:
-        command.append(f"-D{define}")
     run(command)
 
     raw = wgsl_path.read_text(encoding="utf-8")
@@ -228,7 +236,7 @@ def collect_bindings(reflection: dict, stage_flag: int, wgsl: str) -> dict[tuple
 
 
 def read_render_state(entry: dict) -> dict:
-    queue = attribute(entry, "eosQueue") or [0]
+    queue = attribute(entry, "eosQueue") or [2000]
     priority = attribute(entry, "eosPriority") or [0]
     cull = attribute(entry, "eosCull") or ["back"]
     cull_value = str(cull[0]).lower()
@@ -250,6 +258,81 @@ def read_render_state(entry: dict) -> dict:
     }
 
 
+# Feature axes are fixed by the runtime bitmask contract. Shading models are
+# material definitions; these bits only describe mesh/material features.
+VARIANT_BITS = {
+    "skinning": 0,
+    "morph": 1,
+    "alphaMask": 2,
+    "shadowReceive": 3,
+}
+VARIANT_DEFINES = {
+    "skinning": "EOS_SKINNING",
+    "morph": "EOS_MORPH",
+    "alphaMask": "EOS_ALPHA_MASK",
+    "shadowReceive": "EOS_SHADOW_RECEIVE",
+}
+
+
+def declared_axes(vertex_reflection: dict) -> list[str]:
+    entry = entry_point(vertex_reflection)
+    axes: list[str] = []
+    for value in attribute(entry, "eosVariants") or []:
+        for name in str(value).split(","):
+            name = name.strip()
+            if not name:
+                continue
+            if name not in VARIANT_BITS:
+                raise MatcError(f"unknown eosVariants axis: {name}")
+            if name not in axes:
+                axes.append(name)
+    axes.sort(key=lambda name: VARIANT_BITS[name])
+    return axes
+
+
+def variant_combinations(axes: list[str]) -> list[tuple[int, list[str]]]:
+    if not axes:
+        return [(0, [])]
+    result: list[tuple[int, list[str]]] = []
+    for values in product([0, 1], repeat=len(axes)):
+        key = sum(
+            1 << VARIANT_BITS[axis]
+            for axis, value in zip(axes, values)
+            if value
+        )
+        defines = [
+            f"{VARIANT_DEFINES[axis]}={value}"
+            for axis, value in zip(axes, values)
+        ]
+        result.append((key, defines))
+    result.sort(key=lambda item: item[0])
+    return result
+
+
+def parameter_type(type_info: dict) -> str:
+    kind = type_info.get("kind")
+    if kind == "scalar":
+        scalar = type_info.get("scalarType")
+        return {
+            "float16": "float",
+            "float32": "float",
+            "float64": "float",
+            "int8": "int",
+            "int16": "int",
+            "int32": "int",
+            "uint8": "uint",
+            "uint16": "uint",
+            "uint32": "uint",
+            "bool": "bool",
+        }.get(scalar, "unknown")
+    if kind == "vector":
+        count = int(type_info.get("elementCount", 0))
+        scalar = type_info.get("elementType", {}).get("scalarType")
+        if scalar in ("float16", "float32", "float64") and count in (2, 3, 4):
+            return f"vec{count}"
+    return "unknown"
+
+
 def collect_parameters(reflection: dict) -> list[dict]:
     parameters: list[dict] = []
     for parameter in reflection.get("parameters", []):
@@ -267,6 +350,7 @@ def collect_parameters(reflection: dict) -> list[dict]:
                 "name": field.get("name", ""),
                 "offset": int(field_binding.get("offset", 0)),
                 "size": int(field_binding.get("size", 0)),
+                "type": parameter_type(field.get("type", {})),
             }
             for attrib in field.get("userAttribs", []):
                 attrib_name = attrib.get("name")
@@ -319,7 +403,11 @@ def merge_parameters(target: list, source: list) -> None:
         existing = next((item for item in target if item["name"] == parameter["name"]), None)
         if existing is None:
             target.append(parameter)
-        elif existing["offset"] != parameter["offset"] or existing["size"] != parameter["size"]:
+        elif (
+            existing["offset"] != parameter["offset"]
+            or existing["size"] != parameter["size"]
+            or existing.get("type") != parameter.get("type")
+        ):
             raise MatcError(f"parameter {parameter['name']} differs between stages")
 
 
@@ -399,7 +487,6 @@ def compile_pack(args: argparse.Namespace) -> None:
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    variants = max(1, args.variants)
     specs = pass_specs(args)
     merged_bindings: dict[tuple[int, int], dict] = {}
     parameters: list[dict] = []
@@ -412,16 +499,41 @@ def compile_pack(args: argparse.Namespace) -> None:
         variant_entries: list[dict] = []
         render_state: dict = {}
 
-        for variant in range(variants):
-            vertex_wgsl, vertex_reflection = compile_stage(
-                args, pass_name, variant, vertex_entry, "vertex", out_dir
+        # Probe both stages for declared feature axes. Slang currently reflects
+        # custom user attributes on the fragment entry reliably; the vertex
+        # entry is probed as well so either declaration works.
+        probe_wgsl, probe_reflection = compile_stage(
+            args, pass_name, 0, vertex_entry, "vertex", out_dir, []
+        )
+        probe_fragment_wgsl, probe_fragment_reflection = compile_stage(
+            args, pass_name, 0, fragment_entry, "fragment", out_dir, []
+        )
+        axes = declared_axes(probe_reflection)
+        for axis in declared_axes(probe_fragment_reflection):
+            if axis not in axes:
+                axes.append(axis)
+        axes.sort(key=lambda name: VARIANT_BITS[name])
+        if args.variants > 1 and not axes:
+            raise MatcError(
+                f"pass '{pass_name}' requests --variants {args.variants} without "
+                "declaring [eosVariants(...)]"
             )
-            fragment_wgsl, fragment_reflection = compile_stage(
-                args, pass_name, variant, fragment_entry, "fragment", out_dir
-            )
+        combinations = variant_combinations(axes)
+
+        for key, defines in combinations:
+            if key == 0 and not axes:
+                vertex_wgsl, vertex_reflection = probe_wgsl, probe_reflection
+                fragment_wgsl, fragment_reflection = probe_fragment_wgsl, probe_fragment_reflection
+            else:
+                vertex_wgsl, vertex_reflection = compile_stage(
+                    args, pass_name, key, vertex_entry, "vertex", out_dir, defines
+                )
+                fragment_wgsl, fragment_reflection = compile_stage(
+                    args, pass_name, key, fragment_entry, "fragment", out_dir, defines
+                )
             variant_entries.append(
                 {
-                    "key": variant,
+                    "key": key,
                     "vertexEntry": vertex_entry,
                     "fragmentEntry": fragment_entry,
                     "vertexWgsl": vertex_wgsl,
@@ -445,24 +557,24 @@ def compile_pack(args: argparse.Namespace) -> None:
             merge_overrides(pass_overrides, collect_overrides(fragment_reflection, "fragment", fragment_wgsl))
             for override in pass_overrides:
                 override["pass"] = pass_index
-                override["variant"] = variant
+                override["variant"] = key
                 overrides.append(override)
 
             entry = entry_point(fragment_reflection)
             variant_state = read_render_state(entry)
-            if variant == 0:
+            if key == 0:
                 render_state = variant_state
             elif variant_state != render_state:
                 raise MatcError(
                     f"pass '{pass_name}' render state differs across variants"
                 )
 
-            if pass_kind == "forward" and variant == 0:
+            if pass_kind == "forward" and key == 0:
                 vertex_reflection_entry = entry_point(vertex_reflection)
                 skinned = attribute(vertex_reflection_entry, "eosSkinned") or [0]
-                skinned_state = bool(skinned[0])
+                skinned_state = bool(skinned[0]) or ("skinning" in axes)
 
-            if variant == 0 and (pass_kind == "forward" or pass_index == 0):
+            if key == 0 and (pass_kind == "forward" or pass_index == 0):
                 cast_shadow = attribute(entry, "eosCastShadow") or [1]
                 receive_shadow = attribute(entry, "eosReceiveShadow") or [1]
                 self_shadow = attribute(entry, "eosSelfShadow") or [1]
@@ -506,8 +618,9 @@ def compile_pack(args: argparse.Namespace) -> None:
     write_atomic(json_path, json.dumps(document, indent=2) + "\n")
     header_path = out_dir / f"{args.name}_material.h"
     write_header(header_path, args.name, document)
+    variant_count = sum(len(pass_entry["variants"]) for pass_entry in passes)
     print(
-        f"eos-matc: {args.name}: {variants} variant(s), {len(specs)} pass(es), "
+        f"eos-matc: {args.name}: {variant_count} variant(s), {len(specs)} pass(es), "
         f"{len(bindings)} bindings, {len(parameters)} parameters -> {out_dir}"
     )
 

@@ -24,7 +24,9 @@ constexpr std::string_view kMaterialJson = R"json({
         {"name": "albedoTex", "group": 2, "binding": 1, "kind": "texture", "visibility": 2, "semantic": "white"},
         {"name": "albedoSampler", "group": 2, "binding": 2, "kind": "sampler", "visibility": 2}
       ],
-      "parameters": [{"name": "baseColor", "offset": 0, "size": 16, "default": [0.1, 0.2, 0.3, 1.0]}],
+      "parameters": [
+        {"name": "baseColor", "offset": 0, "size": 16, "type": "vec4", "default": [0.1, 0.2, 0.3, 1.0]}
+      ],
       "overrides": [],
       "passes": [
         {
@@ -292,7 +294,7 @@ BOOST_AUTO_TEST_CASE(defaults_and_missing_pass_kind) {
 	BOOST_REQUIRE(pass != nullptr);
 	BOOST_CHECK(pass->kind == eos::material::PassKind::Forward);
 	BOOST_CHECK(material->findForwardPass() != nullptr);
-	BOOST_CHECK_EQUAL(pass->renderState.queue, 0u);
+	BOOST_CHECK_EQUAL(pass->renderState.queue, 2000u);
 	BOOST_CHECK_EQUAL(pass->renderState.priority, 0u);
 	BOOST_CHECK(pass->renderState.cull == wgpu::CullMode::Back);
 	BOOST_CHECK(pass->renderState.depthTest);
@@ -557,6 +559,8 @@ BOOST_AUTO_TEST_CASE(parameter_block) {
 	BOOST_REQUIRE(library);
 	const eos::material::MaterialDesc* material = library->find("test");
 	BOOST_REQUIRE(material != nullptr);
+	BOOST_REQUIRE_EQUAL(material->parameters.size(), 1u);
+	BOOST_CHECK(material->parameters[0].type == eos::material::ParameterType::Vec4);
 
 	eos::material::ParameterBlock block(*material);
 	BOOST_CHECK_EQUAL(block.bytes().size(), 16u);
@@ -618,6 +622,54 @@ BOOST_AUTO_TEST_CASE(applies_generic_material_parameters_and_defaults) {
 	eos::render::MaterialParameterList unknown;
 	unknown.set("missing", 1.0f);
 	BOOST_CHECK(!eos::render::applyMaterialParameters(unknown.span(), block));
+}
+
+BOOST_AUTO_TEST_CASE(parameter_types_convert_int_to_float_and_reject_mismatches) {
+	eos::material::MaterialDesc description;
+	description.name = "typed";
+	description.parameters = {
+		{.name = "rampSteps", .offset = 0, .size = 4, .defaultValue = {}, .type = eos::material::ParameterType::Float},
+		{.name = "count", .offset = 4, .size = 4, .defaultValue = {}, .type = eos::material::ParameterType::Int},
+		{.name = "tint", .offset = 8, .size = 16, .defaultValue = {}, .type = eos::material::ParameterType::Vec4},
+	};
+
+	eos::material::ParameterBlock block(description);
+	eos::render::MaterialParameterList values;
+	values.set("rampSteps", 3);
+	values.set("count", 7);
+	values.set("tint", eos::math::Vec4f{0.25f, 0.5f, 0.75f, 1.0f});
+	BOOST_REQUIRE(eos::render::applyMaterialParameters(values.span(), block));
+
+	float rampSteps = 0.0f;
+	int32_t count = 0;
+	eos::math::Vec4f tint{};
+	std::memcpy(&rampSteps, block.bytes().data() + 0, sizeof(rampSteps));
+	std::memcpy(&count, block.bytes().data() + 4, sizeof(count));
+	std::memcpy(&tint, block.bytes().data() + 8, sizeof(tint));
+	BOOST_CHECK_CLOSE(rampSteps, 3.0f, 0.001f);
+	BOOST_CHECK_EQUAL(count, 7);
+	BOOST_CHECK((tint == eos::math::Vec4f{0.25f, 0.5f, 0.75f, 1.0f}));
+
+	// A vector written into a float parameter is rejected rather than copied
+	// as an arbitrary byte pattern.
+	eos::render::MaterialParameterList mismatch;
+	mismatch.set("rampSteps", eos::math::Vec4f{1.0f, 2.0f, 3.0f, 4.0f});
+	BOOST_CHECK(!eos::render::applyMaterialParameters(mismatch.span(), block));
+
+	// Defaults are encoded with the declared scalar type, not as raw floats.
+	eos::material::MaterialDesc defaults;
+	defaults.name = "typed-defaults";
+	defaults.parameters = {
+		{.name = "count", .offset = 0, .size = 4, .defaultValue = {3.0f}, .type = eos::material::ParameterType::Int},
+		{.name = "flag", .offset = 4, .size = 4, .defaultValue = {1.0f}, .type = eos::material::ParameterType::Bool},
+	};
+	eos::material::ParameterBlock defaultBlock(defaults);
+	int32_t defaultCount = 0;
+	uint32_t defaultFlag = 0;
+	std::memcpy(&defaultCount, defaultBlock.bytes().data() + 0, sizeof(defaultCount));
+	std::memcpy(&defaultFlag, defaultBlock.bytes().data() + 4, sizeof(defaultFlag));
+	BOOST_CHECK_EQUAL(defaultCount, 3);
+	BOOST_CHECK_EQUAL(defaultFlag, 1u);
 }
 
 BOOST_AUTO_TEST_CASE(parses_multi_pass_overrides) {

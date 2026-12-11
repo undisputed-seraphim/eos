@@ -7,7 +7,7 @@ if(NOT EMSCRIPTEN)
     eos::sample::common)
   target_compile_definitions(eos_gltf_viewer_headless PRIVATE
     EOS_DEFAULT_MODEL="${CMAKE_SOURCE_DIR}/tests/assets/DamagedHelmet/DamagedHelmet.gltf"
-    EOS_MATERIAL_JSON="${CMAKE_BINARY_DIR}/samples/01_lit_cube/shaders/lit_default/lit_default.json")
+    EOS_MATERIAL_JSON="${CMAKE_BINARY_DIR}/samples/01_lit_cube/shaders/lit_pbcel/lit_pbcel.json")
 endif()
 
 if(EOS_BUILD_WINDOWED)
@@ -22,7 +22,7 @@ if(EOS_BUILD_WINDOWED)
     eos::sample::common)
   target_compile_definitions(eos_gltf_viewer PRIVATE
     EOS_DEFAULT_MODEL="${CMAKE_SOURCE_DIR}/tests/assets/DamagedHelmet/DamagedHelmet.gltf"
-    EOS_MATERIAL_JSON="${CMAKE_BINARY_DIR}/samples/01_lit_cube/shaders/lit_default/lit_default.json"
+    EOS_MATERIAL_JSON="${CMAKE_BINARY_DIR}/samples/01_lit_cube/shaders/lit_pbcel/lit_pbcel.json"
     EOS_FLAT_MATERIAL_JSON="${CMAKE_BINARY_DIR}/samples/01_lit_cube/shaders/lit_flat/lit_flat.json")
 
   if(EMSCRIPTEN)

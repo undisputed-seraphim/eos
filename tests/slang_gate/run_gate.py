@@ -80,7 +80,7 @@ def compile_specialized(
             "fragment",
             "-specialize",
             type_name,
-            "-DEOS_MODEL=0",
+            "-DEOS_GATE_MODEL=0",
             "-o",
             path,
         ]
@@ -117,7 +117,7 @@ def compile_entry(
             wgsl_path,
             "-reflection-json",
             reflection_path,
-            f"-DEOS_MODEL={model}",
+            f"-DEOS_GATE_MODEL={model}",
         ]
     )
     # Tint is the same validator/front-end Chrome uses.
