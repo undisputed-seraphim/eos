@@ -34,6 +34,7 @@ struct Options {
 	bool mtoonCards = false;
 	bool mtoonNormalized = false;
 	bool shadows = false;
+	bool shadowsLow = false;
 	bool outlineWorld = false;
 	bool outlineScreen = false;
 	bool outlineLit = false;
@@ -88,6 +89,8 @@ bool parseArgs(int argc, char** argv, Options& options) {
 			options.mtoonNormalized = true;
 		} else if (arg == "--shadows") {
 			options.shadows = true;
+		} else if (arg == "--shadows-low") {
+			options.shadowsLow = true;
 		} else if (arg == "--outline-world") {
 			options.outlineWorld = true;
 		} else if (arg == "--outline-screen") {
@@ -128,7 +131,7 @@ int main(int argc, char** argv) {
 			"usage: eos_lit_cube_headless [--output FILE] [--width N] [--height N] "
 			"[--variant N] [--tonemap N] [--gain F] [--multi-material] "
 			"[--multi-definition] [--mtoon-cards] [--mtoon-normalized] [--shadows] "
-			"[--outline-world] [--outline-screen] [--outline-lit] [--edges] [--eyebrow] "
+			"[--shadows-low] [--outline-world] [--outline-screen] [--outline-lit] [--edges] [--eyebrow] "
 			"[--illuminance F] [--ambient-fraction F] [--reload-material-path FILE]\n");
 		return 2;
 	}
@@ -197,7 +200,7 @@ int main(int argc, char** argv) {
 	}
 
 	eos::render::Scene scene;
-	if (options.shadows) {
+	if (options.shadows || options.shadowsLow) {
 		auto quad = eos::samples::makeQuadMesh();
 		auto quadMesh = renderer.addMesh(quad.vertices, quad.indices);
 		if (!quadMesh) {
@@ -209,6 +212,11 @@ int main(int argc, char** argv) {
 		ground.definition = "lit_pbcel";
 		ground.baseColor = {0.6f, 0.6f, 0.65f, 1.0f};
 		ground.castShadow = false;
+		eos::samples::ToonSettings groundSettings;
+		groundSettings.shadingToony = options.shadowsLow ? 0.0f : 1.0f;
+		auto groundParameters = eos::samples::toonParameters(groundSettings);
+		if (options.shadowsLow)
+			ground.parameters = groundParameters.span();
 		auto groundMaterial = renderer.addMaterial(ground);
 		if (!groundMaterial) {
 			std::fprintf(stderr, "ground material setup failed: %s\n", groundMaterial.error().message.c_str());
@@ -263,7 +271,8 @@ int main(int argc, char** argv) {
 			groundMaterial->index,
 			casterMaterial->index,
 			alphaCasterMaterial->index,
-			blendedMaterial->index);
+			blendedMaterial->index,
+			options.shadowsLow);
 	} else if (options.outlineWorld || options.outlineScreen) {
 		auto sphere = eos::samples::makeSphereMesh();
 		auto sphereMesh = eos::samples::addSampleMesh(renderer, sphere);

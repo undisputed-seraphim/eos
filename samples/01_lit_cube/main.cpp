@@ -63,6 +63,9 @@ EM_JS(int, eos_mtoon_cards_param, (),
 EM_JS(int, eos_shadows_param, (),
       { return new URLSearchParams(location.search).has('shadows') ? 1 : 0; });
 
+EM_JS(int, eos_shadows_low_param, (),
+      { return new URLSearchParams(location.search).has('shadows_low') ? 1 : 0; });
+
 EM_JS(int, eos_outline_world_param, (),
       { return new URLSearchParams(location.search).has('outline_world') ? 1 : 0; });
 
@@ -221,6 +224,7 @@ public:
 			const bool multiDefinition = eos_multi_definition_param() != 0;
 			const bool mtoonCards = eos_mtoon_cards_param() != 0;
 			const bool shadows = eos_shadows_param() != 0;
+			const bool shadowsLow = eos_shadows_low_param() != 0;
 			const bool outlineWorld = eos_outline_world_param() != 0;
 			const bool outlineScreen = eos_outline_screen_param() != 0;
 			const bool outlineLit = eos_outline_lit_param() != 0;
@@ -234,6 +238,7 @@ public:
 			const bool multiDefinition = false;
 			const bool mtoonCards = false;
 			const bool shadows = false;
+			const bool shadowsLow = false;
 			const bool outlineWorld = false;
 			const bool outlineScreen = false;
 			const bool outlineLit = false;
@@ -254,7 +259,7 @@ public:
 				return SDL_APP_FAILURE;
 			}
 
-			if (shadows) {
+			if (shadows || shadowsLow) {
 				auto quad = eos::samples::makeQuadMesh();
 				auto quadMesh = renderer_.addMesh(quad.vertices, quad.indices);
 				if (!quadMesh) {
@@ -266,6 +271,11 @@ public:
 				ground.definition = "lit_pbcel";
 				ground.baseColor = {0.6f, 0.6f, 0.65f, 1.0f};
 				ground.castShadow = false;
+				eos::samples::ToonSettings groundSettings;
+				groundSettings.shadingToony = shadowsLow ? 0.0f : 1.0f;
+				auto groundParameters = eos::samples::toonParameters(groundSettings);
+				if (shadowsLow)
+					ground.parameters = groundParameters.span();
 				auto groundMaterial = renderer_.addMaterial(ground);
 				if (!groundMaterial) {
 					std::fprintf(stderr, "ground material setup failed: %s\n", groundMaterial.error().message.c_str());
@@ -321,7 +331,8 @@ public:
 					groundMaterial->index,
 					casterMaterial->index,
 					alphaCasterMaterial->index,
-					blendedMaterial->index);
+					blendedMaterial->index,
+					shadowsLow);
 			} else if (outlineWorld || outlineScreen) {
 				auto sphere = eos::samples::makeSphereMesh();
 				auto sphereMesh = eos::samples::addSampleMesh(renderer_, sphere);

@@ -509,15 +509,18 @@ void configureShadowScene(
 	uint32_t groundMaterial,
 	uint32_t cubeMaterial,
 	uint32_t alphaMaterial,
-	uint32_t blendedMaterial) {
+	uint32_t blendedMaterial,
+	bool lowSun) {
 	scene.clear();
 	scene.camera.position = {4.2f, 4.0f, 6.0f};
 	scene.camera.target = {0.0f, 0.2f, 0.0f};
 	scene.camera.fovYRadians = eos::math::radians(45.0f);
 	scene.camera.ev100 = 14.0f;
-	// Low sun: long shadows across the ground expose the grazing-angle receiver
-	// bias and the cascade depth range.
-	scene.lights.keyLight().direction = {0.88f, 0.18f, 0.44f};
+	// The default scene keeps a mid-height sun so the ground receiver stays in
+	// the lit band and cast shadows are visible. The low-sun variant is for the
+	// grazing-angle receiver-bias and cascade-depth probe.
+	scene.lights.keyLight().direction =
+		lowSun ? eos::math::Vec3f{0.88f, 0.18f, 0.44f} : eos::math::Vec3f{0.45f, 0.8f, 0.45f};
 	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
 	scene.lights.keyLight().illuminance = 100000.0f;
 

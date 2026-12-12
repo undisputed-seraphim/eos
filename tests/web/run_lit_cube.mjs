@@ -21,6 +21,7 @@ function parseArgs() {
     multiDefinition: false,
     mtoon: false,
     shadows: false,
+    shadowsLow: false,
     outlineWorld: false,
     outlineScreen: false,
     outlineLit: false,
@@ -41,6 +42,7 @@ function parseArgs() {
     else if (argv[i] === '--multi-definition') args.multiDefinition = true;
     else if (argv[i] === '--mtoon') args.mtoon = true;
     else if (argv[i] === '--shadows') args.shadows = true;
+    else if (argv[i] === '--shadows-low') args.shadowsLow = true;
     else if (argv[i] === '--outline-world') args.outlineWorld = true;
     else if (argv[i] === '--outline-screen') args.outlineScreen = true;
     else if (argv[i] === '--outline-lit') args.outlineLit = true;
@@ -53,7 +55,7 @@ function parseArgs() {
     throw new Error(
       'usage: run_lit_cube.mjs --app FILE --root DIR --imgdiff FILE --golden FILE ' +
         '[--variant N] [--gain F] [--tonemap N] [--multi-material] ' +
-        '[--multi-definition] [--mtoon] [--shadows] [--outline-world] ' +
+        '[--multi-definition] [--mtoon] [--shadows] [--shadows-low] [--outline-world] ' +
         '[--outline-screen] [--outline-lit] [--edges] [--eyebrow] [--update-golden]'
     );
   }
@@ -98,6 +100,7 @@ async function main() {
     if (args.multiDefinition) query.set('multi_definition', '1');
     if (args.mtoon) query.set('mtoon', '1');
     if (args.shadows) query.set('shadows', '1');
+    if (args.shadowsLow) query.set('shadows_low', '1');
     if (args.outlineWorld) query.set('outline_world', '1');
     if (args.outlineScreen) query.set('outline_screen', '1');
     if (args.outlineLit) query.set('outline_lit', '1');

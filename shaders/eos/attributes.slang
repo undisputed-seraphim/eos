@@ -36,6 +36,13 @@ struct eosPassState {
     string value;
 };
 
+// Names the material parameter that enables a pass at runtime.
+[__AttributeUsage(_AttributeTargets.Var)]
+struct eosPassEnable {
+    string pass;
+    string parameter;
+};
+
 // Material-level shadow flags: cast, receive, self.
 [__AttributeUsage(_AttributeTargets.Var)]
 struct eosShadow {

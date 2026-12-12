@@ -3,11 +3,14 @@
 #include <cmath>
 
 #include "eos/core/math.h"
+#include "eos/render/renderer.h"
 #include "eos/render/scene.h"
 
 namespace {
 
 using eos::Entity;
+using eos::render::ForwardSortKey;
+using eos::render::forwardSortLess;
 using eos::render::opaqueLess;
 using eos::render::SortKey;
 using eos::render::transparentLess;
@@ -186,6 +189,30 @@ BOOST_AUTO_TEST_CASE(transparent_sort_ordering) {
 	BOOST_CHECK(transparentLess(key(0, 0, 1, 100.0f, 0, 0), key(0, 0, 2, 100.0f, 0, 0)));
 	BOOST_CHECK(transparentLess(key(0, 0, 0, 100.0f, 1, 0), key(0, 0, 0, 100.0f, 2, 0)));
 	BOOST_CHECK(transparentLess(key(0, 0, 0, 100.0f, 1, 1), key(0, 0, 0, 100.0f, 1, 2)));
+}
+
+BOOST_AUTO_TEST_CASE(forward_sort_keeps_item_queues_and_interleaves_outlines) {
+	const auto key =
+		[](uint32_t queue, uint32_t priority, float depth, uint32_t item, uint32_t pass, bool transparent) {
+			return ForwardSortKey{queue, priority, depth, item, pass, transparent};
+		};
+
+	// Authored transparent queue offsets are not flattened to 3000.
+	BOOST_CHECK(forwardSortLess(key(2990, 0, 10.0f, 1, 0, true), key(3000, 0, 10.0f, 2, 0, true)));
+	BOOST_CHECK(forwardSortLess(key(3000, 0, 10.0f, 2, 0, true), key(3100, 0, 10.0f, 3, 0, true)));
+
+	// Per-renderable overrides move a draw across queues.
+	BOOST_CHECK(forwardSortLess(key(2100, 0, 10.0f, 1, 0, false), key(2000, 0, 10.0f, 2, 0, false)) == false);
+	BOOST_CHECK(forwardSortLess(key(2000, 0, 10.0f, 2, 0, false), key(2100, 0, 10.0f, 1, 0, false)));
+
+	// Transparent order is back-to-front, then item, then pass. An object's
+	// outline follows its own surface.
+	BOOST_CHECK(forwardSortLess(key(3000, 0, 20.0f, 1, 0, true), key(3000, 0, 10.0f, 2, 0, true)));
+	BOOST_CHECK(forwardSortLess(key(3000, 0, 10.0f, 1, 0, true), key(3000, 0, 10.0f, 1, 1, true)));
+	BOOST_CHECK(forwardSortLess(key(3000, 0, 10.0f, 1, 1, true), key(3000, 0, 10.0f, 2, 0, true)));
+
+	// Opaque stays ahead of transparent at the same queue.
+	BOOST_CHECK(forwardSortLess(key(3000, 0, 10.0f, 1, 0, false), key(3000, 0, 20.0f, 2, 0, true)));
 }
 
 BOOST_AUTO_TEST_CASE(scene_builds_visible_items) {

@@ -149,6 +149,8 @@ struct VariantDesc {
 struct PassDesc {
 	std::string name = "main";
 	PassKind kind = PassKind::Forward;
+	// Optional material parameter that enables this pass at runtime.
+	std::string enableParameter;
 	RenderState renderState;
 	std::vector<VariantDesc> variants;
 

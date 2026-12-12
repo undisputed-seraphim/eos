@@ -352,6 +352,7 @@ Result<Library> Library::fromJson(std::string_view json) {
 						"material '" + material.name + "' has duplicate pass name '" + pass.name + "'", "eos.material");
 				}
 				pass.kind = PassKind::Forward;
+				pass.enableParameter = getString(passObject, "enableParameter");
 				const std::string passContext = "material '" + material.name + "' pass '" + pass.name + "'";
 				if (auto result = parseOptionalEnum(passObject, "kind", passContext, pass.kind, parsePassKind); !result)
 					return makeError(result.error().message, result.error().code);

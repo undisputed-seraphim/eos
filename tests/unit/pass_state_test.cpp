@@ -21,6 +21,7 @@ BOOST_AUTO_TEST_CASE(eyebrow_stencil_authoring_roundtrips) {
 	const eos::material::PassDesc* outline = material->findPass(eos::material::PassKind::Outline);
 	BOOST_REQUIRE(outline != nullptr);
 	BOOST_CHECK_EQUAL(outline->renderState.queue, 2450u);
+	BOOST_CHECK_EQUAL(outline->enableParameter, "outlineWidth");
 	BOOST_CHECK(outline->renderState.cull == wgpu::CullMode::Front);
 	BOOST_CHECK(outline->renderState.depthTest);
 	BOOST_CHECK(outline->renderState.depthWrite);

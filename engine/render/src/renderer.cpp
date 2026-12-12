@@ -211,12 +211,22 @@ createBuffer(const wgpu::Device& device, uint64_t size, wgpu::BufferUsage usage,
 	return buffer;
 }
 
-[[nodiscard]] bool isQualcommAdapter(const eos::gpu::Capabilities& capabilities) {
+[[nodiscard]] bool isQualcomm24BitDepthPath(const eos::gpu::Capabilities& capabilities) {
+	// Native D3D12 keys on the ACPI vendor id Dawn uses for its own Qualcomm
+	// workaround. Android Vulkan reports 0x5143 for Adreno but keeps the
+	// 32-bit path. The web backend does not reliably report a backend type, so
+	// it keys on the vendor string instead.
+	if (capabilities.backend == wgpu::BackendType::D3D12)
+		return capabilities.adapterVendorID == 0x4D4F4351;
+	const bool webBackend =
+		capabilities.backend == wgpu::BackendType::Undefined || capabilities.backend == wgpu::BackendType::WebGPU;
+	if (!webBackend)
+		return false;
 	std::string vendor = capabilities.adapterVendor;
 	std::transform(vendor.begin(), vendor.end(), vendor.begin(), [](unsigned char c) {
 		return static_cast<char>(std::tolower(c));
 	});
-	return capabilities.adapterVendorID == 0x5143 || vendor.find("qualcomm") != std::string::npos;
+	return vendor.find("qualcomm") != std::string::npos;
 }
 
 [[nodiscard]] bool isDefaultStencil(const eos::material::StencilState& stencil) noexcept {
@@ -346,10 +356,27 @@ wgpu::CullMode resolvePassCull(bool doubleSided, eos::material::PassKind kind, w
 	return wgpu::CullMode::None;
 }
 
+bool forwardSortLess(const ForwardSortKey& a, const ForwardSortKey& b) noexcept {
+	if (a.queue != b.queue)
+		return a.queue < b.queue;
+	if (a.priority != b.priority)
+		return a.priority > b.priority;
+	if (a.transparent != b.transparent)
+		return !a.transparent;
+	if (a.transparent) {
+		if (a.depth != b.depth)
+			return a.depth > b.depth;
+		if (a.item != b.item)
+			return a.item < b.item;
+		return a.passOrder < b.passOrder;
+	}
+	return false;
+}
+
 wgpu::TextureFormat Renderer::selectForwardDepthStencil(const eos::gpu::Capabilities& capabilities) noexcept {
 	// Qualcomm D3D12 (and the same vendor on the web, where the backend type is
 	// not reliable) uses the portable 24-bit depth-stencil format.
-	if (isQualcommAdapter(capabilities))
+	if (isQualcomm24BitDepthPath(capabilities))
 		return wgpu::TextureFormat::Depth24PlusStencil8;
 	if (capabilities.depth32FloatStencil8)
 		return wgpu::TextureFormat::Depth32FloatStencil8;
@@ -993,6 +1020,21 @@ Renderer::buildDefinition(size_t libraryIndex, const eos::material::MaterialDesc
 			"material '" + description.name + "' declares more than one group-2 uniform buffer", "eos.render");
 	if (description.passes.size() > 16)
 		return makeError("material '" + description.name + "' has too many passes (limit 16)", "eos.render");
+	for (const eos::material::PassDesc& pass : description.passes) {
+		if (pass.enableParameter.empty())
+			continue;
+		const auto parameter =
+			std::find_if(description.parameters.begin(), description.parameters.end(), [&](const auto& candidate) {
+				return candidate.name == pass.enableParameter;
+			});
+		if (parameter == description.parameters.end() || parameter->type != eos::material::ParameterType::Float ||
+			parameter->size < sizeof(float)) {
+			return makeError(
+				"material '" + description.name + "' pass '" + pass.name + "' enable parameter '" +
+					pass.enableParameter + "' must be a reflected float",
+				"eos.render");
+		}
+	}
 
 	for (const eos::material::PassDesc& pass : description.passes) {
 		PassModules modules;
@@ -1479,8 +1521,13 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 		if (parameters.find("selfShadow") != nullptr)
 			(void)parameters.set("selfShadow", shadowFlags.self ? 1.0f : 0.0f);
 		material.parameters = parameters.bytes();
-		material.outlineWidth = materialFloatParameter(material.parameters, *definition.desc, "outlineWidth", 0.0f);
-		material.hasOutline = definition.desc->findPass(eos::material::PassKind::Outline) != nullptr;
+		const eos::material::PassDesc* outlinePass = definition.desc->findPass(eos::material::PassKind::Outline);
+		material.hasOutline = outlinePass != nullptr;
+		if (outlinePass != nullptr) {
+			material.outlineEnableParameter = outlinePass->enableParameter;
+			material.outlineWidth =
+				materialFloatParameter(material.parameters, *definition.desc, material.outlineEnableParameter, 0.0f);
+		}
 	}
 
 	for (const MaterialTexture& texture : desc.textures) {
@@ -1863,12 +1910,26 @@ Renderer::setMaterialParameter(MaterialHandle handle, std::string_view name, con
 	if (static_cast<size_t>(parameter->offset) + bytes->size() > material.parameters.size())
 		return makeError("material parameter '" + std::string(name) + "' exceeds the parameter block", "eos.render");
 	std::memcpy(material.parameters.data() + parameter->offset, bytes->data(), bytes->size());
-	if (name == "outlineWidth" && bytes->size() >= sizeof(float)) {
+	const bool outlineEnable =
+		material.hasOutline && !material.outlineEnableParameter.empty() && name == material.outlineEnableParameter;
+	float previousOutlineWidth = material.outlineWidth;
+	if (outlineEnable && bytes->size() >= sizeof(float)) {
 		float width = 0.0f;
 		std::memcpy(&width, bytes->data(), sizeof(width));
 		material.outlineWidth = width;
 	}
-	return uploadMaterialUniform(material);
+	if (auto result = uploadMaterialUniform(material); !result)
+		return result;
+	if (outlineEnable && previousOutlineWidth <= 0.0f && material.outlineWidth > 0.0f) {
+		return requestColorPassPipeline(
+			material,
+			eos::material::PassKind::Outline,
+			RenderPassType::Forward,
+			wgpu::TextureFormat::RGBA16Float,
+			depthStencilFormat_,
+			4);
+	}
+	return {};
 }
 
 Result<void> Renderer::setMaterialBaseColor(MaterialHandle handle, const eos::math::Vec4f& color) {
@@ -1971,6 +2032,8 @@ Result<void> Renderer::requestMaterialPipeline(MaterialInstance& material) {
 	for (const eos::material::PassKind kind :
 		 {eos::material::PassKind::Outline, eos::material::PassKind::Overlay, eos::material::PassKind::Eyebrow}) {
 		if (passIndex(definition, kind) == UINT32_MAX)
+			continue;
+		if (kind == eos::material::PassKind::Outline && material.outlineWidth <= 0.0f)
 			continue;
 		if (auto result = requestColorPassPipeline(
 				material, kind, RenderPassType::Forward, wgpu::TextureFormat::RGBA16Float, depthStencilFormat_, 4);
@@ -2579,13 +2642,9 @@ void Renderer::sortRenderItems(std::span<const RenderItem> items, const Camera& 
 		renderItems_.push_back(items[entry.index]);
 }
 
-void Renderer::buildBatches() {
+void Renderer::buildBatches(const Camera& camera) {
 	prepassBatches_.clear();
-	forwardOpaqueBatches_.clear();
-	forwardTransparentBatches_.clear();
-	outlineBatches_.clear();
-	overlayBatches_.clear();
-	eyebrowBatches_.clear();
+	forwardDraws_.clear();
 	shadowBatches_.clear();
 
 	const auto addBatches = [&](std::vector<Batch>& out, const auto& eligible) {
@@ -2615,54 +2674,109 @@ void Renderer::buildBatches() {
 	};
 
 	addBatches(prepassBatches_, [](const MaterialInstance& material) { return prepassEligible(material); });
-	addBatches(forwardOpaqueBatches_, [](const MaterialInstance& material) { return !transparent(material); });
-	addBatches(forwardTransparentBatches_, [](const MaterialInstance& material) { return transparent(material); });
-	addBatches(outlineBatches_, [](const MaterialInstance& material) {
-		return material.hasOutline && material.outlineWidth > 0.0f;
-	});
-	addBatches(overlayBatches_, [this](const MaterialInstance& material) {
-		return material.definition < definitions_.size() &&
-			   passIndex(definitions_[material.definition], eos::material::PassKind::Overlay) != UINT32_MAX;
-	});
-	addBatches(eyebrowBatches_, [this](const MaterialInstance& material) {
-		return material.definition < definitions_.size() &&
-			   passIndex(definitions_[material.definition], eos::material::PassKind::Eyebrow) != UINT32_MAX;
-	});
 	addBatches(shadowBatches_, [](const MaterialInstance& material) { return material.castShadow; });
 
-	// One sorted forward draw list. The default pass queues are forward 2000,
-	// outline 2450, overlay/eyebrow 2500 and transparent forward 3000.
-	forwardDraws_.clear();
-	const auto append = [&](std::span<const Batch> batches, eos::material::PassKind kind, bool isTransparent) {
-		for (const Batch& batch : batches) {
-			const MaterialInstance& material = materials_[batch.material];
-			const eos::material::RenderState& state = stateFor(material, kind);
-			// Transparent hulls travel with the transparent bucket rather than
-			// drawing before all blended geometry.
-			const bool transparentDraw =
-				isTransparent || (kind == eos::material::PassKind::Outline && transparent(material));
-			forwardDraws_.push_back({
-				batch,
-				kind,
-				transparentDraw ? 3000u : state.queue,
-				state.priority,
+	const auto sortState = [this](const MaterialInstance& material, eos::material::PassKind kind, bool transparentDraw)
+		-> const eos::material::RenderState& {
+		if (transparentDraw && kind == eos::material::PassKind::Outline)
+			return stateFor(material, eos::material::PassKind::Forward);
+		return stateFor(material, kind);
+	};
+	const auto queueFor = [&sortState](
+							  const RenderItem& item,
+							  const MaterialInstance& material,
+							  eos::material::PassKind kind,
+							  bool transparentDraw) {
+		if (item.queue != UINT32_MAX)
+			return item.queue;
+		const eos::material::RenderState& state = sortState(material, kind, transparentDraw);
+		if (transparentDraw && material.overrideBlend && material.blend != eos::material::BlendMode::Opaque &&
+			state.queue == 2000) {
+			return 3000u;
+		}
+		return state.queue;
+	};
+	const auto priorityFor = [&sortState](
+								 const RenderItem& item,
+								 const MaterialInstance& material,
+								 eos::material::PassKind kind,
+								 bool transparentDraw) {
+		if (item.priority != UINT32_MAX)
+			return item.priority;
+		return sortState(material, kind, transparentDraw).priority;
+	};
+
+	const auto appendPass = [&](eos::material::PassKind kind, const auto& eligible, bool transparentPass) {
+		bool haveLast = false;
+		uint32_t lastMesh = UINT32_MAX;
+		uint32_t lastMaterial = UINT32_MAX;
+		uint32_t lastQueue = 0;
+		uint32_t lastPriority = 0;
+		for (size_t index = 0; index < renderItems_.size(); ++index) {
+			const RenderItem& item = renderItems_[index];
+			if (item.mesh >= meshes_.size() || item.material >= materials_.size()) {
+				haveLast = false;
+				continue;
+			}
+			const MaterialInstance& material = materials_[item.material];
+			if (!eligible(material)) {
+				haveLast = false;
+				continue;
+			}
+			const bool transparentDraw = transparentPass && transparent(material);
+			const uint32_t queue = queueFor(item, material, kind, transparentDraw);
+			const uint32_t priority = priorityFor(item, material, kind, transparentDraw);
+
+			// Opaque draws batch while their sort key is unchanged. Transparent
+			// draws stay one instance per batch so their depth order survives.
+			if (!transparentDraw && haveLast && lastMesh == item.mesh && lastMaterial == item.material &&
+				lastQueue == queue && lastPriority == priority) {
+				++forwardDraws_.back().batch.instanceCount;
+				continue;
+			}
+
+			ForwardDraw draw;
+			draw.batch = {item.mesh, item.material, static_cast<uint32_t>(index), 1};
+			draw.kind = kind;
+			draw.key = {
+				queue,
+				priority,
+				sortDepth(meshes_[item.mesh].bounds, item.transform, camera.position),
+				static_cast<uint32_t>(index),
+				kind == eos::material::PassKind::Outline ? 1u : 0u,
 				transparentDraw,
-			});
+			};
+			forwardDraws_.push_back(draw);
+			haveLast = !transparentDraw;
+			lastMesh = item.mesh;
+			lastMaterial = item.material;
+			lastQueue = queue;
+			lastPriority = priority;
 		}
 	};
-	append(forwardOpaqueBatches_, eos::material::PassKind::Forward, false);
-	append(outlineBatches_, eos::material::PassKind::Outline, false);
-	append(overlayBatches_, eos::material::PassKind::Overlay, false);
-	append(eyebrowBatches_, eos::material::PassKind::Eyebrow, false);
-	append(forwardTransparentBatches_, eos::material::PassKind::Forward, true);
+
+	appendPass(eos::material::PassKind::Forward, [](const MaterialInstance&) { return true; }, true);
+	appendPass(
+		eos::material::PassKind::Outline,
+		[](const MaterialInstance& material) { return material.hasOutline && material.outlineWidth > 0.0f; },
+		true);
+	appendPass(
+		eos::material::PassKind::Overlay,
+		[this](const MaterialInstance& material) {
+			return material.definition < definitions_.size() &&
+				   passIndex(definitions_[material.definition], eos::material::PassKind::Overlay) != UINT32_MAX;
+		},
+		false);
+	appendPass(
+		eos::material::PassKind::Eyebrow,
+		[this](const MaterialInstance& material) {
+			return material.definition < definitions_.size() &&
+				   passIndex(definitions_[material.definition], eos::material::PassKind::Eyebrow) != UINT32_MAX;
+		},
+		false);
+
 	std::stable_sort(forwardDraws_.begin(), forwardDraws_.end(), [](const ForwardDraw& a, const ForwardDraw& b) {
-		if (a.transparent != b.transparent)
-			return !a.transparent;
-		if (a.queue != b.queue)
-			return a.queue < b.queue;
-		if (a.priority != b.priority)
-			return a.priority > b.priority;
-		return false;
+		return forwardSortLess(a.key, b.key);
 	});
 }
 
@@ -2777,8 +2891,8 @@ Result<void> Renderer::render(
 
 	const std::span<const RenderItem> items = scene.buildRenderItems();
 	sortRenderItems(items, scene.camera);
-	buildBatches();
-	if (forwardOpaqueBatches_.empty() && forwardTransparentBatches_.empty())
+	buildBatches(scene.camera);
+	if (forwardDraws_.empty())
 		return makeError("no drawable render items", "eos.render");
 
 	stats_.reset();
@@ -3358,7 +3472,11 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 		};
 		writeFlag("receiveShadow", material.receiveShadow);
 		writeFlag("selfShadow", material.selfShadow);
-		material.outlineWidth = materialFloatParameter(material.parameters, description, "outlineWidth", 0.0f);
+		const eos::material::PassDesc* outlinePass = description.findPass(eos::material::PassKind::Outline);
+		material.hasOutline = outlinePass != nullptr;
+		material.outlineEnableParameter = outlinePass != nullptr ? outlinePass->enableParameter : std::string{};
+		material.outlineWidth =
+			materialFloatParameter(material.parameters, description, material.outlineEnableParameter, 0.0f);
 
 		if (auto result = uploadMaterialUniform(material); !result)
 			return result;
@@ -3439,11 +3557,6 @@ void Renderer::shutdown() {
 	prepassPass_ = nullptr;
 	shadowPass_ = nullptr;
 	prepassBatches_.clear();
-	forwardOpaqueBatches_.clear();
-	forwardTransparentBatches_.clear();
-	outlineBatches_.clear();
-	overlayBatches_.clear();
-	eyebrowBatches_.clear();
 	forwardDraws_.clear();
 	shadowBatches_.clear();
 	edgeGroups_.clear();
@@ -3463,11 +3576,6 @@ void Renderer::shutdown() {
 	meshes_.clear();
 	materials_.clear();
 	prepassBatches_.clear();
-	forwardOpaqueBatches_.clear();
-	forwardTransparentBatches_.clear();
-	outlineBatches_.clear();
-	overlayBatches_.clear();
-	eyebrowBatches_.clear();
 	forwardDraws_.clear();
 	renderItems_.clear();
 	objectData_.clear();

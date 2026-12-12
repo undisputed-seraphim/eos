@@ -115,6 +115,9 @@ inline void normalize(PipelineDesc& desc) noexcept {
 		desc.cull = wgpu::CullMode::Back;
 	desc.stencil.front = normalizeStencilFace(desc.stencil.front);
 	desc.stencil.back = normalizeStencilFace(desc.stencil.back);
+	// The stencil reference is dynamic state. Materials that differ only in
+	// their authored reference must share one pipeline.
+	desc.stencil.reference = 0;
 }
 
 // Dense pipeline ids with per-slot generations. Ids are cache keys; a slot is

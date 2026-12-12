@@ -2,7 +2,8 @@
 
 #define EOS_MATERIAL_ATTRIBUTES                                                                                        \
     [eosMaterial("MToonMaterial")] [eosPass("main", "forward")] [eosPass("prepass", "prepass")]                        \
-        [eosPass("shadow", "shadow")] [eosPass("outline", "outline")] [eosShadow(1, 1, 1)]
+        [eosPass("shadow", "shadow")] [eosPass("outline", "outline")]                                                  \
+            [eosPassEnable("outline", "outlineWidth")] [eosShadow(1, 1, 1)]
 
 #include "eos/mtoon_material.slang"
 #include "eos/passes.slang"

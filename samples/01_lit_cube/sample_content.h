@@ -91,7 +91,8 @@ void configureShadowScene(
 	uint32_t groundMaterial,
 	uint32_t cubeMaterial,
 	uint32_t alphaMaterial,
-	uint32_t blendedMaterial);
+	uint32_t blendedMaterial,
+	bool lowSun = false);
 
 // Builds the lit-cube demo scene (fixed camera/light, one rotated cube).
 void configureCubeScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material);

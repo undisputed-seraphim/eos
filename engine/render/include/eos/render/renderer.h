@@ -102,6 +102,21 @@ struct EdgeGroupDesc {
 	bool enabled = true;
 };
 
+// Sort key for a draw inside the forward render pass. The render item supplies
+// per-container queue/priority overrides; otherwise the pass state supplies
+// them. Transparent draws sort back-to-front, then by item and pass order so an
+// object's outline follows its own surface.
+struct ForwardSortKey {
+	uint32_t queue = 0;
+	uint32_t priority = 0;
+	float depth = 0.0f;
+	uint32_t item = 0;
+	uint32_t passOrder = 0;
+	bool transparent = false;
+};
+
+[[nodiscard]] bool forwardSortLess(const ForwardSortKey& a, const ForwardSortKey& b) noexcept;
+
 // One mip level for material texture upload. The data must stay alive for the
 // duration of addMaterial().
 struct TextureLevelView {
@@ -369,6 +384,7 @@ private:
 		eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
 		float alphaCutoff = 0.0f;
 		float outlineWidth = 0.0f;
+		std::string outlineEnableParameter;
 		bool hasOutline = false;
 	};
 
@@ -401,9 +417,7 @@ private:
 	struct ForwardDraw {
 		Batch batch;
 		eos::material::PassKind kind = eos::material::PassKind::Forward;
-		uint32_t queue = 0;
-		uint32_t priority = 0;
-		bool transparent = false;
+		ForwardSortKey key;
 	};
 
 	struct SamplerKey {
@@ -492,7 +506,7 @@ private:
 		const std::array<int8_t, kVertexStreamCount>& streamSlots) const;
 	[[nodiscard]] const std::array<int8_t, kVertexStreamCount>*
 	streamSlotsFor(const MaterialInstance& material, eos::material::PassKind kind) const noexcept;
-	void buildBatches();
+	void buildBatches(const Camera& camera);
 	Result<void> updateFrameData(const Scene& scene, const View& view, uint32_t width, uint32_t height);
 	void sortRenderItems(std::span<const RenderItem> items, const Camera& camera);
 	[[nodiscard]] static MaterialInstance
@@ -605,11 +619,6 @@ private:
 	std::vector<Mesh> meshes_;
 	std::vector<MaterialInstance> materials_;
 	std::vector<Batch> prepassBatches_;
-	std::vector<Batch> forwardOpaqueBatches_;
-	std::vector<Batch> forwardTransparentBatches_;
-	std::vector<Batch> outlineBatches_;
-	std::vector<Batch> overlayBatches_;
-	std::vector<Batch> eyebrowBatches_;
 	std::vector<ForwardDraw> forwardDraws_;
 	std::vector<Batch> shadowBatches_;
 	std::vector<eos::render::RenderItem> renderItems_;

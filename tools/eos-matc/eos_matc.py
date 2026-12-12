@@ -459,6 +459,15 @@ def apply_state_string(state: dict, text: str, context: str) -> None:
         apply_state_override(state, key.strip(), value.strip(), context)
 
 
+def pass_enable_parameters(attributes: list[dict]) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for arguments in attributes_named(attributes, "eosPassEnable"):
+        if len(arguments) < 2:
+            raise MatcError("eosPassEnable requires a pass name and a parameter name")
+        result[str(arguments[0])] = str(arguments[1])
+    return result
+
+
 def pass_state_overrides(attributes: list[dict]) -> dict[str, dict]:
     result: dict[str, dict] = {}
     for arguments in attributes_named(attributes, "eosPassState"):
@@ -819,6 +828,7 @@ def compile_pack(args: argparse.Namespace) -> None:
     specs = discovered_specs if discovered_specs else pass_specs(args)
     axes = declared_axes_from_attributes(block_user_attributes)
     state_overrides = pass_state_overrides(block_user_attributes)
+    enable_parameters = pass_enable_parameters(block_user_attributes)
     shadow_state = shadow_flags_from_attributes(block_user_attributes)
 
     forward_name = next((name for (name, kind, _, _) in specs if kind == "forward"), None)
@@ -908,14 +918,15 @@ def compile_pack(args: argparse.Namespace) -> None:
                     "self": bool(self_shadow[0]),
                 }
 
-        passes.append(
-            {
-                "name": pass_name,
-                "kind": pass_kind,
-                "renderState": render_state,
-                "variants": variant_entries,
-            }
-        )
+        pass_entry = {
+            "name": pass_name,
+            "kind": pass_kind,
+            "renderState": render_state,
+            "variants": variant_entries,
+        }
+        if pass_name in enable_parameters:
+            pass_entry["enableParameter"] = enable_parameters[pass_name]
+        passes.append(pass_entry)
 
     if skinned_state:
         kinds = {kind for (_, kind, _, _) in specs}

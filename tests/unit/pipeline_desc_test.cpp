@@ -88,10 +88,6 @@ BOOST_AUTO_TEST_CASE(field_changes_change_identity) {
 	differs(changed);
 
 	changed = base;
-	changed.stencil.reference = 2;
-	differs(changed);
-
-	changed = base;
 	changed.overrideRevision = 1;
 	differs(changed);
 
@@ -113,6 +109,19 @@ BOOST_AUTO_TEST_CASE(undefined_enums_are_normalized) {
 
 	eos::render::normalize(undefined);
 	BOOST_CHECK(undefined == normalized);
+}
+
+BOOST_AUTO_TEST_CASE(stencil_reference_is_dynamic_state) {
+	PipelineDesc first = baseDesc();
+	first.stencil.reference = 1;
+	PipelineDesc second = baseDesc();
+	second.stencil.reference = 2;
+
+	PipelineRegistry registry;
+	const auto firstEntry = registry.intern(first);
+	const auto secondEntry = registry.intern(second);
+	BOOST_CHECK_EQUAL(firstEntry.id, secondEntry.id);
+	BOOST_CHECK_EQUAL(registry.size(), 1u);
 }
 
 BOOST_AUTO_TEST_CASE(registry_reuses_ids_only_after_generation_bump) {

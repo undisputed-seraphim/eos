@@ -28,12 +28,25 @@ BOOST_AUTO_TEST_CASE(depth_stencil_selection_prefers_32_bit_except_qualcomm) {
 	BOOST_CHECK(Renderer::selectForwardDepthStencil(caps) == wgpu::TextureFormat::Depth24PlusStencil8);
 
 	caps.depth32FloatStencil8 = true;
+	caps.backend = wgpu::BackendType::D3D12;
 	caps.adapterVendor = "Qualcomm";
+	caps.adapterVendorID = 0x4D4F4351;
+	BOOST_CHECK(Renderer::selectForwardDepthStencil(caps) == wgpu::TextureFormat::Depth24PlusStencil8);
+
+	// Android Vulkan reports the Adreno PCI id but must keep the 32-bit path.
+	caps.backend = wgpu::BackendType::Vulkan;
+	caps.adapterVendorID = 0x5143;
+	BOOST_CHECK(Renderer::selectForwardDepthStencil(caps) == wgpu::TextureFormat::Depth32FloatStencil8);
+
+	// The web backend is not reliable, so the vendor string is authoritative.
+	caps.backend = wgpu::BackendType::Undefined;
+	caps.adapterVendorID = 0;
+	BOOST_CHECK(Renderer::selectForwardDepthStencil(caps) == wgpu::TextureFormat::Depth24PlusStencil8);
+	caps.backend = wgpu::BackendType::WebGPU;
 	BOOST_CHECK(Renderer::selectForwardDepthStencil(caps) == wgpu::TextureFormat::Depth24PlusStencil8);
 
 	caps.adapterVendor.clear();
-	caps.adapterVendorID = 0x5143;
-	BOOST_CHECK(Renderer::selectForwardDepthStencil(caps) == wgpu::TextureFormat::Depth24PlusStencil8);
+	BOOST_CHECK(Renderer::selectForwardDepthStencil(caps) == wgpu::TextureFormat::Depth32FloatStencil8);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
