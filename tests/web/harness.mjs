@@ -90,6 +90,26 @@ export function watchErrors(page, label) {
   return errors;
 }
 
+// Captures the renderer's chosen forward depth-stencil path from the page log.
+// The returned callback prints it once the page has rendered.
+export function trackDepthFormat(page, label) {
+  let line = null;
+  page.on('console', (message) => {
+    const text = message.text();
+    if (text.includes('forward depth-stencil:')) {
+      line = text;
+    }
+  });
+  return () => {
+    if (!line) {
+      console.error(`[${label}] missing forward depth-stencil log`);
+      return false;
+    }
+    console.log(`[${label}] ${line}`);
+    return true;
+  };
+}
+
 export const skipCode = 77;
 
 export function missingPrerequisite(message) {

@@ -6,6 +6,7 @@ import {
   missingPrerequisite,
   runImgDiff,
   startServer,
+  trackDepthFormat,
   watchErrors,
 } from './harness.mjs';
 
@@ -86,6 +87,7 @@ async function main() {
     });
     const page = await browser.newPage();
     const captureErrors = watchErrors(page, 'chrome');
+    const printDepthFormat = trackDepthFormat(page, 'chrome');
 
     const relative = path.relative(args.root, args.app).split(path.sep).join('/');
     const query = new URLSearchParams({ capture: '1' });
@@ -120,6 +122,9 @@ async function main() {
     const out = args.out ?? path.join(path.dirname(args.app), 'lit_cube_web.png');
     fs.writeFileSync(out, Buffer.from(base64, 'base64'));
     console.log(`wrote ${out}`);
+    if (!printDepthFormat()) {
+      return 1;
+    }
 
     if (args.updateGolden) {
       fs.copyFileSync(out, args.golden);

@@ -12,6 +12,7 @@
 #include <webgpu/webgpu_cpp.h>
 
 #include "capture.h"
+#include "depth_path.h"
 #include "eos/core/log.h"
 #include "eos/gpu/context.h"
 #include "eos/render/renderer.h"
@@ -167,6 +168,8 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
+	if (!eos::samples::verifyDepthPath(context, renderer))
+		return 1;
 
 	auto cube = eos::samples::makeCubeMesh();
 	auto cubeMesh = renderer.addMesh(cube.vertices, cube.indices);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "eos/attributes.slang"
+
 // Screen-space edge post pass. It samples the non-MSAA prepass depth, normal
 // and edge-group id targets, then blends a Sobel-style edge into the resolved
 // HDR image. The edge group table lives in this pass' own bind group.
@@ -18,7 +20,7 @@ struct EdgeParams {
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<EdgeParams> edgeParams;
-[[vk::binding(1, 0)]] DepthTexture2D depthTex;
+[[vk::binding(1, 0)]] [eosDepthTexture] DepthTexture2D depthTex;
 [[vk::binding(2, 0)]] Texture2D<float4> normalTex;
 [[vk::binding(3, 0)]] Texture2D<uint> idTex;
 

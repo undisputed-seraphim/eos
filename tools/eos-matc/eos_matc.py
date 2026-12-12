@@ -245,14 +245,13 @@ def collect_bindings(reflection: dict, stage_flag: int, wgsl: str) -> dict[tuple
             if re.search(rf"\bvar\s+{re.escape(name)}_\d+\s*:\s*texture", wgsl) is None:
                 continue
             is_array = bool(type_info.get("array"))
-            # DepthTexture2DArray reflects as a float resource; the WGSL type
-            # carries the actual depth-texture contract.
-            depth = (
-                re.search(rf"\bvar\s+{re.escape(name)}_\d+\s*:\s*texture_depth\w*", wgsl)
-                is not None
-            )
+            # Slang reports depth textures as float resources, so depth sample
+            # types are authored explicitly instead of inferred from WGSL names.
+            depth = False
             semantic = None
             for attrib in parameter.get("userAttribs", []):
+                if attrib.get("name") == "eosDepthTexture":
+                    depth = True
                 if attrib.get("name") == "eosTexture":
                     arguments = attrib.get("arguments", [])
                     if arguments:

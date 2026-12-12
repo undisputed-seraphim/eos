@@ -11,6 +11,7 @@
 #include <webgpu/webgpu_cpp.h>
 
 #include "capture.h"
+#include "depth_path.h"
 #include "eos/assets/gltf.h"
 #include "eos/core/log.h"
 #include "eos/gpu/context.h"
@@ -155,6 +156,8 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
+	if (!eos::samples::verifyDepthPath(context, renderer))
+		return 1;
 
 	auto built = eos::samples::buildGltfScene(renderer, *asset, options.ev100);
 	if (!built) {

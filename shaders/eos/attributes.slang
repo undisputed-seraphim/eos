@@ -113,3 +113,9 @@ struct eosDefault4 {
 struct eosTexture {
     string value;
 };
+
+// Marks a texture binding as a depth texture. Slang reflection reports depth
+// textures as float resources, so matc relies on this explicit authoring marker
+// instead of inspecting generated WGSL names.
+[__AttributeUsage(_AttributeTargets.Var)]
+struct eosDepthTexture {};

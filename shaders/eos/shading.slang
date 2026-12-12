@@ -5,7 +5,7 @@
 #include "eos/view.slang"
 
 // Group 0 shadow resources. The engine owns both; materials only sample them.
-[[vk::binding(1, 0)]] DepthTexture2DArray shadowTex;
+[[vk::binding(1, 0)]] [eosDepthTexture] DepthTexture2DArray shadowTex;
 [[vk::binding(2, 0)]] SamplerComparisonState shadowSampler;
 
 // Inputs supplied to a shading model for one light. The shadow mask is separate
