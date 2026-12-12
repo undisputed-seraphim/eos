@@ -33,6 +33,11 @@ struct Options {
 	bool mtoonCards = false;
 	bool mtoonNormalized = false;
 	bool shadows = false;
+	bool outlineWorld = false;
+	bool outlineScreen = false;
+	bool outlineLit = false;
+	bool edges = false;
+	bool eyebrow = false;
 	float illuminance = 100000.0f;
 	float ambientFraction = 0.05f;
 	std::string reloadMaterialPath;
@@ -82,6 +87,16 @@ bool parseArgs(int argc, char** argv, Options& options) {
 			options.mtoonNormalized = true;
 		} else if (arg == "--shadows") {
 			options.shadows = true;
+		} else if (arg == "--outline-world") {
+			options.outlineWorld = true;
+		} else if (arg == "--outline-screen") {
+			options.outlineScreen = true;
+		} else if (arg == "--outline-lit") {
+			options.outlineLit = true;
+		} else if (arg == "--edges") {
+			options.edges = true;
+		} else if (arg == "--eyebrow") {
+			options.eyebrow = true;
 		} else if (arg == "--illuminance" && i + 1 < argc) {
 			double value = 0.0;
 			if (!parseF64(argv[++i], value) || value < 0.0)
@@ -112,6 +127,7 @@ int main(int argc, char** argv) {
 			"usage: eos_lit_cube_headless [--output FILE] [--width N] [--height N] "
 			"[--variant N] [--tonemap N] [--gain F] [--multi-material] "
 			"[--multi-definition] [--mtoon-cards] [--mtoon-normalized] [--shadows] "
+			"[--outline-world] [--outline-screen] [--outline-lit] [--edges] [--eyebrow] "
 			"[--illuminance F] [--ambient-fraction F] [--reload-material-path FILE]\n");
 		return 2;
 	}
@@ -146,6 +162,7 @@ int main(int argc, char** argv) {
 	config.outputJson = assets.outputJson;
 	config.prepassJson = assets.prepassJson;
 	config.shadowJson = assets.shadowJson;
+	config.edgeJson = assets.edgeJson;
 	if (auto result = renderer.initialize(context, config); !result) {
 		std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 		return 1;
@@ -244,6 +261,118 @@ int main(int argc, char** argv) {
 			casterMaterial->index,
 			alphaCasterMaterial->index,
 			blendedMaterial->index);
+	} else if (options.outlineWorld || options.outlineScreen) {
+		auto sphere = eos::samples::makeSphereMesh();
+		auto sphereMesh = eos::samples::addSampleMesh(renderer, sphere);
+		if (!sphereMesh) {
+			std::fprintf(stderr, "outline mesh setup failed: %s\n", sphereMesh.error().message.c_str());
+			return 1;
+		}
+		eos::samples::ToonSettings settings;
+		settings.shadeColor = {0.18f, 0.08f, 0.10f, 1.0f};
+		settings.outlineColor = {0.02f, 0.02f, 0.02f, 1.0f};
+		settings.outlineWidth = options.outlineScreen ? 0.018f : 0.055f;
+		settings.outlineWidthMode = options.outlineScreen ? 1.0f : 0.0f;
+		auto parameters = eos::samples::toonParameters(settings);
+		eos::render::MaterialDesc description;
+		description.definition = "lit_pbcel";
+		description.baseColor = {0.86f, 0.48f, 0.32f, 1.0f};
+		description.parameters = parameters.span();
+		auto material = renderer.addMaterial(description);
+		if (!material) {
+			std::fprintf(stderr, "outline material setup failed: %s\n", material.error().message.c_str());
+			return 1;
+		}
+		eos::samples::configureOutlineScene(scene, sphereMesh->index, material->index, options.outlineScreen);
+	} else if (options.outlineLit) {
+		auto sphere = eos::samples::makeSphereMesh();
+		auto sphereMesh = eos::samples::addSampleMesh(renderer, sphere);
+		if (!sphereMesh) {
+			std::fprintf(stderr, "outline mesh setup failed: %s\n", sphereMesh.error().message.c_str());
+			return 1;
+		}
+		const auto addOutline = [&](float mix, eos::math::Vec4f color) -> eos::Result<eos::render::MaterialHandle> {
+			eos::samples::ToonSettings settings;
+			settings.shadeColor = {0.12f, 0.05f, 0.18f, 1.0f};
+			settings.outlineColor = color;
+			settings.outlineWidth = 0.06f;
+			settings.outlineLightingMix = mix;
+			auto parameters = eos::samples::toonParameters(settings);
+			eos::render::MaterialDesc description;
+			description.definition = "lit_pbcel";
+			description.baseColor = {0.9f, 0.55f, 0.35f, 1.0f};
+			description.parameters = parameters.span();
+			return renderer.addMaterial(description);
+		};
+		auto unlitOutline = addOutline(0.0f, {0.08f, 0.08f, 0.08f, 1.0f});
+		if (!unlitOutline) {
+			std::fprintf(stderr, "unlit outline setup failed: %s\n", unlitOutline.error().message.c_str());
+			return 1;
+		}
+		auto litOutline = addOutline(1.0f, {0.95f, 0.18f, 0.08f, 1.0f});
+		if (!litOutline) {
+			std::fprintf(stderr, "lit outline setup failed: %s\n", litOutline.error().message.c_str());
+			return 1;
+		}
+		eos::samples::configureOutlineLitScene(scene, sphereMesh->index, unlitOutline->index, litOutline->index);
+	} else if (options.edges) {
+		auto edgeCube = eos::samples::makeCubeMesh();
+		auto edgeCubeMesh = eos::samples::addSampleMesh(renderer, edgeCube);
+		if (!edgeCubeMesh) {
+			std::fprintf(stderr, "edge mesh setup failed: %s\n", edgeCubeMesh.error().message.c_str());
+			return 1;
+		}
+		eos::render::MaterialDesc description;
+		description.definition = "lit_pbcel";
+		description.baseColor = {0.78f, 0.52f, 0.38f, 1.0f};
+		auto material = renderer.addMaterial(description);
+		if (!material) {
+			std::fprintf(stderr, "edge material setup failed: %s\n", material.error().message.c_str());
+			return 1;
+		}
+		auto first = renderer.createEdgeGroup();
+		auto second = renderer.createEdgeGroup();
+		if (!first || !second) {
+			std::fprintf(stderr, "edge group setup failed\n");
+			return 1;
+		}
+		if (auto result = renderer.configureEdgeGroup(
+				*first, {.color = {0.95f, 0.20f, 0.12f, 1.0f}, .width = 1.0f, .threshold = 0.015f});
+			!result) {
+			std::fprintf(stderr, "edge group setup failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (auto result = renderer.configureEdgeGroup(
+				*second, {.color = {0.10f, 0.75f, 0.95f, 1.0f}, .width = 1.0f, .threshold = 0.015f});
+			!result) {
+			std::fprintf(stderr, "edge group setup failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		eos::samples::configureEdgeScene(scene, edgeCubeMesh->index, material->index, first->index, second->index);
+	} else if (options.eyebrow) {
+		auto quad = eos::samples::makeQuadMesh();
+		auto quadMesh = eos::samples::addSampleMesh(renderer, quad);
+		if (!quadMesh) {
+			std::fprintf(stderr, "eyebrow mesh setup failed: %s\n", quadMesh.error().message.c_str());
+			return 1;
+		}
+		eos::render::MaterialDesc hair;
+		hair.definition = "lit_hair";
+		hair.baseColor = {0.16f, 0.10f, 0.08f, 1.0f};
+		auto hairMaterial = renderer.addMaterial(hair);
+		if (!hairMaterial) {
+			std::fprintf(stderr, "hair material setup failed: %s\n", hairMaterial.error().message.c_str());
+			return 1;
+		}
+		eos::render::MaterialDesc eyebrow;
+		eyebrow.definition = "lit_eyebrow";
+		eyebrow.baseColor = {0.95f, 0.74f, 0.18f, 1.0f};
+		auto eyebrowMaterial = renderer.addMaterial(eyebrow);
+		if (!eyebrowMaterial) {
+			std::fprintf(stderr, "eyebrow material setup failed: %s\n", eyebrowMaterial.error().message.c_str());
+			return 1;
+		}
+		eos::samples::configureEyebrowScene(scene, quadMesh->index, hairMaterial->index, eyebrowMaterial->index);
 	} else if (options.mtoonCards) {
 		auto sphere = eos::samples::makeSphereMesh();
 		auto sphereMesh = renderer.addMesh(sphere.vertices, sphere.indices);

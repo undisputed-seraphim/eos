@@ -2,8 +2,8 @@
 
 #include "eos/passes/vertex.slang"
 
-// Inverted-hull outline entry. Width mode is a material parameter; PassParams
-// carries the conversion factors. 6b fills in the lit colour path.
+// Inverted-hull outline entry. The material supplies the width and width mode;
+// PassParams carries the projection and viewport conversion factors.
 #ifndef EOS_MATC_PROBE
 [shader("vertex")] StandardVaryings vsOutline<T : IMaterial>(
     [[vk::location(0)]] float3 position : POSITION,
@@ -14,20 +14,36 @@
     [[vk::location(5)]] float3 outlineNormal : OUTLINE_NORMAL,
     uint instance : SV_InstanceID) {
     StandardVaryings out = transformVertex(position, normal, tangent, uv0, uv1, instance);
-    const float width = T.outlineWidth(out);
-    if (pass.outline.z > 0.5) {
-        // Screen-height fraction: offset in clip space so the pixel width is
-        // stable across resolutions.
-        const float4 clipNormal = mul(pass.passViewProj, float4(outlineNormal, 0.0));
-        const float2 direction = clipNormal.xy;
-        const float lengthSquared = dot(direction, direction);
+    const float width = max(T.outlineWidth(out), 0.0);
+    if (width <= 0.0)
+        return out;
+
+    // A missing outline-normal stream falls back to the shading normal. Authored
+    // and CPU-welded normals take priority when they are present.
+    const float3 objectOutlineNormal =
+        dot(outlineNormal, outlineNormal) > 1.0e-8 ? outlineNormal : normal;
+    const ObjectData object = objects[instance];
+    const float3 worldOutlineNormal =
+        normalize(mul(object.normalMatrix, float4(objectOutlineNormal, 0.0)).xyz);
+
+    if (T.outlineMode() > 0.5) {
+        // Screen-height fraction: offset in clip space so the same fraction of
+        // the viewport is covered at every resolution. Width scales x by the
+        // aspect ratio, so the outline keeps a circular screen-space width.
+        const float4 clipNormal = mul(pass.passViewProj, float4(worldOutlineNormal, 0.0));
+        const float lengthSquared = dot(clipNormal.xy, clipNormal.xy);
         if (lengthSquared > 1.0e-8) {
-            const float2 offset = normalize(direction) * width * 2.0 * pass.outline.y / pass.viewport.xy;
-            out.position.xy += offset * out.position.w;
+            const float2 direction = clipNormal.xy * rsqrt(lengthSquared);
+            const float2 scale = float2(
+                2.0 * width * pass.viewport.y * pass.viewport.z,
+                2.0 * width);
+            out.position.xy += direction * scale * out.position.w;
         }
     } else {
-        const float4 world =
-            mul(objects[instance].model, float4(position + outlineNormal * width, 1.0));
+        // World-space metres. Extrude after the model transform so a scaled
+        // object keeps the authored world width.
+        float4 world = mul(object.model, float4(position, 1.0));
+        world.xyz += worldOutlineNormal * width;
         out.position = mul(pass.passViewProj, world);
         out.worldPosition = world.xyz;
     }
@@ -42,11 +58,17 @@
     if (alpha < T.alphaCutoff())
         discard;
 
+    const float3 outline = T.outlineColor(surface);
+    const float mix = saturate(T.outlineLightingMix(surface));
+    // Unlit outlines skip the entire lighting path. This is a runtime branch,
+    // not a separate shader variant, so materials can animate the mix.
+    if (mix <= 0.0)
+        return float4(outline, 1.0);
+
     T.Model model = {};
     const float3 geometricNormal = normalize(input.normal) * (isFrontFace ? 1.0 : -1.0);
     const float shadow = sampleShadow(input.worldPosition, geometricNormal, T.receiveShadow(surface));
     const float3 lit = T.finish(surface, shade(model, surface, T.shadingNormal(surface), shadow));
-    const float mix = saturate(T.outlineLightingMix(surface));
-    return float4(T.outlineColor(surface) * lerp(float3(1.0, 1.0, 1.0), lit, mix), 1.0);
+    return float4(outline * lerp(float3(1.0, 1.0, 1.0), lit, mix), 1.0);
 }
 #endif

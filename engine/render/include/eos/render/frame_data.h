@@ -48,6 +48,29 @@ struct PassParams {
 
 static_assert(sizeof(PassParams) == 128);
 
+// Screen-space edge post-pass parameters. Mirrors EdgeParams in
+// shaders/eos/edges.slang. Group 0 is reserved for "no edges"; entries are
+// indexed by EdgeGroupHandle - 1.
+inline constexpr uint32_t kMaxEdgeGroups = 64;
+
+struct EdgeGroupParams {
+	eos::math::Vec4f color{0.0f, 0.0f, 0.0f, 1.0f};
+	// x: enabled, y: width in pixels, z: depth/normal threshold, w: unused.
+	eos::math::Vec4f settings{1.0f, 1.0f, 0.02f, 0.0f};
+};
+
+struct EdgeParams {
+	// x: width, y: height, z: 1/width, w: 1/height.
+	eos::math::Vec4f viewport{};
+	uint32_t groupCount = 0;
+	// std140 puts the array at offset 48 because the vec3 pad is 16-aligned.
+	std::array<uint32_t, 7> pad{};
+	std::array<EdgeGroupParams, kMaxEdgeGroups> groups{};
+};
+
+static_assert(sizeof(EdgeGroupParams) == 32);
+static_assert(sizeof(EdgeParams) == 48 + kMaxEdgeGroups * 32);
+
 // Constant receiver bias in shadow-map texels. The shader scales this by a
 // slope term derived from the receiver's geometric N.L.
 inline constexpr float kShadowDepthBiasTexels = 1.5f;

@@ -10,7 +10,7 @@ namespace {
 BOOST_AUTO_TEST_SUITE(variant_axis_suite)
 
 BOOST_AUTO_TEST_CASE(matc_enumerates_declared_feature_bits) {
-	auto library = eos::material::Library::fromJson(eos::generated::kTestVariantAxesMaterialJson);
+	auto library = eos::material::Library::fromJson(eos::generated::kTestVariantAxesMaterialJson());
 	BOOST_REQUIRE(library);
 	const eos::material::MaterialDesc* material = library->find("test_variant_axes");
 	BOOST_REQUIRE(material != nullptr);

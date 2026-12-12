@@ -24,6 +24,7 @@
 #include "eos/platform/sdl3/surface.h"
 #include "eos/render/renderer.h"
 #include "sample_content.h"
+#include "toon_material.h"
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/emscripten.h>
@@ -61,6 +62,21 @@ EM_JS(int, eos_mtoon_cards_param, (),
 
 EM_JS(int, eos_shadows_param, (),
       { return new URLSearchParams(location.search).has('shadows') ? 1 : 0; });
+
+EM_JS(int, eos_outline_world_param, (),
+      { return new URLSearchParams(location.search).has('outline_world') ? 1 : 0; });
+
+EM_JS(int, eos_outline_screen_param, (),
+      { return new URLSearchParams(location.search).has('outline_screen') ? 1 : 0; });
+
+EM_JS(int, eos_outline_lit_param, (),
+      { return new URLSearchParams(location.search).has('outline_lit') ? 1 : 0; });
+
+EM_JS(int, eos_edges_param, (),
+      { return new URLSearchParams(location.search).has('edges') ? 1 : 0; });
+
+EM_JS(int, eos_eyebrow_param, (),
+      { return new URLSearchParams(location.search).has('eyebrow') ? 1 : 0; });
 
 EM_JS(void, eos_set_ready, (), { window.eosReady = true; });
 
@@ -181,6 +197,7 @@ public:
 			config.outputJson = assets.outputJson;
 			config.prepassJson = assets.prepassJson;
 			config.shadowJson = assets.shadowJson;
+			config.edgeJson = assets.edgeJson;
 			if (auto result = renderer_.initialize(context_, config); !result) {
 				std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;
@@ -204,6 +221,11 @@ public:
 			const bool multiDefinition = eos_multi_definition_param() != 0;
 			const bool mtoonCards = eos_mtoon_cards_param() != 0;
 			const bool shadows = eos_shadows_param() != 0;
+			const bool outlineWorld = eos_outline_world_param() != 0;
+			const bool outlineScreen = eos_outline_screen_param() != 0;
+			const bool outlineLit = eos_outline_lit_param() != 0;
+			const bool edges = eos_edges_param() != 0;
+			const bool eyebrow = eos_eyebrow_param() != 0;
 #else
 			const uint32_t variant = 1;
 			const uint32_t tonemap = 1;
@@ -212,6 +234,11 @@ public:
 			const bool multiDefinition = false;
 			const bool mtoonCards = false;
 			const bool shadows = false;
+			const bool outlineWorld = false;
+			const bool outlineScreen = false;
+			const bool outlineLit = false;
+			const bool edges = false;
+			const bool eyebrow = false;
 #endif
 			eos::render::MaterialDesc opaque;
 			opaque.definition = variant == 0 ? "lit_unlit" : "lit_pbcel";
@@ -295,6 +322,123 @@ public:
 					casterMaterial->index,
 					alphaCasterMaterial->index,
 					blendedMaterial->index);
+			} else if (outlineWorld || outlineScreen) {
+				auto sphere = eos::samples::makeSphereMesh();
+				auto sphereMesh = eos::samples::addSampleMesh(renderer_, sphere);
+				if (!sphereMesh) {
+					std::fprintf(stderr, "outline mesh setup failed: %s\n", sphereMesh.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				eos::samples::ToonSettings settings;
+				settings.shadeColor = {0.18f, 0.08f, 0.10f, 1.0f};
+				settings.outlineColor = {0.02f, 0.02f, 0.02f, 1.0f};
+				settings.outlineWidth = outlineScreen ? 0.018f : 0.055f;
+				settings.outlineWidthMode = outlineScreen ? 1.0f : 0.0f;
+				auto parameters = eos::samples::toonParameters(settings);
+				eos::render::MaterialDesc description;
+				description.definition = "lit_pbcel";
+				description.baseColor = {0.86f, 0.48f, 0.32f, 1.0f};
+				description.parameters = parameters.span();
+				auto material = renderer_.addMaterial(description);
+				if (!material) {
+					std::fprintf(stderr, "outline material setup failed: %s\n", material.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				eos::samples::configureOutlineScene(scene_, sphereMesh->index, material->index, outlineScreen);
+			} else if (outlineLit) {
+				auto sphere = eos::samples::makeSphereMesh();
+				auto sphereMesh = eos::samples::addSampleMesh(renderer_, sphere);
+				if (!sphereMesh) {
+					std::fprintf(stderr, "outline mesh setup failed: %s\n", sphereMesh.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				const auto addOutline = [&](float mix,
+											eos::math::Vec4f color) -> eos::Result<eos::render::MaterialHandle> {
+					eos::samples::ToonSettings settings;
+					settings.shadeColor = {0.12f, 0.05f, 0.18f, 1.0f};
+					settings.outlineColor = color;
+					settings.outlineWidth = 0.06f;
+					settings.outlineLightingMix = mix;
+					auto parameters = eos::samples::toonParameters(settings);
+					eos::render::MaterialDesc description;
+					description.definition = "lit_pbcel";
+					description.baseColor = {0.9f, 0.55f, 0.35f, 1.0f};
+					description.parameters = parameters.span();
+					return renderer_.addMaterial(description);
+				};
+				auto unlitOutline = addOutline(0.0f, {0.08f, 0.08f, 0.08f, 1.0f});
+				if (!unlitOutline) {
+					std::fprintf(stderr, "unlit outline setup failed: %s\n", unlitOutline.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				auto litOutline = addOutline(1.0f, {0.95f, 0.18f, 0.08f, 1.0f});
+				if (!litOutline) {
+					std::fprintf(stderr, "lit outline setup failed: %s\n", litOutline.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				eos::samples::configureOutlineLitScene(
+					scene_, sphereMesh->index, unlitOutline->index, litOutline->index);
+			} else if (edges) {
+				auto edgeCube = eos::samples::makeCubeMesh();
+				auto edgeCubeMesh = eos::samples::addSampleMesh(renderer_, edgeCube);
+				if (!edgeCubeMesh) {
+					std::fprintf(stderr, "edge mesh setup failed: %s\n", edgeCubeMesh.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				eos::render::MaterialDesc description;
+				description.definition = "lit_pbcel";
+				description.baseColor = {0.78f, 0.52f, 0.38f, 1.0f};
+				auto material = renderer_.addMaterial(description);
+				if (!material) {
+					std::fprintf(stderr, "edge material setup failed: %s\n", material.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				auto first = renderer_.createEdgeGroup();
+				auto second = renderer_.createEdgeGroup();
+				if (!first || !second) {
+					std::fprintf(stderr, "edge group setup failed\n");
+					return SDL_APP_FAILURE;
+				}
+				if (auto result = renderer_.configureEdgeGroup(
+						*first, {.color = {0.95f, 0.20f, 0.12f, 1.0f}, .width = 1.0f, .threshold = 0.015f});
+					!result) {
+					std::fprintf(stderr, "edge group setup failed: %s\n", result.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				if (auto result = renderer_.configureEdgeGroup(
+						*second, {.color = {0.10f, 0.75f, 0.95f, 1.0f}, .width = 1.0f, .threshold = 0.015f});
+					!result) {
+					std::fprintf(stderr, "edge group setup failed: %s\n", result.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				eos::samples::configureEdgeScene(
+					scene_, edgeCubeMesh->index, material->index, first->index, second->index);
+			} else if (eyebrow) {
+				auto quad = eos::samples::makeQuadMesh();
+				auto quadMesh = eos::samples::addSampleMesh(renderer_, quad);
+				if (!quadMesh) {
+					std::fprintf(stderr, "eyebrow mesh setup failed: %s\n", quadMesh.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				eos::render::MaterialDesc hair;
+				hair.definition = "lit_hair";
+				hair.baseColor = {0.16f, 0.10f, 0.08f, 1.0f};
+				auto hairMaterial = renderer_.addMaterial(hair);
+				if (!hairMaterial) {
+					std::fprintf(stderr, "hair material setup failed: %s\n", hairMaterial.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				eos::render::MaterialDesc eyebrowDescription;
+				eyebrowDescription.definition = "lit_eyebrow";
+				eyebrowDescription.baseColor = {0.95f, 0.74f, 0.18f, 1.0f};
+				auto eyebrowMaterial = renderer_.addMaterial(eyebrowDescription);
+				if (!eyebrowMaterial) {
+					std::fprintf(
+						stderr, "eyebrow material setup failed: %s\n", eyebrowMaterial.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+				eos::samples::configureEyebrowScene(
+					scene_, quadMesh->index, hairMaterial->index, eyebrowMaterial->index);
 			} else if (mtoonCards) {
 				auto sphere = eos::samples::makeSphereMesh();
 				auto sphereMesh = renderer_.addMesh(sphere.vertices, sphere.indices);

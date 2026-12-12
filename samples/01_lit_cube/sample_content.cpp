@@ -4,7 +4,10 @@
 #include <array>
 #include <cmath>
 
+#include "lit_edges_material.h"
+#include "lit_eyebrow_material.h"
 #include "lit_flat_material.h"
+#include "lit_hair_material.h"
 #include "lit_mtoon_material.h"
 #include "lit_output_material.h"
 #include "lit_pbcel_material.h"
@@ -59,11 +62,13 @@ constexpr uint16_t kCubeIndices[] = {
 
 namespace {
 
-constexpr MaterialPack kMaterialPacks[] = {
-	{"lit_pbcel", eos::generated::kLitPbcelMaterialJson},
-	{"lit_unlit", eos::generated::kLitUnlitMaterialJson},
-	{"lit_flat", eos::generated::kLitFlatMaterialJson},
-	{"lit_mtoon", eos::generated::kLitMtoonMaterialJson},
+const MaterialPack kMaterialPacks[] = {
+	{"lit_pbcel", eos::generated::kLitPbcelMaterialJson()},
+	{"lit_unlit", eos::generated::kLitUnlitMaterialJson()},
+	{"lit_flat", eos::generated::kLitFlatMaterialJson()},
+	{"lit_mtoon", eos::generated::kLitMtoonMaterialJson()},
+	{"lit_hair", eos::generated::kLitHairMaterialJson()},
+	{"lit_eyebrow", eos::generated::kLitEyebrowMaterialJson()},
 };
 
 } // namespace
@@ -71,9 +76,10 @@ constexpr MaterialPack kMaterialPacks[] = {
 MaterialAssets materialAssets() {
 	return {
 		kMaterialPacks,
-		eos::generated::kLitOutputMaterialJson,
-		eos::generated::kLitPrepassMaterialJson,
-		eos::generated::kLitShadowMaterialJson,
+		eos::generated::kLitOutputMaterialJson(),
+		eos::generated::kLitPrepassMaterialJson(),
+		eos::generated::kLitShadowMaterialJson(),
+		eos::generated::kLitEdgesMaterialJson(),
 	};
 }
 
@@ -139,6 +145,34 @@ MeshData makeSphereMesh(uint32_t segments, uint32_t rings) {
 		}
 	}
 	return mesh;
+}
+
+eos::Result<eos::render::MeshHandle> addSampleMesh(eos::render::Renderer& renderer, const MeshData& mesh) {
+	std::vector<eos::math::Vec3f> positions;
+	std::vector<eos::math::Vec3f> normals;
+	std::vector<eos::math::Vec4f> tangents;
+	std::vector<eos::math::Vec2f> uvs;
+	std::vector<eos::math::Vec3f> outlineNormals;
+	positions.reserve(mesh.vertices.size());
+	normals.reserve(mesh.vertices.size());
+	tangents.reserve(mesh.vertices.size());
+	uvs.reserve(mesh.vertices.size());
+	outlineNormals.reserve(mesh.vertices.size());
+	for (const eos::render::Vertex& vertex : mesh.vertices) {
+		positions.push_back(vertex.position);
+		normals.push_back(vertex.normal);
+		tangents.push_back(vertex.tangent);
+		uvs.push_back(vertex.uv);
+		outlineNormals.push_back(vertex.normal);
+	}
+	eos::render::MeshDesc desc;
+	desc.positions = positions;
+	desc.normals = normals;
+	desc.tangents = tangents;
+	desc.uvs = uvs;
+	desc.outlineNormals = outlineNormals;
+	desc.indices = mesh.indices;
+	return renderer.addMesh(desc);
 }
 
 std::vector<uint8_t> makeCheckerTexture() {
@@ -642,6 +676,94 @@ void configureMultiDefinitionScene(
 
 	addCube({-1.1f, 0.0f, 0.0f}, 0.45f, defaultMaterial);
 	addCube({1.1f, 0.0f, 0.0f}, -0.45f, flatMaterial);
+}
+
+void configureOutlineScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material, bool screenMode) {
+	scene.clear();
+	scene.camera.position = {0.0f, 0.0f, 5.0f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.camera.fovYRadians = eos::math::radians(45.0f);
+	scene.camera.ev100 = 14.0f;
+	scene.lights.keyLight().direction = {0.35f, 0.8f, 0.55f};
+	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
+	scene.lights.keyLight().illuminance = 100000.0f;
+
+	const eos::render::Entity entity = scene.create();
+	scene.transforms().setLocal(
+		entity,
+		eos::math::rotationMatrix(eos::math::fromEuler(0.1f, screenMode ? -0.25f : 0.35f, 0.0f)) *
+			eos::math::scaleMatrix({1.5f, 1.5f, 1.5f}));
+	scene.renderables().add(entity, {.mesh = mesh, .material = material});
+}
+
+void configureOutlineLitScene(eos::render::Scene& scene, uint32_t mesh, uint32_t unlitMaterial, uint32_t litMaterial) {
+	scene.clear();
+	scene.camera.position = {0.0f, 0.0f, 6.0f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.camera.fovYRadians = eos::math::radians(45.0f);
+	scene.camera.ev100 = 14.0f;
+	scene.lights.keyLight().direction = {0.45f, 0.75f, 0.5f};
+	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
+	scene.lights.keyLight().illuminance = 100000.0f;
+
+	const auto add = [&](uint32_t material, float x) {
+		const eos::render::Entity entity = scene.create();
+		scene.transforms().setLocal(
+			entity, eos::math::translationMatrix({x, 0.0f, 0.0f}) * eos::math::scaleMatrix({1.25f, 1.25f, 1.25f}));
+		scene.renderables().add(entity, {.mesh = mesh, .material = material});
+	};
+	add(unlitMaterial, -1.15f);
+	add(litMaterial, 1.15f);
+}
+
+void configureEdgeScene(
+	eos::render::Scene& scene,
+	uint32_t mesh,
+	uint32_t material,
+	uint32_t firstGroup,
+	uint32_t secondGroup) {
+	scene.clear();
+	scene.camera.position = {0.0f, 0.0f, 5.5f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.camera.fovYRadians = eos::math::radians(45.0f);
+	scene.camera.ev100 = 14.0f;
+	scene.lights.keyLight().direction = {0.35f, 0.8f, 0.55f};
+	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
+	scene.lights.keyLight().illuminance = 100000.0f;
+
+	const auto add = [&](float x, float z, float scale, uint32_t group) {
+		const eos::render::Entity entity = scene.create();
+		scene.transforms().setLocal(
+			entity, eos::math::translationMatrix({x, 0.0f, z}) * eos::math::scaleMatrix({scale, scale, scale}));
+		scene.renderables().add(entity, {.mesh = mesh, .material = material, .edgeGroup = group});
+	};
+	add(-0.38f, 0.08f, 1.15f, firstGroup);
+	add(0.38f, 0.0f, 1.15f, secondGroup);
+}
+
+void configureEyebrowScene(
+	eos::render::Scene& scene,
+	uint32_t quadMesh,
+	uint32_t hairMaterial,
+	uint32_t eyebrowMaterial) {
+	scene.clear();
+	scene.camera.position = {0.0f, 0.0f, 3.4f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.camera.fovYRadians = eos::math::radians(45.0f);
+	scene.camera.ev100 = 14.0f;
+	scene.lights.keyLight().direction = {0.3f, 0.8f, 0.6f};
+	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
+	scene.lights.keyLight().illuminance = 100000.0f;
+
+	const eos::render::Entity hair = scene.create();
+	scene.transforms().setLocal(
+		hair, eos::math::translationMatrix({0.0f, 0.1f, 0.0f}) * eos::math::scaleMatrix({2.4f, 1.5f, 1.0f}));
+	scene.renderables().add(hair, {.mesh = quadMesh, .material = hairMaterial});
+
+	const eos::render::Entity eyebrow = scene.create();
+	scene.transforms().setLocal(
+		eyebrow, eos::math::translationMatrix({0.25f, -0.22f, -0.15f}) * eos::math::scaleMatrix({0.9f, 0.18f, 1.0f}));
+	scene.renderables().add(eyebrow, {.mesh = quadMesh, .material = eyebrowMaterial});
 }
 
 } // namespace eos::samples

@@ -38,6 +38,20 @@ eos_add_shader_pack(lit_mtoon
   SOURCE "${CMAKE_SOURCE_DIR}/materials/mtoon.slang"
   VARIANTS 1
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
+eos_add_shader_pack(lit_edges
+  SOURCE "${CMAKE_SOURCE_DIR}/shaders/eos/edges.slang"
+  VARIANTS 1
+  PASS_NAME edges
+  PASS_KIND custom
+  INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
+eos_add_shader_pack(lit_hair
+  SOURCE "${CMAKE_SOURCE_DIR}/materials/hair.slang"
+  VARIANTS 1
+  INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
+eos_add_shader_pack(lit_eyebrow
+  SOURCE "${CMAKE_SOURCE_DIR}/materials/eyebrow.slang"
+  VARIANTS 1
+  INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
 
 add_library(eos_lit_cube_content STATIC
   sample_content.cpp)
@@ -51,7 +65,10 @@ target_include_directories(eos_lit_cube_content PUBLIC
   "${EOS_SHADER_lit_prepass_OUT_DIR}"
   "${EOS_SHADER_lit_shadow_OUT_DIR}"
   "${EOS_SHADER_lit_flat_OUT_DIR}"
-  "${EOS_SHADER_lit_mtoon_OUT_DIR}")
+  "${EOS_SHADER_lit_mtoon_OUT_DIR}"
+  "${EOS_SHADER_lit_edges_OUT_DIR}"
+  "${EOS_SHADER_lit_hair_OUT_DIR}"
+  "${EOS_SHADER_lit_eyebrow_OUT_DIR}")
 target_link_libraries(eos_lit_cube_content PUBLIC
   eos::render)
 add_dependencies(eos_lit_cube_content
@@ -61,7 +78,10 @@ add_dependencies(eos_lit_cube_content
   eos_shader_pack_lit_prepass
   eos_shader_pack_lit_shadow
   eos_shader_pack_lit_flat
-  eos_shader_pack_lit_mtoon)
+  eos_shader_pack_lit_mtoon
+  eos_shader_pack_lit_edges
+  eos_shader_pack_lit_hair
+  eos_shader_pack_lit_eyebrow)
 
 if(NOT EMSCRIPTEN)
   add_executable(eos_lit_cube_headless headless.cpp)

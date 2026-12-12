@@ -37,6 +37,8 @@ interface IMaterial {
     // Outline accessors are split by stage. Width lives in the vertex stage;
     // colour and lighting mix live in the fragment stage.
     static float outlineWidth(StandardVaryings input) { return 0.0; }
+    // 0 = world-space metres, 1 = screen-height fraction.
+    static float outlineMode() { return 0.0; }
     static float3 outlineColor(Model.Surface surface) { return float3(0.0, 0.0, 0.0); }
     static float outlineLightingMix(Model.Surface surface) { return 0.0; }
 

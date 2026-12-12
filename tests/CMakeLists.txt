@@ -198,6 +198,102 @@ if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
     LABELS "image;native"
     TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME outline_world_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/outline_world_${EOS_GOLDEN_BACKEND}_256.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/outline_world_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -DHEIGHT=256
+      "-DEXTRA=--outline-world --tonemap 0"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(outline_world_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME outline_screen_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/outline_screen_${EOS_GOLDEN_BACKEND}_256.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/outline_screen_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -DHEIGHT=256
+      "-DEXTRA=--outline-screen --tonemap 0"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(outline_screen_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME outline_screen_512_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/outline_screen_${EOS_GOLDEN_BACKEND}_512.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/outline_screen_512_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=512
+      -DHEIGHT=512
+      "-DEXTRA=--outline-screen --tonemap 0"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(outline_screen_512_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME outline_lit_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/outline_lit_${EOS_GOLDEN_BACKEND}_256.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/outline_lit_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -DHEIGHT=256
+      "-DEXTRA=--outline-lit --tonemap 0"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(outline_lit_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME eyebrow_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/eyebrow_${EOS_GOLDEN_BACKEND}_256.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/eyebrow_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -DHEIGHT=256
+      "-DEXTRA=--eyebrow --tonemap 0"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(eyebrow_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME edges_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/edges_${EOS_GOLDEN_BACKEND}_256.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/edges_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -DHEIGHT=256
+      "-DEXTRA=--edges --tonemap 0"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(edges_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
 endif()
 
 if(TARGET eos_gltf_viewer_headless AND TARGET eos-imgdiff)
@@ -425,6 +521,87 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
         --tonemap 0
         --out "${CMAKE_BINARY_DIR}/tests/shadow_scene_web.png")
     set_tests_properties(shadow_scene_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 180
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+
+    add_test(NAME outline_world_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_lit_cube.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube/eos_lit_cube.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/outline_world_chrome_256.png"
+        --outline-world
+        --tonemap 0
+        --out "${CMAKE_BINARY_DIR}/tests/outline_world_web.png")
+    set_tests_properties(outline_world_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 180
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME outline_screen_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_lit_cube.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube/eos_lit_cube.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/outline_screen_chrome_256.png"
+        --outline-screen
+        --tonemap 0
+        --out "${CMAKE_BINARY_DIR}/tests/outline_screen_web.png")
+    set_tests_properties(outline_screen_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 180
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME outline_lit_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_lit_cube.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube/eos_lit_cube.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/outline_lit_chrome_256.png"
+        --outline-lit
+        --tonemap 0
+        --out "${CMAKE_BINARY_DIR}/tests/outline_lit_web.png")
+    set_tests_properties(outline_lit_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 180
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME eyebrow_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_lit_cube.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube/eos_lit_cube.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/eyebrow_chrome_256.png"
+        --eyebrow
+        --tonemap 0
+        --out "${CMAKE_BINARY_DIR}/tests/eyebrow_web.png")
+    set_tests_properties(eyebrow_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 180
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME edges_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_lit_cube.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube/eos_lit_cube.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/edges_chrome_256.png"
+        --edges
+        --tonemap 0
+        --out "${CMAKE_BINARY_DIR}/tests/edges_web.png")
+    set_tests_properties(edges_web PROPERTIES
       LABELS "image;web"
       TIMEOUT 180
       ENVIRONMENT "${_eos_web_test_env}"

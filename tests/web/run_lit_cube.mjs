@@ -20,6 +20,11 @@ function parseArgs() {
     multiDefinition: false,
     mtoon: false,
     shadows: false,
+    outlineWorld: false,
+    outlineScreen: false,
+    outlineLit: false,
+    edges: false,
+    eyebrow: false,
   };
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; ++i) {
@@ -35,6 +40,11 @@ function parseArgs() {
     else if (argv[i] === '--multi-definition') args.multiDefinition = true;
     else if (argv[i] === '--mtoon') args.mtoon = true;
     else if (argv[i] === '--shadows') args.shadows = true;
+    else if (argv[i] === '--outline-world') args.outlineWorld = true;
+    else if (argv[i] === '--outline-screen') args.outlineScreen = true;
+    else if (argv[i] === '--outline-lit') args.outlineLit = true;
+    else if (argv[i] === '--edges') args.edges = true;
+    else if (argv[i] === '--eyebrow') args.eyebrow = true;
     else if (argv[i] === '--update-golden') args.updateGolden = true;
     else throw new Error(`unknown argument: ${argv[i]}`);
   }
@@ -42,7 +52,8 @@ function parseArgs() {
     throw new Error(
       'usage: run_lit_cube.mjs --app FILE --root DIR --imgdiff FILE --golden FILE ' +
         '[--variant N] [--gain F] [--tonemap N] [--multi-material] ' +
-        '[--multi-definition] [--mtoon] [--shadows] [--update-golden]'
+        '[--multi-definition] [--mtoon] [--shadows] [--outline-world] ' +
+        '[--outline-screen] [--outline-lit] [--edges] [--eyebrow] [--update-golden]'
     );
   }
   return args;
@@ -85,6 +96,11 @@ async function main() {
     if (args.multiDefinition) query.set('multi_definition', '1');
     if (args.mtoon) query.set('mtoon', '1');
     if (args.shadows) query.set('shadows', '1');
+    if (args.outlineWorld) query.set('outline_world', '1');
+    if (args.outlineScreen) query.set('outline_screen', '1');
+    if (args.outlineLit) query.set('outline_lit', '1');
+    if (args.edges) query.set('edges', '1');
+    if (args.eyebrow) query.set('eyebrow', '1');
     await page.goto(`http://127.0.0.1:${port}/${relative}?${query.toString()}`);
     await page.waitForFunction(() => window.eosCaptureDone === true, null, {
       timeout: 120000,

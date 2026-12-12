@@ -39,12 +39,12 @@ struct ToonParams {
     [eosDefault(32.0)] float specularShininess; // 176
     [eosDefault(0.0)] float hairIntensity; // 180
     [eosDefault(8.0)] float hairShift; // 184
-    float pad0;                   // 188
+    [eosDefault(0.0)] float outlineWidthMode; // 188
     [eosDefault4(0.0, 0.0, 0.0, 1.0)] float4 hairColor; // 192
     [eosDefault(0.0)] float keyLightNormalization; // 208
     [eosDefault(1.0)] float receiveShadow; // 212
     [eosDefault(1.0)] float selfShadow; // 216
-    float pad3;                   // 220
+    [eosDefault(0.0)] float outlineLightingMix; // 220
 };
 
 // The material source defines EOS_MATERIAL_ATTRIBUTES before including this
@@ -174,7 +174,9 @@ struct PBCelMaterial : IMaterial {
     static override float3 shadingNormal(Model.Surface surface) { return surface.normal; }
     static override float receiveShadow(Model.Surface surface) { return surface.receiveShadow; }
     static override float outlineWidth(StandardVaryings input) { return params.outlineWidth; }
+    static override float outlineMode() { return params.outlineWidthMode; }
     static override float3 outlineColor(Model.Surface surface) { return params.outlineColor.rgb; }
+    static override float outlineLightingMix(Model.Surface surface) { return params.outlineLightingMix; }
     static override float3 finish(Model.Surface surface, float3 color) { return color * kGain; }
 };
 
@@ -189,6 +191,8 @@ struct UnlitMaterial : IMaterial {
     static override float3 shadingNormal(Model.Surface surface) { return surface.normal; }
     static override float receiveShadow(Model.Surface surface) { return surface.receiveShadow; }
     static override float outlineWidth(StandardVaryings input) { return params.outlineWidth; }
+    static override float outlineMode() { return params.outlineWidthMode; }
     static override float3 outlineColor(Model.Surface surface) { return params.outlineColor.rgb; }
+    static override float outlineLightingMix(Model.Surface surface) { return params.outlineLightingMix; }
     static override float3 finish(Model.Surface surface, float3 color) { return color * kGain; }
 };

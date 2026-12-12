@@ -26,6 +26,7 @@ struct MaterialAssets {
 	std::string_view outputJson;
 	std::string_view prepassJson;
 	std::string_view shadowJson;
+	std::string_view edgeJson;
 };
 
 [[nodiscard]] MaterialAssets materialAssets();
@@ -41,6 +42,10 @@ struct MaterialAssets {
 
 // UV sphere with smooth normals, used by the toon shading cards.
 [[nodiscard]] MeshData makeSphereMesh(uint32_t segments = 32, uint32_t rings = 16);
+
+// Uploads a MeshData through the streamed MeshDesc path. Outline normals fall
+// back to the shading normals so inverted-hull tests have data in stream 3.
+[[nodiscard]] eos::Result<eos::render::MeshHandle> addSampleMesh(eos::render::Renderer& renderer, const MeshData& mesh);
 
 // 16x16 grayscale checker, RGBA8.
 [[nodiscard]] std::vector<uint8_t> makeCheckerTexture();
@@ -106,5 +111,27 @@ void configureMultiDefinitionScene(
 	uint32_t cubeMesh,
 	uint32_t defaultMaterial,
 	uint32_t flatMaterial);
+
+// Inverted-hull test: one sphere. screenMode selects clip-space extrusion.
+void configureOutlineScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material, bool screenMode);
+
+// Lit-outline test: two spheres with outlineLightingMix 0 and 1.
+void configureOutlineLitScene(eos::render::Scene& scene, uint32_t mesh, uint32_t unlitMaterial, uint32_t litMaterial);
+
+// Screen-space edge test: two overlapping cubes with different edge groups.
+void configureEdgeScene(
+	eos::render::Scene& scene,
+	uint32_t mesh,
+	uint32_t material,
+	uint32_t firstGroup,
+	uint32_t secondGroup);
+
+// Stencil layering test: a large hair quad writes stencil, a small eyebrow quad
+// behind it draws only through the eyebrow pass.
+void configureEyebrowScene(
+	eos::render::Scene& scene,
+	uint32_t quadMesh,
+	uint32_t hairMaterial,
+	uint32_t eyebrowMaterial);
 
 } // namespace eos::samples

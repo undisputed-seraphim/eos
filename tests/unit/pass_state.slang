@@ -9,7 +9,7 @@ struct PassStateParams {
     float alphaCutoff;
 };
 
-[eosMaterial("PassStateMaterial")] [eosPass("main", "forward")] [eosPass("eyebrow", "eyebrow")]
+[eosMaterial("PassStateMaterial")] [eosPass("main", "forward")] [eosPass("outline", "outline")] [eosPass("eyebrow", "eyebrow")]
     [eosPassState(
         "eyebrow",
         "queue=2500;cull=none;depthWrite=0;blend=alpha;stencil.front.compare=equal;stencil.reference=2;stencil.writeMask=0")]
