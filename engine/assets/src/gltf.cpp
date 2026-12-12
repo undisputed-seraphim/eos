@@ -1,8 +1,11 @@
 #include "eos/assets/gltf.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -133,6 +136,68 @@ struct CgltfGuard {
 }
 
 } // namespace
+
+std::vector<eos::math::Vec3f>
+computeSmoothedNormals(std::span<const eos::math::Vec3f> positions, std::span<const uint32_t> indices) {
+	std::vector<eos::math::Vec3f> normals(positions.size());
+	if (positions.empty())
+		return normals;
+
+	const auto keyFor = [](const eos::math::Vec3f& position) {
+		constexpr double scale = 10000.0;
+		return std::array<int64_t, 3>{
+			static_cast<int64_t>(std::llround(static_cast<double>(position.x) * scale)),
+			static_cast<int64_t>(std::llround(static_cast<double>(position.y) * scale)),
+			static_cast<int64_t>(std::llround(static_cast<double>(position.z) * scale)),
+		};
+	};
+	const auto cornerAngle = [](const eos::math::Vec3f& a, const eos::math::Vec3f& b) {
+		const float lengthA = eos::math::length(a);
+		const float lengthB = eos::math::length(b);
+		if (lengthA < 1.0e-8f || lengthB < 1.0e-8f)
+			return 0.0f;
+		const float cosine = eos::math::dot(a, b) / (lengthA * lengthB);
+		return std::acos(std::clamp(cosine, -1.0f, 1.0f));
+	};
+
+	std::map<std::array<int64_t, 3>, eos::math::Vec3f> accumulated;
+	const auto addTriangle = [&](uint32_t i0, uint32_t i1, uint32_t i2) {
+		if (i0 >= positions.size() || i1 >= positions.size() || i2 >= positions.size())
+			return;
+		const eos::math::Vec3f& p0 = positions[i0];
+		const eos::math::Vec3f& p1 = positions[i1];
+		const eos::math::Vec3f& p2 = positions[i2];
+		const eos::math::Vec3f e01 = p1 - p0;
+		const eos::math::Vec3f e02 = p2 - p0;
+		eos::math::Vec3f face = eos::math::cross(e01, e02);
+		const float length = eos::math::length(face);
+		if (length < 1.0e-8f)
+			return;
+		face = face / length;
+		accumulated[keyFor(p0)] += face * cornerAngle(e01, e02);
+		accumulated[keyFor(p1)] += face * cornerAngle(p0 - p1, p2 - p1);
+		accumulated[keyFor(p2)] += face * cornerAngle(p0 - p2, p1 - p2);
+	};
+
+	if (indices.empty()) {
+		for (size_t index = 0; index + 2 < positions.size(); index += 3)
+			addTriangle(
+				static_cast<uint32_t>(index), static_cast<uint32_t>(index + 1), static_cast<uint32_t>(index + 2));
+	} else {
+		for (size_t index = 0; index + 2 < indices.size(); index += 3)
+			addTriangle(indices[index], indices[index + 1], indices[index + 2]);
+	}
+
+	for (size_t index = 0; index < positions.size(); ++index) {
+		const auto found = accumulated.find(keyFor(positions[index]));
+		if (found == accumulated.end())
+			continue;
+		const float length = eos::math::length(found->second);
+		if (length > 1.0e-8f)
+			normals[index] = found->second / length;
+	}
+	return normals;
+}
 
 Result<GltfAsset> loadGltf(std::string_view path) {
 	const std::string pathString(path);
@@ -283,6 +348,9 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 			const cgltf_accessor* normals = nullptr;
 			const cgltf_accessor* texcoords = nullptr;
 			const cgltf_accessor* tangents = nullptr;
+			const cgltf_accessor* outlineNormals = nullptr;
+			const cgltf_accessor* faceNormals = nullptr;
+			const cgltf_accessor* colors = nullptr;
 			for (cgltf_size attributeIndex = 0; attributeIndex < primitive.attributes_count; ++attributeIndex) {
 				const cgltf_attribute& attribute = primitive.attributes[attributeIndex];
 				if (attribute.type == cgltf_attribute_type_position)
@@ -291,7 +359,15 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 					normals = attribute.data;
 				else if (attribute.type == cgltf_attribute_type_tangent)
 					tangents = attribute.data;
-				else if (
+				else if (attribute.type == cgltf_attribute_type_color && attribute.index == 0)
+					colors = attribute.data;
+				else if (attribute.type == cgltf_attribute_type_custom && attribute.name != nullptr) {
+					const std::string_view name(attribute.name);
+					if (name == "_OUTLINE_NORMAL" || name == "_SMOOTHNORMAL")
+						outlineNormals = attribute.data;
+					else if (name == "_FACE_NORMAL")
+						faceNormals = attribute.data;
+				} else if (
 					attribute.type == cgltf_attribute_type_texcoord &&
 					static_cast<cgltf_size>(attribute.index) == texcoordIndex)
 					texcoords = attribute.data;
@@ -302,6 +378,8 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 				return makeError("glTF primitive is missing the requested TEXCOORD set", "eos.assets");
 			if (positions->is_sparse || (normals != nullptr && normals->is_sparse) ||
 				(texcoords != nullptr && texcoords->is_sparse) || (tangents != nullptr && tangents->is_sparse) ||
+				(outlineNormals != nullptr && outlineNormals->is_sparse) ||
+				(faceNormals != nullptr && faceNormals->is_sparse) || (colors != nullptr && colors->is_sparse) ||
 				(primitive.indices != nullptr && primitive.indices->is_sparse)) {
 				return makeError("sparse glTF accessors are not supported", "eos.assets");
 			}
@@ -314,6 +392,9 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 				float normal[3] = {0.0f, 1.0f, 0.0f};
 				float uv[2] = {0.0f, 0.0f};
 				float tangent[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+				float outlineNormal[3] = {0.0f, 0.0f, 0.0f};
+				float faceNormal[3] = {0.0f, 0.0f, 0.0f};
+				float color[4] = {1.0f, 1.0f, 1.0f, 1.0f};
 				if (!readAccessorFloat(*positions, vertexIndex, position, 3))
 					return makeError("failed to read a glTF position accessor", "eos.assets");
 				if (normals != nullptr && !readAccessorFloat(*normals, vertexIndex, normal, 3))
@@ -322,12 +403,41 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 					return makeError("failed to read a glTF texcoord accessor", "eos.assets");
 				if (tangents != nullptr && !readAccessorFloat(*tangents, vertexIndex, tangent, 4))
 					return makeError("failed to read a glTF tangent accessor", "eos.assets");
+				if (outlineNormals != nullptr && !readAccessorFloat(*outlineNormals, vertexIndex, outlineNormal, 3))
+					return makeError("failed to read a glTF outline normal accessor", "eos.assets");
+				if (faceNormals != nullptr && !readAccessorFloat(*faceNormals, vertexIndex, faceNormal, 3))
+					return makeError("failed to read a glTF face normal accessor", "eos.assets");
+				if (colors != nullptr) {
+					const cgltf_size components = colors->type == cgltf_type_vec4 ? 4 : 3;
+					if (!readAccessorFloat(*colors, vertexIndex, color, components))
+						return makeError("failed to read a glTF colour accessor", "eos.assets");
+				}
 
 				MeshVertex& vertex = mesh.vertices[vertexIndex];
 				vertex.position = {position[0], position[1], position[2]};
 				vertex.normal = {normal[0], normal[1], normal[2]};
 				vertex.uv = {uv[0], uv[1]};
 				vertex.tangent = {tangent[0], tangent[1], tangent[2], tangent[3]};
+				vertex.outlineNormal = {outlineNormal[0], outlineNormal[1], outlineNormal[2]};
+				vertex.authoredOutlineNormal = outlineNormals != nullptr;
+				vertex.hasNormal = normals != nullptr;
+				vertex.color = {color[0], color[1], color[2], color[3]};
+				if (faceNormals != nullptr) {
+					eos::math::Vec3f authoredNormal{faceNormal[0], faceNormal[1], faceNormal[2]};
+					const float normalLength = eos::math::length(authoredNormal);
+					if (normalLength > 1.0e-8f) {
+						vertex.normal = authoredNormal / normalLength;
+						eos::math::Vec3f authoredTangent = {vertex.tangent.x, vertex.tangent.y, vertex.tangent.z};
+						authoredTangent =
+							authoredTangent - vertex.normal * eos::math::dot(authoredTangent, vertex.normal);
+						const float tangentLength = eos::math::length(authoredTangent);
+						if (tangentLength > 1.0e-8f) {
+							authoredTangent = authoredTangent / tangentLength;
+							vertex.tangent = {
+								authoredTangent.x, authoredTangent.y, authoredTangent.z, vertex.tangent.w};
+						}
+					}
+				}
 				mesh.bounds = mesh.bounds.merged({vertex.position, vertex.position});
 			}
 
@@ -350,6 +460,42 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 			meshPrimitives[static_cast<size_t>(meshIndex)].push_back(static_cast<uint32_t>(asset.meshes.size()));
 			primitiveMaterials.push_back(materialIndex);
 			asset.meshes.push_back(std::move(mesh));
+		}
+	}
+
+	// Smoothed outline normals weld across every primitive of a glTF mesh, not
+	// per primitive, so inverted-hull outlines do not crack at material seams.
+	for (const std::vector<uint32_t>& group : meshPrimitives) {
+		if (group.empty())
+			continue;
+		struct Source {
+			uint32_t mesh = 0;
+			uint32_t vertex = 0;
+		};
+		std::vector<eos::math::Vec3f> positions;
+		std::vector<uint32_t> indices;
+		std::vector<Source> sources;
+		for (const uint32_t meshIndex : group) {
+			const Mesh& mesh = asset.meshes[meshIndex];
+			const uint32_t vertexBase = static_cast<uint32_t>(positions.size());
+			for (uint32_t vertexIndex = 0; vertexIndex < mesh.vertices.size(); ++vertexIndex) {
+				positions.push_back(mesh.vertices[vertexIndex].position);
+				sources.push_back({meshIndex, vertexIndex});
+			}
+			for (const uint32_t index : mesh.indices)
+				indices.push_back(vertexBase + index);
+		}
+		const std::vector<eos::math::Vec3f> smoothedNormals = computeSmoothedNormals(positions, indices);
+		for (size_t index = 0; index < sources.size(); ++index) {
+			MeshVertex& vertex = asset.meshes[sources[index].mesh].vertices[sources[index].vertex];
+			if (vertex.authoredOutlineNormal)
+				continue;
+			eos::math::Vec3f normal = smoothedNormals[index];
+			if (eos::math::length(normal) < 1.0e-8f)
+				continue;
+			if (vertex.hasNormal && eos::math::dot(normal, vertex.normal) < 0.0f)
+				normal = normal * -1.0f;
+			vertex.outlineNormal = normal;
 		}
 	}
 

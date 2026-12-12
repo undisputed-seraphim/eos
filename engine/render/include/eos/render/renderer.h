@@ -36,6 +36,40 @@ struct Vertex {
 	eos::math::Vec4f tangent{0.0f, 0.0f, 0.0f, 1.0f};
 };
 
+// Usage-based vertex streams. Stream 0 is position, stream 1 carries
+// normal/tangent/UVs, stream 2 joints/weights and stream 3 outline normals and
+// vertex colour. Pipelines bind only the streams their vertex entry reflects.
+inline constexpr uint32_t kVertexStreamCount = 4;
+inline constexpr uint32_t kMaxVertexStreamAttributes = 8;
+
+inline constexpr uint32_t kPositionStreamStride = 12;
+inline constexpr uint32_t kAttributeStreamStride = 44;
+inline constexpr uint32_t kSkinStreamStride = 16;
+inline constexpr uint32_t kOutlineStreamStride = 28;
+
+struct MeshSubmesh {
+	uint32_t firstIndex = 0;
+	uint32_t indexCount = 0;
+	// UINT32_MAX means the render item's material.
+	uint32_t material = UINT32_MAX;
+};
+
+// One span per attribute. Missing optional spans are filled with zeros or read
+// from the shared default stream at draw time.
+struct MeshDesc {
+	std::span<const eos::math::Vec3f> positions;
+	std::span<const eos::math::Vec3f> normals;
+	std::span<const eos::math::Vec4f> tangents;
+	std::span<const eos::math::Vec2f> uvs;
+	std::span<const eos::math::Vec2f> uv1s;
+	std::span<const eos::math::Vec4f> colors;
+	std::span<const eos::math::Vec3f> outlineNormals;
+	std::span<const std::array<uint16_t, 4>> joints;
+	std::span<const std::array<uint16_t, 4>> weights;
+	std::span<const uint32_t> indices;
+	std::span<const MeshSubmesh> submeshes;
+};
+
 struct MeshHandle {
 	uint32_t index = UINT32_MAX;
 
@@ -197,6 +231,7 @@ public:
 	[[nodiscard]] bool initialized() const noexcept { return device_ != nullptr; }
 
 	Result<MeshHandle> addMesh(std::span<const Vertex> vertices, std::span<const uint32_t> indices);
+	Result<MeshHandle> addMesh(const MeshDesc& desc);
 	Result<MaterialHandle> addMaterial(const MaterialDesc& desc);
 	Result<void> setMaterialBaseColor(MaterialHandle handle, const eos::math::Vec4f& color);
 	Result<void> setMaterialAlphaCutoff(MaterialHandle handle, float cutoff);
@@ -227,10 +262,17 @@ public:
 	[[nodiscard]] const gpu::FrameStats& stats() const noexcept { return stats_; }
 
 private:
+	struct VertexStream {
+		wgpu::Buffer buffer;
+		uint32_t stride = 0;
+		uint32_t count = 0;
+	};
+
 	struct Mesh {
-		wgpu::Buffer vertexBuffer;
+		std::array<VertexStream, kVertexStreamCount> streams;
 		wgpu::Buffer indexBuffer;
 		uint32_t indexCount = 0;
+		std::vector<MeshSubmesh> submeshes;
 		eos::math::AABB bounds = eos::math::AABB::empty();
 	};
 
@@ -276,6 +318,8 @@ private:
 		const eos::material::PassDesc* desc = nullptr;
 		std::vector<wgpu::ShaderModule> vertex;
 		std::vector<wgpu::ShaderModule> fragment;
+		// Vertex-buffer slot for each physical stream, or -1 when unused.
+		std::vector<std::array<int8_t, kVertexStreamCount>> streamSlots;
 	};
 
 	struct MaterialDefinition {
@@ -378,6 +422,13 @@ private:
 	rebuildDefinition(const MaterialDefinition& definition, const eos::material::MaterialDesc& description);
 	Result<void> ensureHdrBindGroup(const wgpu::TextureView& view);
 	Result<void> ensureObjectBuffer(uint32_t count);
+	Result<void> ensureDefaultVertexBuffer(uint32_t vertexCount);
+	void bindVertexStreams(
+		wgpu::RenderPassEncoder& pass,
+		const Mesh& mesh,
+		const std::array<int8_t, kVertexStreamCount>& streamSlots) const;
+	[[nodiscard]] const std::array<int8_t, kVertexStreamCount>*
+	streamSlotsFor(const MaterialInstance& material, eos::material::PassKind kind) const noexcept;
 	void buildBatches();
 	Result<void> updateFrameData(const Scene& scene, const View& view, uint32_t width, uint32_t height);
 	void sortRenderItems(std::span<const RenderItem> items, const Camera& camera);
@@ -408,6 +459,10 @@ private:
 	std::vector<wgpu::ShaderModule> prepassFragmentModules_;
 	std::vector<wgpu::ShaderModule> shadowVertexModules_;
 	std::vector<wgpu::ShaderModule> shadowFragmentModules_;
+	std::array<int8_t, kVertexStreamCount> prepassStreamSlots_{};
+	std::array<int8_t, kVertexStreamCount> shadowStreamSlots_{};
+	wgpu::Buffer defaultVertexBuffer_;
+	uint64_t defaultVertexBufferSize_ = 0;
 
 	wgpu::BindGroupLayout viewLayout_;
 	wgpu::BindGroupLayout shadowViewLayout_;

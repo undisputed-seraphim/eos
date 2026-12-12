@@ -388,6 +388,27 @@ Result<Library> Library::fromJson(std::string_view json) {
 						variant.fragmentEntry = getString(variantObject, "fragmentEntry");
 						variant.vertexWgsl = getString(variantObject, "vertexWgsl");
 						variant.fragmentWgsl = getString(variantObject, "fragmentWgsl");
+						if (const boost::json::array* inputs = getArray(variantObject, "inputs")) {
+							for (const boost::json::value& inputValue : *inputs) {
+								if (!inputValue.is_object())
+									return makeError(
+										"material '" + material.name + "' pass '" + pass.name +
+											"' has a non-object vertex input",
+										"eos.material");
+								const boost::json::object& inputObject = inputValue.as_object();
+								VertexInputDesc input;
+								input.name = getString(inputObject, "name");
+								input.semantic = getString(inputObject, "semantic");
+								input.location = static_cast<uint32_t>(getInt(inputObject, "location", 0));
+								input.type = getString(inputObject, "type");
+								if (input.semantic.empty())
+									return makeError(
+										"material '" + material.name + "' pass '" + pass.name +
+											"' has a vertex input without a semantic",
+										"eos.material");
+								variant.inputs.push_back(std::move(input));
+							}
+						}
 						pass.variants.push_back(std::move(variant));
 					}
 				}

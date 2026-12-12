@@ -18,17 +18,35 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 	std::vector<eos::render::MeshHandle> meshes;
 	meshes.reserve(asset.meshes.size());
 	for (const eos::assets::Mesh& mesh : asset.meshes) {
-		std::vector<eos::render::Vertex> vertices;
-		vertices.reserve(mesh.vertices.size());
+		std::vector<eos::math::Vec3f> positions;
+		std::vector<eos::math::Vec3f> normals;
+		std::vector<eos::math::Vec4f> tangents;
+		std::vector<eos::math::Vec2f> uvs;
+		std::vector<eos::math::Vec3f> outlineNormals;
+		std::vector<eos::math::Vec4f> colors;
+		positions.reserve(mesh.vertices.size());
+		normals.reserve(mesh.vertices.size());
+		tangents.reserve(mesh.vertices.size());
+		uvs.reserve(mesh.vertices.size());
+		outlineNormals.reserve(mesh.vertices.size());
+		colors.reserve(mesh.vertices.size());
 		for (const eos::assets::MeshVertex& vertex : mesh.vertices) {
-			vertices.push_back({
-				vertex.position,
-				vertex.normal,
-				vertex.uv,
-				vertex.tangent,
-			});
+			positions.push_back(vertex.position);
+			normals.push_back(vertex.normal);
+			tangents.push_back(vertex.tangent);
+			uvs.push_back(vertex.uv);
+			outlineNormals.push_back(vertex.outlineNormal);
+			colors.push_back(vertex.color);
 		}
-		auto handle = renderer.addMesh(vertices, mesh.indices);
+		eos::render::MeshDesc desc;
+		desc.positions = positions;
+		desc.normals = normals;
+		desc.tangents = tangents;
+		desc.uvs = uvs;
+		desc.outlineNormals = outlineNormals;
+		desc.colors = colors;
+		desc.indices = mesh.indices;
+		auto handle = renderer.addMesh(desc);
 		if (!handle)
 			return eos::makeError(handle.error().message, handle.error().code);
 		meshes.push_back(*handle);

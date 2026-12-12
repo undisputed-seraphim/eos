@@ -333,6 +333,26 @@ def parameter_type(type_info: dict) -> str:
     return "unknown"
 
 
+def collect_vertex_inputs(vertex_reflection: dict) -> list[dict]:
+    inputs: list[dict] = []
+    for parameter in entry_point(vertex_reflection).get("parameters", []):
+        binding = parameter.get("binding", {})
+        if binding.get("kind") != "varyingInput":
+            continue
+        semantic = str(parameter.get("semanticName", ""))
+        if semantic.startswith("SV_"):
+            continue
+        inputs.append(
+            {
+                "name": parameter.get("name", ""),
+                "semantic": semantic,
+                "location": int(binding.get("index", 0)),
+                "type": parameter_type(parameter.get("type", {})),
+            }
+        )
+    return inputs
+
+
 def collect_parameters(reflection: dict) -> list[dict]:
     parameters: list[dict] = []
     for parameter in reflection.get("parameters", []):
@@ -538,6 +558,7 @@ def compile_pack(args: argparse.Namespace) -> None:
                     "fragmentEntry": fragment_entry,
                     "vertexWgsl": vertex_wgsl,
                     "fragmentWgsl": fragment_wgsl,
+                    "inputs": collect_vertex_inputs(vertex_reflection),
                 }
             )
 

@@ -43,6 +43,133 @@ static_assert(sizeof(OutputParams) == 16);
 	return std::max<uint64_t>(size, sizeof(eos::math::Vec4f));
 }
 
+struct SemanticStreamLayout {
+	uint32_t stream = 0;
+	uint32_t offset = 0;
+	wgpu::VertexFormat format = wgpu::VertexFormat::Float32x3;
+};
+
+[[nodiscard]] std::optional<SemanticStreamLayout> semanticStreamLayout(std::string_view semantic) {
+	if (semantic == "POSITION" || semantic == "POSITION0")
+		return SemanticStreamLayout{0, 0, wgpu::VertexFormat::Float32x3};
+	if (semantic == "NORMAL" || semantic == "NORMAL0")
+		return SemanticStreamLayout{1, 0, wgpu::VertexFormat::Float32x3};
+	if (semantic == "TANGENT" || semantic == "TANGENT0")
+		return SemanticStreamLayout{1, 12, wgpu::VertexFormat::Float32x4};
+	if (semantic == "UV" || semantic == "TEXCOORD_0" || semantic == "TEXCOORD0")
+		return SemanticStreamLayout{1, 28, wgpu::VertexFormat::Float32x2};
+	if (semantic == "UV1" || semantic == "TEXCOORD_1" || semantic == "TEXCOORD1")
+		return SemanticStreamLayout{1, 36, wgpu::VertexFormat::Float32x2};
+	if (semantic == "JOINTS" || semantic == "JOINTS_0" || semantic == "JOINTS0")
+		return SemanticStreamLayout{2, 0, wgpu::VertexFormat::Uint16x4};
+	if (semantic == "WEIGHTS" || semantic == "WEIGHTS_0" || semantic == "WEIGHTS0")
+		return SemanticStreamLayout{2, 8, wgpu::VertexFormat::Unorm16x4};
+	if (semantic == "OUTLINE_NORMAL" || semantic == "OUTLINE_NORMAL0")
+		return SemanticStreamLayout{3, 0, wgpu::VertexFormat::Float32x3};
+	if (semantic == "COLOR" || semantic == "COLOR0" || semantic == "COLOR_0")
+		return SemanticStreamLayout{3, 12, wgpu::VertexFormat::Float32x4};
+	return std::nullopt;
+}
+
+struct MeshStream1Vertex {
+	eos::math::Vec3f normal{0.0f, 1.0f, 0.0f};
+	eos::math::Vec4f tangent{0.0f, 0.0f, 0.0f, 1.0f};
+	eos::math::Vec2f uv{};
+	eos::math::Vec2f uv1{};
+};
+static_assert(sizeof(MeshStream1Vertex) == kAttributeStreamStride);
+
+struct MeshStream2Vertex {
+	std::array<uint16_t, 4> joints{};
+	std::array<uint16_t, 4> weights{};
+};
+static_assert(sizeof(MeshStream2Vertex) == kSkinStreamStride);
+
+struct MeshStream3Vertex {
+	eos::math::Vec3f outlineNormal{};
+	eos::math::Vec4f color{1.0f, 1.0f, 1.0f, 1.0f};
+};
+static_assert(sizeof(MeshStream3Vertex) == kOutlineStreamStride);
+
+[[nodiscard]] uint32_t vertexStreamStride(uint32_t stream) noexcept {
+	switch (stream) {
+	case 0:
+		return kPositionStreamStride;
+	case 1:
+		return kAttributeStreamStride;
+	case 2:
+		return kSkinStreamStride;
+	case 3:
+		return kOutlineStreamStride;
+	default:
+		return 0;
+	}
+}
+
+[[nodiscard]] Result<std::array<int8_t, kVertexStreamCount>>
+vertexStreamSlots(const eos::material::VariantDesc& variant) {
+	std::array<bool, kVertexStreamCount> used{};
+	for (const eos::material::VertexInputDesc& input : variant.inputs) {
+		if (input.semantic.rfind("SV_", 0) == 0)
+			continue;
+		const auto layout = semanticStreamLayout(input.semantic);
+		if (!layout)
+			return makeError(
+				"vertex input '" + input.name + "' has unknown semantic '" + input.semantic + "'", "eos.render");
+		used[layout->stream] = true;
+	}
+	std::array<int8_t, kVertexStreamCount> slots{};
+	slots.fill(-1);
+	int8_t next = 0;
+	for (uint32_t stream = 0; stream < kVertexStreamCount; ++stream) {
+		if (used[stream])
+			slots[stream] = next++;
+	}
+	return slots;
+}
+
+struct VertexLayoutStorage {
+	std::array<std::array<wgpu::VertexAttribute, kMaxVertexStreamAttributes>, kVertexStreamCount> attributes{};
+	std::array<uint32_t, kVertexStreamCount> counts{};
+	std::array<wgpu::VertexBufferLayout, kVertexStreamCount> buffers{};
+	uint32_t bufferCount = 0;
+};
+
+[[nodiscard]] Result<void> buildVertexLayouts(
+	const eos::material::VariantDesc& variant,
+	const std::array<int8_t, kVertexStreamCount>& slots,
+	VertexLayoutStorage& out) {
+	out.counts.fill(0);
+	for (const eos::material::VertexInputDesc& input : variant.inputs) {
+		if (input.semantic.rfind("SV_", 0) == 0)
+			continue;
+		const auto layout = semanticStreamLayout(input.semantic);
+		if (!layout)
+			return makeError(
+				"vertex input '" + input.name + "' has unknown semantic '" + input.semantic + "'", "eos.render");
+		if (slots[layout->stream] < 0)
+			return makeError("vertex stream is missing from the pipeline layout", "eos.render");
+		uint32_t& count = out.counts[layout->stream];
+		if (count >= kMaxVertexStreamAttributes)
+			return makeError("too many vertex attributes in one stream", "eos.render");
+		wgpu::VertexAttribute& attribute = out.attributes[layout->stream][count++];
+		attribute.format = layout->format;
+		attribute.offset = layout->offset;
+		attribute.shaderLocation = input.location;
+	}
+	out.bufferCount = 0;
+	for (uint32_t stream = 0; stream < kVertexStreamCount; ++stream) {
+		if (slots[stream] < 0)
+			continue;
+		wgpu::VertexBufferLayout& buffer = out.buffers[out.bufferCount++];
+		buffer.arrayStride = vertexStreamStride(stream);
+		buffer.stepMode = wgpu::VertexStepMode::Vertex;
+		buffer.attributeCount = out.counts[stream];
+		buffer.attributes = out.attributes[stream].data();
+	}
+	return {};
+}
+
 [[nodiscard]] Result<wgpu::Buffer>
 createBuffer(const wgpu::Device& device, uint64_t size, wgpu::BufferUsage usage, const char* label) {
 	wgpu::BufferDescriptor descriptor{};
@@ -385,6 +512,10 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 	}
 	{
 		const eos::material::VariantDesc& variant = prepassPass_->variants.front();
+		auto slots = vertexStreamSlots(variant);
+		if (!slots)
+			return makeError(slots.error().message, slots.error().code);
+		prepassStreamSlots_ = *slots;
 		auto vertexModule = eos::material::createShaderModule(device_, "prepass vertex", variant.vertexWgsl);
 		if (!vertexModule)
 			return makeError(vertexModule.error().message, vertexModule.error().code);
@@ -396,6 +527,10 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 	}
 	{
 		const eos::material::VariantDesc& variant = shadowPass_->variants.front();
+		auto slots = vertexStreamSlots(variant);
+		if (!slots)
+			return makeError(slots.error().message, slots.error().code);
+		shadowStreamSlots_ = *slots;
 		auto vertexModule = eos::material::createShaderModule(device_, "shadow vertex", variant.vertexWgsl);
 		if (!vertexModule)
 			return makeError(vertexModule.error().message, vertexModule.error().code);
@@ -720,7 +855,12 @@ Renderer::buildDefinition(size_t libraryIndex, const eos::material::MaterialDesc
 			return makeError("material '" + description.name + "' has too many variants", "eos.render");
 		modules.vertex.resize(variantCount);
 		modules.fragment.resize(variantCount);
+		modules.streamSlots.resize(variantCount);
 		for (const eos::material::VariantDesc& variant : pass.variants) {
+			auto slots = vertexStreamSlots(variant);
+			if (!slots)
+				return makeError(slots.error().message, slots.error().code);
+			modules.streamSlots[variant.key] = *slots;
 			auto vertexModule = eos::material::createShaderModule(device_, "material vertex", variant.vertexWgsl);
 			if (!vertexModule)
 				return makeError(vertexModule.error().message, vertexModule.error().code);
@@ -845,36 +985,195 @@ Result<void> Renderer::ensureObjectBuffer(uint32_t count) {
 }
 
 Result<MeshHandle> Renderer::addMesh(std::span<const Vertex> vertices, std::span<const uint32_t> indices) {
+	std::vector<eos::math::Vec3f> positions;
+	std::vector<eos::math::Vec3f> normals;
+	std::vector<eos::math::Vec4f> tangents;
+	std::vector<eos::math::Vec2f> uvs;
+	positions.reserve(vertices.size());
+	normals.reserve(vertices.size());
+	tangents.reserve(vertices.size());
+	uvs.reserve(vertices.size());
+	for (const Vertex& vertex : vertices) {
+		positions.push_back(vertex.position);
+		normals.push_back(vertex.normal);
+		tangents.push_back(vertex.tangent);
+		uvs.push_back(vertex.uv);
+	}
+	MeshDesc desc;
+	desc.positions = positions;
+	desc.normals = normals;
+	desc.tangents = tangents;
+	desc.uvs = uvs;
+	desc.indices = indices;
+	return addMesh(desc);
+}
+
+Result<MeshHandle> Renderer::addMesh(const MeshDesc& desc) {
 	if (!device_)
 		return makeError("renderer is not initialized", "eos.render");
-	if (vertices.empty() || indices.empty())
+	const size_t vertexCount = desc.positions.size();
+	if (vertexCount == 0 || desc.indices.empty())
 		return makeError("mesh has no vertices or indices", "eos.render");
 
+	const auto validateCount = [&](size_t count, const char* name) -> Result<void> {
+		if (count != 0 && count != vertexCount)
+			return makeError(std::string("mesh ") + name + " count does not match positions", "eos.render");
+		return {};
+	};
+	if (auto result = validateCount(desc.normals.size(), "normal"); !result)
+		return makeError(result.error().message, result.error().code);
+	if (auto result = validateCount(desc.tangents.size(), "tangent"); !result)
+		return makeError(result.error().message, result.error().code);
+	if (auto result = validateCount(desc.uvs.size(), "uv"); !result)
+		return makeError(result.error().message, result.error().code);
+	if (auto result = validateCount(desc.uv1s.size(), "uv1"); !result)
+		return makeError(result.error().message, result.error().code);
+	if (auto result = validateCount(desc.colors.size(), "color"); !result)
+		return makeError(result.error().message, result.error().code);
+	if (auto result = validateCount(desc.outlineNormals.size(), "outline normal"); !result)
+		return makeError(result.error().message, result.error().code);
+	if (auto result = validateCount(desc.joints.size(), "joint"); !result)
+		return makeError(result.error().message, result.error().code);
+	if (auto result = validateCount(desc.weights.size(), "weight"); !result)
+		return makeError(result.error().message, result.error().code);
+
 	Mesh mesh;
-	wgpu::BufferDescriptor descriptor{};
-	descriptor.label = "mesh vertices";
-	descriptor.size = vertices.size_bytes();
-	descriptor.usage = wgpu::BufferUsage::Vertex | wgpu::BufferUsage::CopyDst;
-	mesh.vertexBuffer = device_.CreateBuffer(&descriptor);
-	if (!mesh.vertexBuffer)
-		return makeError("failed to create vertex buffer", "eos.render");
-	if (auto result = upload_.write(mesh.vertexBuffer, 0, vertices.data(), vertices.size_bytes()); !result)
+	const auto createStream = [&](uint32_t stream, const void* data, size_t bytes, uint32_t stride) -> Result<void> {
+		auto buffer =
+			createBuffer(device_, bytes, wgpu::BufferUsage::Vertex | wgpu::BufferUsage::CopyDst, "mesh vertex stream");
+		if (!buffer)
+			return makeError(buffer.error().message, buffer.error().code);
+		if (auto result = upload_.write(*buffer, 0, data, bytes); !result)
+			return makeError(result.error().message, result.error().code);
+		mesh.streams[stream].buffer = *buffer;
+		mesh.streams[stream].stride = stride;
+		mesh.streams[stream].count = static_cast<uint32_t>(vertexCount);
+		return {};
+	};
+
+	if (auto result = createStream(0, desc.positions.data(), desc.positions.size_bytes(), kPositionStreamStride);
+		!result)
 		return makeError(result.error().message, result.error().code);
 
-	descriptor.label = "mesh indices";
-	descriptor.size = indices.size_bytes();
-	descriptor.usage = wgpu::BufferUsage::Index | wgpu::BufferUsage::CopyDst;
-	mesh.indexBuffer = device_.CreateBuffer(&descriptor);
-	if (!mesh.indexBuffer)
-		return makeError("failed to create index buffer", "eos.render");
-	if (auto result = upload_.write(mesh.indexBuffer, 0, indices.data(), indices.size_bytes()); !result)
+	{
+		std::vector<MeshStream1Vertex> data(vertexCount);
+		for (size_t index = 0; index < vertexCount; ++index) {
+			if (!desc.normals.empty())
+				data[index].normal = desc.normals[index];
+			if (!desc.tangents.empty())
+				data[index].tangent = desc.tangents[index];
+			if (!desc.uvs.empty())
+				data[index].uv = desc.uvs[index];
+			if (!desc.uv1s.empty())
+				data[index].uv1 = desc.uv1s[index];
+		}
+		if (auto result = createStream(1, data.data(), data.size() * sizeof(MeshStream1Vertex), kAttributeStreamStride);
+			!result)
+			return makeError(result.error().message, result.error().code);
+	}
+
+	if (!desc.joints.empty() || !desc.weights.empty()) {
+		std::vector<MeshStream2Vertex> data(vertexCount);
+		for (size_t index = 0; index < vertexCount; ++index) {
+			if (!desc.joints.empty())
+				data[index].joints = desc.joints[index];
+			if (!desc.weights.empty())
+				data[index].weights = desc.weights[index];
+		}
+		if (auto result = createStream(2, data.data(), data.size() * sizeof(MeshStream2Vertex), kSkinStreamStride);
+			!result)
+			return makeError(result.error().message, result.error().code);
+	}
+
+	if (!desc.outlineNormals.empty() || !desc.colors.empty()) {
+		std::vector<MeshStream3Vertex> data(vertexCount);
+		for (size_t index = 0; index < vertexCount; ++index) {
+			if (!desc.outlineNormals.empty())
+				data[index].outlineNormal = desc.outlineNormals[index];
+			if (!desc.colors.empty())
+				data[index].color = desc.colors[index];
+		}
+		if (auto result = createStream(3, data.data(), data.size() * sizeof(MeshStream3Vertex), kOutlineStreamStride);
+			!result)
+			return makeError(result.error().message, result.error().code);
+	}
+
+	{
+		auto buffer = createBuffer(
+			device_, desc.indices.size_bytes(), wgpu::BufferUsage::Index | wgpu::BufferUsage::CopyDst, "mesh indices");
+		if (!buffer)
+			return makeError(buffer.error().message, buffer.error().code);
+		if (auto result = upload_.write(*buffer, 0, desc.indices.data(), desc.indices.size_bytes()); !result)
+			return makeError(result.error().message, result.error().code);
+		mesh.indexBuffer = *buffer;
+	}
+	mesh.indexCount = static_cast<uint32_t>(desc.indices.size());
+	if (desc.submeshes.empty()) {
+		mesh.submeshes.push_back({0, mesh.indexCount, UINT32_MAX});
+	} else {
+		for (const MeshSubmesh& submesh : desc.submeshes) {
+			if (submesh.firstIndex > mesh.indexCount || submesh.indexCount > mesh.indexCount - submesh.firstIndex)
+				return makeError("mesh submesh range is outside the index buffer", "eos.render");
+			mesh.submeshes.push_back(submesh);
+		}
+	}
+
+	mesh.bounds = eos::math::AABB::empty();
+	for (const eos::math::Vec3f& position : desc.positions)
+		mesh.bounds = mesh.bounds.merged({position, position});
+
+	if (auto result = ensureDefaultVertexBuffer(static_cast<uint32_t>(vertexCount)); !result)
 		return makeError(result.error().message, result.error().code);
 
-	mesh.indexCount = static_cast<uint32_t>(indices.size());
-	for (const Vertex& vertex : vertices)
-		mesh.bounds = mesh.bounds.merged({vertex.position, vertex.position});
 	meshes_.push_back(std::move(mesh));
 	return MeshHandle{static_cast<uint32_t>(meshes_.size() - 1)};
+}
+
+Result<void> Renderer::ensureDefaultVertexBuffer(uint32_t vertexCount) {
+	const uint64_t required = std::max<uint64_t>(64, static_cast<uint64_t>(vertexCount) * kAttributeStreamStride);
+	if (defaultVertexBuffer_ && required <= defaultVertexBufferSize_)
+		return {};
+	const uint64_t capacity = std::max(required, defaultVertexBufferSize_ * 2);
+	auto buffer = createBuffer(
+		device_, capacity, wgpu::BufferUsage::Vertex | wgpu::BufferUsage::CopyDst, "default vertex stream");
+	if (!buffer)
+		return makeError(buffer.error().message, buffer.error().code);
+	std::vector<std::byte> zeros(static_cast<size_t>(capacity), std::byte{0});
+	queue_.WriteBuffer(*buffer, 0, zeros.data(), zeros.size());
+	defaultVertexBuffer_ = *buffer;
+	defaultVertexBufferSize_ = capacity;
+	return {};
+}
+
+void Renderer::bindVertexStreams(
+	wgpu::RenderPassEncoder& pass,
+	const Mesh& mesh,
+	const std::array<int8_t, kVertexStreamCount>& streamSlots) const {
+	for (uint32_t stream = 0; stream < kVertexStreamCount; ++stream) {
+		const int8_t slot = streamSlots[stream];
+		if (slot < 0)
+			continue;
+		const VertexStream& vertexStream = mesh.streams[stream];
+		if (vertexStream.buffer)
+			pass.SetVertexBuffer(static_cast<uint32_t>(slot), vertexStream.buffer);
+		else
+			pass.SetVertexBuffer(static_cast<uint32_t>(slot), defaultVertexBuffer_, 0, defaultVertexBufferSize_);
+	}
+}
+
+const std::array<int8_t, kVertexStreamCount>*
+Renderer::streamSlotsFor(const MaterialInstance& material, eos::material::PassKind kind) const noexcept {
+	if (material.definition >= definitions_.size())
+		return nullptr;
+	const MaterialDefinition& definition = definitions_[material.definition];
+	const uint32_t index = passIndex(definition, kind);
+	if (index != UINT32_MAX && material.featureMask < definition.passes[index].streamSlots.size())
+		return &definition.passes[index].streamSlots[material.featureMask];
+	if (kind == eos::material::PassKind::Prepass)
+		return &prepassStreamSlots_;
+	if (kind == eos::material::PassKind::Shadow)
+		return &shadowStreamSlots_;
+	return nullptr;
 }
 
 Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
@@ -1440,6 +1739,8 @@ Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material)
 	const eos::material::VariantDesc* variant = modules.desc->findVariant(material.featureMask);
 	if (variant == nullptr || variant->vertexEntry.empty() || variant->fragmentEntry.empty())
 		return makeError("material variant has no entry point names", "eos.render");
+	if (material.featureMask >= modules.streamSlots.size())
+		return makeError("material vertex stream slots are missing", "eos.render");
 	if (!isDefaultStencil(material.renderState.stencil))
 		return makeError("stencil state requires a depth-stencil attachment", "eos.render");
 
@@ -1450,25 +1751,9 @@ Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material)
 	if (pipelines_.failed(key))
 		return makeError("material pipeline failed to compile", "eos.render");
 
-	wgpu::VertexAttribute attributes[4]{};
-	attributes[0].format = wgpu::VertexFormat::Float32x3;
-	attributes[0].offset = offsetof(Vertex, position);
-	attributes[0].shaderLocation = 0;
-	attributes[1].format = wgpu::VertexFormat::Float32x3;
-	attributes[1].offset = offsetof(Vertex, normal);
-	attributes[1].shaderLocation = 1;
-	attributes[2].format = wgpu::VertexFormat::Float32x2;
-	attributes[2].offset = offsetof(Vertex, uv);
-	attributes[2].shaderLocation = 2;
-	attributes[3].format = wgpu::VertexFormat::Float32x4;
-	attributes[3].offset = offsetof(Vertex, tangent);
-	attributes[3].shaderLocation = 3;
-
-	wgpu::VertexBufferLayout vertexLayout{};
-	vertexLayout.arrayStride = sizeof(Vertex);
-	vertexLayout.stepMode = wgpu::VertexStepMode::Vertex;
-	vertexLayout.attributeCount = 4;
-	vertexLayout.attributes = attributes;
+	VertexLayoutStorage vertexLayout;
+	if (auto result = buildVertexLayouts(*variant, modules.streamSlots[material.featureMask], vertexLayout); !result)
+		return result;
 
 	wgpu::ColorTargetState target{};
 	target.format = wgpu::TextureFormat::RGBA16Float;
@@ -1548,8 +1833,8 @@ Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material)
 	descriptor.layout = definition.pipelineLayout;
 	descriptor.vertex.module = modules.vertex[material.featureMask];
 	descriptor.vertex.entryPoint = wgpu::StringView(variant->vertexEntry);
-	descriptor.vertex.bufferCount = 1;
-	descriptor.vertex.buffers = &vertexLayout;
+	descriptor.vertex.bufferCount = vertexLayout.bufferCount;
+	descriptor.vertex.buffers = vertexLayout.buffers.data();
 	if (!vertexConstants.empty()) {
 		descriptor.vertex.constantCount = static_cast<uint32_t>(vertexConstants.size());
 		descriptor.vertex.constants = vertexConstants.data();
@@ -1595,25 +1880,18 @@ Result<void> Renderer::requestPrepassPipeline(const MaterialInstance& material) 
 	if (pipelines_.failed(key))
 		return makeError("prepass pipeline failed to compile", "eos.render");
 
-	wgpu::VertexAttribute attributes[4]{};
-	attributes[0].format = wgpu::VertexFormat::Float32x3;
-	attributes[0].offset = offsetof(Vertex, position);
-	attributes[0].shaderLocation = 0;
-	attributes[1].format = wgpu::VertexFormat::Float32x3;
-	attributes[1].offset = offsetof(Vertex, normal);
-	attributes[1].shaderLocation = 1;
-	attributes[2].format = wgpu::VertexFormat::Float32x2;
-	attributes[2].offset = offsetof(Vertex, uv);
-	attributes[2].shaderLocation = 2;
-	attributes[3].format = wgpu::VertexFormat::Float32x4;
-	attributes[3].offset = offsetof(Vertex, tangent);
-	attributes[3].shaderLocation = 3;
-
-	wgpu::VertexBufferLayout vertexLayout{};
-	vertexLayout.arrayStride = sizeof(Vertex);
-	vertexLayout.stepMode = wgpu::VertexStepMode::Vertex;
-	vertexLayout.attributeCount = 4;
-	vertexLayout.attributes = attributes;
+	std::array<int8_t, kVertexStreamCount> streamSlots{};
+	if (usesDefinitionPass) {
+		const PassModules& modules = definition.passes[index];
+		if (material.featureMask >= modules.streamSlots.size())
+			return makeError("prepass vertex stream slots are missing", "eos.render");
+		streamSlots = modules.streamSlots[material.featureMask];
+	} else {
+		streamSlots = prepassStreamSlots_;
+	}
+	VertexLayoutStorage vertexLayout;
+	if (auto result = buildVertexLayouts(*variant, streamSlots, vertexLayout); !result)
+		return result;
 
 	wgpu::ColorTargetState targets[2]{};
 	targets[0].format = wgpu::TextureFormat::RGBA16Float;
@@ -1688,8 +1966,8 @@ Result<void> Renderer::requestPrepassPipeline(const MaterialInstance& material) 
 	else
 		descriptor.vertex.module = prepassVertexModules_.front();
 	descriptor.vertex.entryPoint = wgpu::StringView(variant->vertexEntry);
-	descriptor.vertex.bufferCount = 1;
-	descriptor.vertex.buffers = &vertexLayout;
+	descriptor.vertex.bufferCount = vertexLayout.bufferCount;
+	descriptor.vertex.buffers = vertexLayout.buffers.data();
 	if (!vertexConstants.empty()) {
 		descriptor.vertex.constantCount = static_cast<uint32_t>(vertexConstants.size());
 		descriptor.vertex.constants = vertexConstants.data();
@@ -1747,25 +2025,17 @@ Result<void> Renderer::requestShadowPipeline(const MaterialInstance& material) {
 	if (pipelines_.failed(key))
 		return makeError("shadow pipeline failed to compile", "eos.render");
 
-	wgpu::VertexAttribute attributes[4]{};
-	attributes[0].format = wgpu::VertexFormat::Float32x3;
-	attributes[0].offset = offsetof(Vertex, position);
-	attributes[0].shaderLocation = 0;
-	attributes[1].format = wgpu::VertexFormat::Float32x3;
-	attributes[1].offset = offsetof(Vertex, normal);
-	attributes[1].shaderLocation = 1;
-	attributes[2].format = wgpu::VertexFormat::Float32x2;
-	attributes[2].offset = offsetof(Vertex, uv);
-	attributes[2].shaderLocation = 2;
-	attributes[3].format = wgpu::VertexFormat::Float32x4;
-	attributes[3].offset = offsetof(Vertex, tangent);
-	attributes[3].shaderLocation = 3;
-
-	wgpu::VertexBufferLayout vertexLayout{};
-	vertexLayout.arrayStride = sizeof(Vertex);
-	vertexLayout.stepMode = wgpu::VertexStepMode::Vertex;
-	vertexLayout.attributeCount = 4;
-	vertexLayout.attributes = attributes;
+	std::array<int8_t, kVertexStreamCount> streamSlots{};
+	if (declared) {
+		if (material.featureMask >= definition.passes[index].streamSlots.size())
+			return makeError("shadow vertex stream slots are missing", "eos.render");
+		streamSlots = definition.passes[index].streamSlots[material.featureMask];
+	} else {
+		streamSlots = shadowStreamSlots_;
+	}
+	VertexLayoutStorage vertexLayout;
+	if (auto result = buildVertexLayouts(*variant, streamSlots, vertexLayout); !result)
+		return result;
 
 	wgpu::FragmentState fragment{};
 	fragment.module = fragmentModule;
@@ -1785,8 +2055,8 @@ Result<void> Renderer::requestShadowPipeline(const MaterialInstance& material) {
 	descriptor.layout = pipelineLayout;
 	descriptor.vertex.module = vertexModule;
 	descriptor.vertex.entryPoint = wgpu::StringView(variant->vertexEntry);
-	descriptor.vertex.bufferCount = 1;
-	descriptor.vertex.buffers = &vertexLayout;
+	descriptor.vertex.bufferCount = vertexLayout.bufferCount;
+	descriptor.vertex.buffers = vertexLayout.buffers.data();
 	descriptor.primitive.topology = wgpu::PrimitiveTopology::TriangleList;
 	descriptor.primitive.frontFace = wgpu::FrontFace::CCW;
 	descriptor.primitive.cullMode = material.shadowState.cull;
@@ -2159,7 +2429,10 @@ void Renderer::renderShadow(eos::render::PassContext& context) {
 			const bool declaredShadow =
 				passIndex(definitions_[material.definition], eos::material::PassKind::Shadow) != UINT32_MAX;
 			pass.SetBindGroup(2, declaredShadow ? material.bindGroup : material.shadowBindGroup);
-			pass.SetVertexBuffer(0, mesh.vertexBuffer);
+			const auto* slots = streamSlotsFor(material, eos::material::PassKind::Shadow);
+			if (!slots)
+				continue;
+			bindVertexStreams(pass, mesh, *slots);
 			pass.SetIndexBuffer(mesh.indexBuffer, wgpu::IndexFormat::Uint32);
 			pass.DrawIndexed(mesh.indexCount, batch.instanceCount, 0, 0, batch.firstInstance);
 			++stats_.shadowDraws;
@@ -2211,7 +2484,10 @@ void Renderer::renderPrepass(
 			continue;
 		pass.SetPipeline(pipeline);
 		pass.SetBindGroup(2, material.prepassBindGroup);
-		pass.SetVertexBuffer(0, mesh.vertexBuffer);
+		const auto* slots = streamSlotsFor(material, eos::material::PassKind::Prepass);
+		if (!slots)
+			continue;
+		bindVertexStreams(pass, mesh, *slots);
 		pass.SetIndexBuffer(mesh.indexBuffer, wgpu::IndexFormat::Uint32);
 		pass.DrawIndexed(mesh.indexCount, batch.instanceCount, 0, 0, batch.firstInstance);
 		++stats_.draws;
@@ -2263,7 +2539,10 @@ void Renderer::renderForward(
 			continue;
 		pass.SetPipeline(pipeline);
 		pass.SetBindGroup(2, material.bindGroup);
-		pass.SetVertexBuffer(0, mesh.vertexBuffer);
+		const auto* slots = streamSlotsFor(material, eos::material::PassKind::Forward);
+		if (!slots)
+			continue;
+		bindVertexStreams(pass, mesh, *slots);
 		pass.SetIndexBuffer(mesh.indexBuffer, wgpu::IndexFormat::Uint32);
 		pass.DrawIndexed(mesh.indexCount, batch.instanceCount, 0, 0, batch.firstInstance);
 		++stats_.draws;

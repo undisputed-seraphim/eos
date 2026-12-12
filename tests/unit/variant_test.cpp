@@ -1,5 +1,7 @@
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
+
 #include "eos/material/package.h"
 #include "test_variant_axes_material.h"
 
@@ -28,6 +30,16 @@ BOOST_AUTO_TEST_CASE(matc_enumerates_declared_feature_bits) {
 	BOOST_CHECK(pass->findVariant(0)->fragmentWgsl != pass->findVariant(4)->fragmentWgsl);
 	BOOST_CHECK(pass->findVariant(2)->fragmentWgsl != pass->findVariant(4)->fragmentWgsl);
 	BOOST_CHECK(pass->findVariant(2)->fragmentWgsl != pass->findVariant(6)->fragmentWgsl);
+
+	const auto& inputs = pass->findVariant(0)->inputs;
+	const auto hasSemantic = [&](std::string_view semantic) {
+		return std::any_of(inputs.begin(), inputs.end(), [&](const eos::material::VertexInputDesc& input) {
+			return input.semantic == semantic;
+		});
+	};
+	BOOST_CHECK(hasSemantic("POSITION"));
+	BOOST_CHECK(hasSemantic("OUTLINE_NORMAL"));
+	BOOST_CHECK(hasSemantic("COLOR"));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

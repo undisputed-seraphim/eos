@@ -1,5 +1,6 @@
 #include <boost/test/unit_test.hpp>
 
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -12,6 +13,31 @@
 namespace {
 
 BOOST_AUTO_TEST_SUITE(assets_suite)
+
+BOOST_AUTO_TEST_CASE(smoothed_normals_weld_across_duplicated_positions) {
+	const std::vector<eos::math::Vec3f> positions = {
+		{0.0f, 0.0f, 0.0f},
+		{1.0f, 0.0f, 0.0f},
+		{1.0f, 1.0f, 0.0f},
+		{0.0f, 1.0f, 0.0f},
+		// Duplicate seam vertices for a second quad in the same plane.
+		{1.0f, 0.0f, 0.0f},
+		{2.0f, 0.0f, 0.0f},
+		{2.0f, 1.0f, 0.0f},
+		{1.0f, 1.0f, 0.0f},
+	};
+	const std::vector<uint32_t> indices = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+	const std::vector<eos::math::Vec3f> normals = eos::assets::computeSmoothedNormals(positions, indices);
+	BOOST_REQUIRE_EQUAL(normals.size(), positions.size());
+	for (const eos::math::Vec3f& normal : normals) {
+		BOOST_CHECK_CLOSE(normal.z, 1.0f, 0.001f);
+		BOOST_CHECK_SMALL(std::abs(normal.x), 1.0e-4f);
+		BOOST_CHECK_SMALL(std::abs(normal.y), 1.0e-4f);
+	}
+	// The duplicated seam vertices must agree after welding.
+	BOOST_CHECK((normals[1] == normals[4]));
+	BOOST_CHECK((normals[2] == normals[7]));
+}
 
 BOOST_AUTO_TEST_CASE(load_damaged_helmet) {
 	const std::string path = std::string(EOS_ASSET_DIR) + "/DamagedHelmet/DamagedHelmet.gltf";
@@ -31,6 +57,7 @@ BOOST_AUTO_TEST_CASE(load_damaged_helmet) {
 	BOOST_REQUIRE(!asset->meshes.empty());
 	BOOST_CHECK_GT(asset->meshes[0].vertices.size(), 1000u);
 	BOOST_CHECK_GT(asset->meshes[0].indices.size(), 1000u);
+	BOOST_CHECK_GT(eos::math::length(asset->meshes[0].vertices[0].outlineNormal), 0.5f);
 	BOOST_CHECK(asset->bounds.valid());
 	BOOST_CHECK(asset->materials[0].baseColorTexture != UINT32_MAX);
 	if (asset->materials[0].baseColorTexture < asset->textures.size())
@@ -59,6 +86,60 @@ BOOST_AUTO_TEST_CASE(load_seed_san) {
 	BOOST_CHECK_EQUAL(asset->nodes.size(), 21u);
 	BOOST_CHECK(!asset->textures.empty());
 	BOOST_CHECK(asset->bounds.valid());
+}
+
+BOOST_AUTO_TEST_CASE(loads_custom_vertex_attributes) {
+	const std::filesystem::path path = std::filesystem::temp_directory_path() / "eos_custom_attributes.gltf";
+	{
+		std::ofstream file(path, std::ios::binary);
+		file << R"json({
+  "asset": {"version": "2.0"},
+  "buffers": [{"uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AACAPwAAgD8AAAAAAACAPwAAgD8AAAAAAAAAAAAAgD8AAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AACAPwAAAAAAAAAAAACAPwAAAAAAAIA/AAAAAAAAgD8AAAAAAAAAAAAAgD8AAIA/AAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAABAAIAAAA=", "byteLength": 272}],
+  "bufferViews": [
+    {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+    {"buffer": 0, "byteOffset": 36, "byteLength": 36},
+    {"buffer": 0, "byteOffset": 72, "byteLength": 48},
+    {"buffer": 0, "byteOffset": 120, "byteLength": 24},
+    {"buffer": 0, "byteOffset": 144, "byteLength": 48},
+    {"buffer": 0, "byteOffset": 192, "byteLength": 36},
+    {"buffer": 0, "byteOffset": 228, "byteLength": 36},
+    {"buffer": 0, "byteOffset": 264, "byteLength": 6}
+  ],
+  "accessors": [
+    {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+    {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
+    {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC4"},
+    {"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC2"},
+    {"bufferView": 4, "componentType": 5126, "count": 3, "type": "VEC4"},
+    {"bufferView": 5, "componentType": 5126, "count": 3, "type": "VEC3"},
+    {"bufferView": 6, "componentType": 5126, "count": 3, "type": "VEC3"},
+    {"bufferView": 7, "componentType": 5123, "count": 3, "type": "SCALAR"}
+  ],
+  "meshes": [{"primitives": [{
+    "attributes": {
+      "POSITION": 0, "NORMAL": 1, "TANGENT": 2, "TEXCOORD_0": 3,
+      "COLOR_0": 4, "_FACE_NORMAL": 5, "_OUTLINE_NORMAL": 6
+    },
+    "indices": 7
+  }]}],
+  "nodes": [{"mesh": 0}],
+  "scenes": [{"nodes": [0]}],
+  "scene": 0
+})json";
+	}
+
+	auto asset = eos::assets::loadGltf(path.string());
+	BOOST_REQUIRE(asset);
+	BOOST_REQUIRE_EQUAL(asset->meshes.size(), 1u);
+	const eos::assets::MeshVertex& vertex = asset->meshes[0].vertices[0];
+	BOOST_CHECK((vertex.normal == eos::math::Vec3f{0.0f, 1.0f, 0.0f}));
+	BOOST_CHECK((vertex.outlineNormal == eos::math::Vec3f{0.0f, 0.0f, 1.0f}));
+	BOOST_CHECK(vertex.authoredOutlineNormal);
+	BOOST_CHECK((vertex.color == eos::math::Vec4f{1.0f, 0.0f, 0.0f, 1.0f}));
+	// The authored tangent (1, 1, 0) is re-orthogonalized against the new normal.
+	BOOST_CHECK_CLOSE(vertex.tangent.x, 1.0f, 0.001f);
+	BOOST_CHECK_SMALL(vertex.tangent.y, 1.0e-4f);
+	BOOST_CHECK_SMALL(vertex.tangent.z, 1.0e-4f);
 }
 
 BOOST_AUTO_TEST_CASE(rejects_malformed_gltf) {

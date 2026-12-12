@@ -114,12 +114,20 @@ struct OverrideDesc {
 	uint32_t variant = UINT32_MAX;
 };
 
+struct VertexInputDesc {
+	std::string name;
+	std::string semantic;
+	uint32_t location = 0;
+	std::string type;
+};
+
 struct VariantDesc {
 	uint32_t key = 0;
 	std::string vertexEntry;
 	std::string fragmentEntry;
 	std::string vertexWgsl;
 	std::string fragmentWgsl;
+	std::vector<VertexInputDesc> inputs;
 };
 
 struct PassDesc {
