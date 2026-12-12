@@ -384,7 +384,16 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "eyebrow material setup failed: %s\n", eyebrowMaterial.error().message.c_str());
 			return 1;
 		}
-		eos::samples::configureEyebrowScene(scene, quadMesh->index, hairMaterial->index, eyebrowMaterial->index);
+		eos::render::MaterialDesc occluder;
+		occluder.definition = "lit_hair";
+		occluder.baseColor = {0.72f, 0.18f, 0.14f, 1.0f};
+		auto occluderMaterial = renderer.addMaterial(occluder);
+		if (!occluderMaterial) {
+			std::fprintf(stderr, "eyebrow occluder setup failed: %s\n", occluderMaterial.error().message.c_str());
+			return 1;
+		}
+		eos::samples::configureEyebrowScene(
+			scene, quadMesh->index, hairMaterial->index, eyebrowMaterial->index, occluderMaterial->index);
 	} else if (options.mtoonCards) {
 		auto sphere = eos::samples::makeSphereMesh();
 		auto sphereMesh = renderer.addMesh(sphere.vertices, sphere.indices);

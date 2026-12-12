@@ -39,10 +39,17 @@ interface IMaterial {
     // Outline accessors are split by stage. Width lives in the vertex stage;
     // colour and lighting mix live in the fragment stage.
     static float outlineWidth(StandardVaryings input) { return 0.0; }
-    // 0 = world-space metres, 1 = screen-height fraction.
+    // 0 = world-space metres, 1 = screen-space NDC units.
     static float outlineMode() { return 0.0; }
+    // 0 = welded smoothed outline normal, 1 = regular vertex normal.
+    static float outlineNormalSource() { return 0.0; }
     static float3 outlineColor(Model.Surface surface) { return float3(0.0, 0.0, 0.0); }
     static float outlineLightingMix(Model.Surface surface) { return 0.0; }
+
+    // Optional eyebrow-only view push toward the camera. The eyebrow pass keeps
+    // its depth test; this lets it clear the fringe without drawing through the
+    // rest of the head.
+    static float eyebrowDepthPush() { return 0.0; }
 
     // Material-specific post-processing of the shaded colour (for example an
     // override-constant gain).

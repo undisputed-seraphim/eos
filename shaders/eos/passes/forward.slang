@@ -55,7 +55,14 @@ float4 forwardShade<T : IMaterial>(StandardVaryings input, bool isFrontFace) {
     [[vk::location(3)]] float2 uv0 : TEXCOORD0,
     [[vk::location(4)]] float2 uv1 : TEXCOORD1,
     uint instance : SV_InstanceID) {
-    return transformVertex(position, normal, tangent, uv0, uv1, instance);
+    StandardVaryings out = transformVertex(position, normal, tangent, uv0, uv1, instance);
+    const float push = max(T.eyebrowDepthPush(), 0.0);
+    const float3 toCamera = view.cameraPosExposure.xyz - out.worldPosition;
+    if (push > 0.0 && dot(toCamera, toCamera) > 1.0e-8) {
+        out.worldPosition += normalize(toCamera) * push;
+        out.position = mul(pass.passViewProj, float4(out.worldPosition, 1.0));
+    }
+    return out;
 }
 
 [shader("fragment")] float4 fsEyebrow<T : IMaterial>(

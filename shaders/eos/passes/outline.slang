@@ -29,25 +29,25 @@
         return out;
 
     // A missing outline-normal stream falls back to the shading normal. Authored
-    // and CPU-welded normals take priority when they are present.
-    const float3 objectOutlineNormal =
-        dot(deformed.outlineNormal, deformed.outlineNormal) > 1.0e-8 ? deformed.outlineNormal : deformed.normal;
+    // and CPU-welded normals take priority unless the material requests the
+    // regular vertex normal, as three-vrm does for VRM conformance.
+    const float3 objectOutlineNormal = T.outlineNormalSource() > 0.5
+        ? deformed.normal
+        : (dot(deformed.outlineNormal, deformed.outlineNormal) > 1.0e-8 ? deformed.outlineNormal : deformed.normal);
     const ObjectData object = objects[instance];
     const float3 worldOutlineNormal =
         normalize(mul(object.normalMatrix, float4(objectOutlineNormal, 0.0)).xyz);
 
     if (T.outlineMode() > 0.5) {
-        // Screen-height fraction: offset in clip space so the same fraction of
-        // the viewport is covered at every resolution. Width scales x by the
-        // aspect ratio, so the outline keeps a circular screen-space width.
+        // Screen-space width in NDC units, matching three-vrm. Normalize the
+        // direction in pixel space so diagonal normals do not get skewed on a
+        // non-square viewport.
         const float4 clipNormal = mul(pass.passViewProj, float4(worldOutlineNormal, 0.0));
-        const float lengthSquared = dot(clipNormal.xy, clipNormal.xy);
+        const float2 pixelDirection = clipNormal.xy * pass.viewport.xy;
+        const float lengthSquared = dot(pixelDirection, pixelDirection);
         if (lengthSquared > 1.0e-8) {
-            const float2 direction = clipNormal.xy * rsqrt(lengthSquared);
-            const float2 scale = float2(
-                2.0 * width * pass.viewport.y * pass.viewport.z,
-                2.0 * width);
-            out.position.xy += direction * scale * out.position.w;
+            const float2 direction = pixelDirection * rsqrt(lengthSquared);
+            out.position.xy += direction * width * pass.outline.y * out.position.w;
         }
     } else {
         // World-space metres. Extrude after the model transform so a scaled
@@ -57,6 +57,8 @@
         out.position = mul(pass.passViewProj, world);
         out.worldPosition = world.xyz;
     }
+    // Match three-vrm's tiny clip-space nudge toward the camera.
+    out.position.z += out.position.w * 1.0e-6;
     return out;
 }
 

@@ -225,7 +225,7 @@ BOOST_AUTO_TEST_CASE(scene_builds_visible_items) {
 	scene.transforms().setLocal(nearEntity, eos::math::translationMatrix({0.0f, 0.0f, 9.0f}));
 	scene.transforms().setLocal(farEntity, eos::math::translationMatrix({0.0f, 0.0f, -10.0f}));
 	scene.transforms().setLocal(hiddenEntity, eos::math::translationMatrix({0.0f, 0.0f, 0.0f}));
-	scene.renderables().add(nearEntity, {.mesh = 0, .material = 0});
+	scene.renderables().add(nearEntity, {.mesh = 0, .material = 0, .stencilReference = 7});
 	scene.renderables().add(farEntity, {.mesh = 0, .material = 0});
 	scene.renderables().add(hiddenEntity, {.mesh = 0, .material = 0, .visible = false});
 
@@ -236,6 +236,7 @@ BOOST_AUTO_TEST_CASE(scene_builds_visible_items) {
 	// Scene no longer sorts or measures depth; the renderer does both.
 	BOOST_CHECK_EQUAL(items[0].queue, UINT32_MAX);
 	BOOST_CHECK_EQUAL(items[0].priority, UINT32_MAX);
+	BOOST_CHECK_EQUAL(items[0].stencilReference, 7u);
 
 	scene.destroy(nearEntity);
 	BOOST_CHECK(scene.renderables().get(nearEntity) == nullptr);

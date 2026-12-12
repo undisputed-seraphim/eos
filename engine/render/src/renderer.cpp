@@ -2506,6 +2506,7 @@ void Renderer::buildBatches(const Camera& camera) {
 		uint32_t lastMesh = UINT32_MAX;
 		uint32_t lastMaterial = UINT32_MAX;
 		uint32_t lastMask = 0;
+		uint32_t lastStencil = UINT32_MAX;
 		for (size_t index = 0; index < renderItems_.size(); ++index) {
 			const RenderItem& item = renderItems_[index];
 			if (item.mesh >= meshes_.size() || item.material >= materials_.size()) {
@@ -2517,14 +2518,22 @@ void Renderer::buildBatches(const Camera& camera) {
 				haveLast = false;
 				continue;
 			}
-			if (haveLast && lastMesh == item.mesh && lastMaterial == item.material && lastMask == item.featureMask) {
+			if (haveLast && lastMesh == item.mesh && lastMaterial == item.material && lastMask == item.featureMask &&
+				lastStencil == item.stencilReference) {
 				++out.back().instanceCount;
 			} else {
-				out.push_back({item.mesh, item.material, static_cast<uint32_t>(index), 1, item.featureMask});
+				out.push_back(
+					{item.mesh,
+					 item.material,
+					 static_cast<uint32_t>(index),
+					 1,
+					 item.featureMask,
+					 item.stencilReference});
 				haveLast = true;
 				lastMesh = item.mesh;
 				lastMaterial = item.material;
 				lastMask = item.featureMask;
+				lastStencil = item.stencilReference;
 			}
 		}
 	};
@@ -2569,6 +2578,7 @@ void Renderer::buildBatches(const Camera& camera) {
 		uint32_t lastQueue = 0;
 		uint32_t lastPriority = 0;
 		uint32_t lastMask = 0;
+		uint32_t lastStencil = UINT32_MAX;
 		for (size_t index = 0; index < renderItems_.size(); ++index) {
 			const RenderItem& item = renderItems_[index];
 			if (item.mesh >= meshes_.size() || item.material >= materials_.size()) {
@@ -2587,13 +2597,15 @@ void Renderer::buildBatches(const Camera& camera) {
 			// Opaque draws batch while their sort key is unchanged. Transparent
 			// draws stay one instance per batch so their depth order survives.
 			if (!transparentDraw && haveLast && lastMesh == item.mesh && lastMaterial == item.material &&
-				lastQueue == queue && lastPriority == priority && lastMask == item.featureMask) {
+				lastQueue == queue && lastPriority == priority && lastMask == item.featureMask &&
+				lastStencil == item.stencilReference) {
 				++forwardDraws_.back().batch.instanceCount;
 				continue;
 			}
 
 			ForwardDraw draw;
-			draw.batch = {item.mesh, item.material, static_cast<uint32_t>(index), 1, item.featureMask};
+			draw.batch = {
+				item.mesh, item.material, static_cast<uint32_t>(index), 1, item.featureMask, item.stencilReference};
 			draw.kind = kind;
 			draw.key = {
 				queue,
@@ -2610,6 +2622,7 @@ void Renderer::buildBatches(const Camera& camera) {
 			lastQueue = queue;
 			lastPriority = priority;
 			lastMask = item.featureMask;
+			lastStencil = item.stencilReference;
 		}
 	};
 
@@ -2903,7 +2916,9 @@ void Renderer::drawBatches(
 		if (kind == eos::material::PassKind::Shadow && material.shadowBindGroup)
 			bindGroup = material.shadowBindGroup;
 		pass.SetBindGroup(2, bindGroup);
-		pass.SetStencilReference(stateFor(material, kind).stencil.reference);
+		const uint32_t reference =
+			batch.stencilReference != UINT32_MAX ? batch.stencilReference : stateFor(material, kind).stencil.reference;
+		pass.SetStencilReference(reference);
 		const auto* slots = streamSlotsFor(material, kind, batch.featureMask);
 		if (!slots)
 			continue;

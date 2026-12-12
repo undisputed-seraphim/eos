@@ -19,6 +19,7 @@ std::span<const RenderItem> Scene::buildRenderItems() {
 			renderable.queue,
 			renderable.priority,
 			renderable.edgeGroup,
+			renderable.stencilReference,
 		});
 	});
 

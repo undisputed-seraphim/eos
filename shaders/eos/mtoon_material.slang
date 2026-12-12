@@ -30,7 +30,7 @@ struct MToonParams {
     [eosDefault(1.0)] float receiveShadow;                 // 156
     [eosDefault(1.0)] float selfShadow;                    // 160
     [eosDefault(0.0)] float outlineWidthMode;              // 164
-    float pad1;                                            // 168
+    [eosDefault(0.0)] float outlineNormalSource;           // 168
     float pad2;                                            // 172
 };
 
@@ -163,6 +163,7 @@ struct MToonMaterial : IMaterial {
                outlineWidthMultiplyTex.SampleLevel(outlineWidthMultiplySampler, input.uv0, 0.0).g;
     }
     static override float outlineMode() { return params.outlineWidthMode; }
+    static override float outlineNormalSource() { return params.outlineNormalSource; }
     static override float3 outlineColor(Model.Surface surface) { return params.outlineColor.rgb; }
     static override float outlineLightingMix(Model.Surface surface) { return params.outlineLightingMix; }
 };

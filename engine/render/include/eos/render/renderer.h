@@ -446,6 +446,7 @@ private:
 		uint32_t firstInstance = 0;
 		uint32_t instanceCount = 0;
 		uint32_t featureMask = 0;
+		uint32_t stencilReference = UINT32_MAX;
 	};
 
 	struct ForwardDraw {

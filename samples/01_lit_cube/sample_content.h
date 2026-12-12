@@ -133,6 +133,7 @@ void configureEyebrowScene(
 	eos::render::Scene& scene,
 	uint32_t quadMesh,
 	uint32_t hairMaterial,
-	uint32_t eyebrowMaterial);
+	uint32_t eyebrowMaterial,
+	uint32_t secondOccluderMaterial);
 
 } // namespace eos::samples

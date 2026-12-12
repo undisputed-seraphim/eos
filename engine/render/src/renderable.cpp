@@ -21,6 +21,7 @@ void RenderableManager::add(Entity entity, const RenderableDesc& desc) {
 		desc.queue,
 		desc.priority,
 		desc.edgeGroup,
+		desc.stencilReference,
 		desc.visible,
 	};
 }

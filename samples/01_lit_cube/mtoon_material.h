@@ -25,6 +25,7 @@ struct MToonSettings {
 	eos::math::Vec4f outlineColor{0.0f, 0.0f, 0.0f, 1.0f};
 	float outlineWidth = 0.0f;
 	float outlineWidthMode = 0.0f;
+	float outlineNormalSource = 0.0f;
 	float outlineLightingMix = 0.0f;
 	float shadingShiftTextureScale = 1.0f;
 };
@@ -49,6 +50,7 @@ struct MToonSettings {
 	parameters.set("outlineColor", settings.outlineColor);
 	parameters.set("outlineWidth", settings.outlineWidth);
 	parameters.set("outlineWidthMode", settings.outlineWidthMode);
+	parameters.set("outlineNormalSource", settings.outlineNormalSource);
 	parameters.set("outlineLightingMix", settings.outlineLightingMix);
 	parameters.set("shadingShiftTextureScale", settings.shadingShiftTextureScale);
 	return parameters;

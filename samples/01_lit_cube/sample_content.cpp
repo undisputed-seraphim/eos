@@ -748,7 +748,8 @@ void configureEyebrowScene(
 	eos::render::Scene& scene,
 	uint32_t quadMesh,
 	uint32_t hairMaterial,
-	uint32_t eyebrowMaterial) {
+	uint32_t eyebrowMaterial,
+	uint32_t secondOccluderMaterial) {
 	scene.clear();
 	scene.camera.position = {0.0f, 0.0f, 3.4f};
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
@@ -761,12 +762,20 @@ void configureEyebrowScene(
 	const eos::render::Entity hair = scene.create();
 	scene.transforms().setLocal(
 		hair, eos::math::translationMatrix({0.0f, 0.1f, 0.0f}) * eos::math::scaleMatrix({2.4f, 1.5f, 1.0f}));
-	scene.renderables().add(hair, {.mesh = quadMesh, .material = hairMaterial});
+	scene.renderables().add(hair, {.mesh = quadMesh, .material = hairMaterial, .stencilReference = 2});
 
 	const eos::render::Entity eyebrow = scene.create();
 	scene.transforms().setLocal(
-		eyebrow, eos::math::translationMatrix({0.25f, -0.22f, -0.15f}) * eos::math::scaleMatrix({0.9f, 0.18f, 1.0f}));
-	scene.renderables().add(eyebrow, {.mesh = quadMesh, .material = eyebrowMaterial});
+		eyebrow, eos::math::translationMatrix({0.25f, -0.22f, -0.02f}) * eos::math::scaleMatrix({0.9f, 0.18f, 1.0f}));
+	scene.renderables().add(eyebrow, {.mesh = quadMesh, .material = eyebrowMaterial, .stencilReference = 2});
+
+	// A different stencil reference on a second occluder proves the eyebrow only
+	// tests its own character's hair. It sits in front of the pushed eyebrow, so
+	// depth alone would let the eyebrow draw; the mismatched stencil blocks it.
+	const eos::render::Entity occluder = scene.create();
+	scene.transforms().setLocal(
+		occluder, eos::math::translationMatrix({0.38f, -0.22f, 0.02f}) * eos::math::scaleMatrix({0.55f, 0.42f, 1.0f}));
+	scene.renderables().add(occluder, {.mesh = quadMesh, .material = secondOccluderMaterial, .stencilReference = 3});
 }
 
 } // namespace eos::samples

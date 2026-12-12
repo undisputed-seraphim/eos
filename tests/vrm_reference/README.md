@@ -30,6 +30,20 @@ tests use the same browser family and dependency tree.
   and `creditNotation: required`. Credit VirtualCast, Inc. when publishing
   reference images.
 
+## Outline reference notes
+
+Checked against the pinned `@pixiv/three-vrm-materials-mtoon` 3.6.1 source:
+
+- Screen-coordinate outlines offset along the regular vertex normal in object
+  space by `width * worldNormalLength / projection[1][1] * -viewZ`. The resulting
+  NDC offset magnitude is `width`; eos uses the same NDC width unit.
+- eos normalizes the clipped direction in pixel space so diagonal normals keep
+  the same width on non-square viewports.
+- three-vrm extrudes along the regular vertex normal. eos defaults to the
+  CPU-welded smoothed outline normal and exposes `outlineNormalSource = 1` for
+  VRM conformance.
+- three-vrm adds a tiny `z += w * 1e-6` clip-space nudge. eos does the same.
+
 ## Status
 
 The dependency set and browser baseline are pinned here. The renderer page,

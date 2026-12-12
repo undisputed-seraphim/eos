@@ -18,6 +18,8 @@ struct RenderableDesc {
 	uint32_t priority = UINT32_MAX;
 	// 0 means no screen-space edge group.
 	uint32_t edgeGroup = 0;
+	// UINT32_MAX keeps the material's authored stencil reference.
+	uint32_t stencilReference = UINT32_MAX;
 	bool visible = true;
 };
 
@@ -27,6 +29,7 @@ struct Renderable {
 	uint32_t queue = UINT32_MAX;
 	uint32_t priority = UINT32_MAX;
 	uint32_t edgeGroup = 0;
+	uint32_t stencilReference = UINT32_MAX;
 	bool visible = true;
 };
 
@@ -41,6 +44,8 @@ struct RenderItem {
 	uint32_t queue = UINT32_MAX;
 	uint32_t priority = UINT32_MAX;
 	uint32_t edgeGroup = 0;
+	// UINT32_MAX keeps the material's authored stencil reference.
+	uint32_t stencilReference = UINT32_MAX;
 	// Filled by Renderer::prepare/resolvePreparedItems; callers leave them zero.
 	uint32_t featureMask = 0;
 	uint32_t forwardPipeline = UINT32_MAX;
