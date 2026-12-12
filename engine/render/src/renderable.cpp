@@ -20,6 +20,7 @@ void RenderableManager::add(Entity entity, const RenderableDesc& desc) {
 		desc.material,
 		desc.queue,
 		desc.priority,
+		desc.edgeGroup,
 		desc.visible,
 	};
 }

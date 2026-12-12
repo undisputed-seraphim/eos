@@ -1,14 +1,10 @@
+#include "eos/pass.slang"
 #include "eos/object.slang"
 #include "eos/material.slang"
 
-// Per-cascade light matrix. The shadow pass has no colour output; the fragment
-// stage only exists to apply the same alpha test as the visible material.
-struct ShadowView {
-    float4x4 viewProj;
-};
-
-[[vk::binding(3, 0)]] ConstantBuffer<ShadowView> shadowView;
-
+// The shadow pass has no colour output; the fragment stage only exists to apply
+// the same alpha test as the visible material. The cascade matrix arrives in
+// PassParams, one dynamic slot per cascade.
 struct VSOut {
     float4 position : SV_Position;
     float2 uv : UV;
@@ -23,7 +19,7 @@ VSOut vsMain(
     uint instance : SV_InstanceID) {
     ObjectData object = objects[instance];
     VSOut out;
-    out.position = mul(shadowView.viewProj, mul(object.model, float4(position, 1.0)));
+    out.position = mul(pass.passViewProj, mul(object.model, float4(position, 1.0)));
     out.uv = uv;
     return out;
 }

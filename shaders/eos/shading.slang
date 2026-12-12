@@ -4,11 +4,6 @@
 #include "eos/common.slang"
 #include "eos/view.slang"
 
-// Material ramp gradient. The material source owns the rest of group 2; the
-// ramp lives here because PBCel samples it while evaluating the key light.
-[[vk::binding(9, 2)]] [eosTexture("ramp")] Texture2D<float4> rampTex;
-[[vk::binding(10, 2)]] SamplerState rampSampler;
-
 // Group 0 shadow resources. The engine owns both; materials only sample them.
 [[vk::binding(1, 0)]] DepthTexture2DArray shadowTex;
 [[vk::binding(2, 0)]] SamplerComparisonState shadowSampler;
@@ -67,22 +62,6 @@ struct SurfaceData {
     float rampMode;
     float rampSteps;
 };
-
-// Gradient-map ramp with an analytic multi-band fallback. mode 0 uses the
-// analytic bands; mode 1 samples the material ramp texture on x.
-float sampleToonRamp(float value, float mode, float steps) {
-    const float clamped = saturate(value);
-    if (mode > 0.5) {
-        // SampleLevel keeps the ramp lookup legal in a branch selected by a
-        // parameter rather than uniform control flow.
-        return saturate(rampTex.SampleLevel(rampSampler, float2(clamped, 0.5), 0.0).r);
-    }
-    const float count = max(floor(steps + 0.5), 1.0);
-    if (count <= 1.0)
-        return step(0.5, clamped);
-    return min(floor(clamped * count), count - 1.0) / (count - 1.0);
-}
-
 
 // Samples the CSM array for a lit mask. The comparison sampler returns 1 when
 // the stored reverse-Z depth is below the receiver reference, which is exactly
@@ -170,82 +149,6 @@ struct Unlit : IShadingModel {
     }
 };
 
-struct PBCel : IShadingModel {
-    typealias Surface = SurfaceData;
-
-    float3 directLight(SurfaceData surface, LightSample light) {
-        // The toon ramp selects the shade colour. Shading shift biases the
-        // geometric term and toony blends the stepped ramp back toward smooth
-        // NdotL. The shadow mask feeds the ramp input rather than darkening the
-        // result afterward, so a shadowed region selects the shade band. A
-        // positive shift can intentionally lighten a shadowed band; that is an
-        // artist control rather than a receiver-bias bug.
-        const float illuminance = light.illuminance;
-        const float biased = saturate(light.ndl * light.shadow + surface.shadingShift);
-        const float stepped = sampleToonRamp(biased, surface.rampMode, surface.rampSteps);
-        const float ramp = lerp(biased, stepped, saturate(surface.toony));
-
-        const bool nonPhysical = surface.nonPhysical > 0.5;
-        const bool normalized = nonPhysical || surface.keyLightNormalization > 0.5;
-        const float3 lightFactor = normalized
-            ? light.color
-            : light.color * (illuminance * light.attenuation / 3.141592653589793) * view.cameraPosExposure.w;
-
-        const float3 toon = lerp(surface.shadeColor, surface.baseColor, ramp);
-        float3 accum = toon * lightFactor;
-
-        const float3 N = normalize(surface.normal);
-        const float3 V = normalize(surface.viewDir);
-        const float3 L = normalize(light.direction);
-        const float3 H = normalize(V + L);
-
-        // Threshold specular: a hard toon highlight rather than a broad
-        // physical lobe. Shininess controls the highlight size; threshold
-        // controls how much of the lobe survives.
-        const float ndh = saturate(dot(N, H));
-        const float specular = pow(ndh, max(surface.specularShininess, 1.0));
-        const float specularMask =
-            smoothstep(surface.specularThreshold - 0.04, surface.specularThreshold + 0.04, specular) *
-            surface.specularIntensity;
-        accum += surface.specularColor * specularMask * lightFactor;
-
-        // Elongated hair highlight along the tangent.
-        if (surface.hairIntensity > 0.0) {
-            const float3 tangent = normalize(surface.tangent);
-            const float dotTH = dot(tangent, H);
-            const float sinTH = sqrt(max(1.0 - dotTH * dotTH, 0.0));
-            const float hair = pow(sinTH, max(surface.hairShift, 0.1)) * surface.hairIntensity;
-            accum += surface.hairColor * hair * lightFactor;
-        }
-
-        // Fresnel rim with a threshold and optional lift.
-        const float fresnel = pow(1.0 - saturate(dot(N, V)), max(surface.rimFresnelPower, 0.001));
-        const float rim = smoothstep(surface.rimThreshold, 1.0, fresnel) * surface.rimIntensity +
-                          surface.rimLift * fresnel;
-        accum += surface.rimColor * rim * lightFactor;
-        return accum;
-    }
-
-    float3 indirect(SurfaceData surface, AmbientSample ambient) {
-        // Non-physical materials use the artist toon colours directly, with no
-        // extra ambient term. A normalized key light normalizes ambient too, so
-        // the renderable does not change when scene illuminance changes.
-        if (surface.nonPhysical > 0.5)
-            return float3(0.0);
-        if (surface.keyLightNormalization > 0.5) {
-            const float3 irradiance = ambient.irradiance / max(ambient.illuminance, 1.0e-6);
-            return surface.baseColor * irradiance * surface.occlusion;
-        }
-        return surface.baseColor * ambient.irradiance * view.cameraPosExposure.w / 3.141592653589793 *
-               surface.occlusion;
-    }
-
-    float3 finish(SurfaceData surface, float3 accum) {
-        // Emissive and matcap are unlit artist inputs; the output transform
-        // still applies, but exposure does not.
-        return accum + surface.emissive + surface.matcapColor * surface.matcapIntensity;
-    }
-};
 
 float3 shade<T : IShadingModel>(T model, T.Surface surface, float3 normal, float shadow) {
     LightSample light;

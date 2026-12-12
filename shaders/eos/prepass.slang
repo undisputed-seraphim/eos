@@ -1,4 +1,5 @@
 #include "eos/view.slang"
+#include "eos/pass.slang"
 #include "eos/object.slang"
 #include "eos/material.slang"
 
@@ -23,12 +24,12 @@ VSOut vsMain(
     uint instance : SV_InstanceID) {
     ObjectData object = objects[instance];
     VSOut out;
-    out.position = mul(view.viewProj, mul(object.model, float4(position, 1.0)));
+    out.position = mul(pass.passViewProj, mul(object.model, float4(position, 1.0)));
     // The normal target stores view-space normals: rotate the world normal by
     // the (rigid) view matrix so later view-space passes need no extra matrix.
     out.normal = normalize(mul(view.view, mul(object.normalMatrix, float4(normal, 0.0))).xyz);
     out.uv = uv;
-    out.id = object.id;
+    out.id = object.edgeGroup;
     return out;
 }
 

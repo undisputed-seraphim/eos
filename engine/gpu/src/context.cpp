@@ -420,6 +420,7 @@ void Context::requestDevice() {
 		wgpu::FeatureName::ShaderF16,
 		wgpu::FeatureName::IndirectFirstInstance,
 		wgpu::FeatureName::TimestampQuery,
+		wgpu::FeatureName::Depth32FloatStencil8,
 	};
 
 	std::array<wgpu::FeatureName, std::size(kWantedFeatures)> features{};

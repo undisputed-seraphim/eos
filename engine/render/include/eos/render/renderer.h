@@ -22,7 +22,7 @@
 #include "eos/gpu/upload_ring.h"
 #include "eos/material/package.h"
 #include "eos/render/frame_graph.h"
-#include "eos/render/pipeline_key.h"
+#include "eos/render/pipeline_desc.h"
 #include "eos/render/scene.h"
 #include "eos/render/shadow.h"
 
@@ -82,6 +82,15 @@ struct MaterialHandle {
 
 	[[nodiscard]] constexpr explicit operator bool() const noexcept { return index != UINT32_MAX; }
 	[[nodiscard]] friend constexpr bool operator==(const MaterialHandle&, const MaterialHandle&) noexcept = default;
+};
+
+// Dense screen-space edge group handle. 0 means "no edges"; groups are
+// allocated only when edges are enabled, one group per character in M2.8.
+struct EdgeGroupHandle {
+	uint32_t index = 0;
+
+	[[nodiscard]] constexpr explicit operator bool() const noexcept { return index != 0; }
+	[[nodiscard]] friend constexpr bool operator==(const EdgeGroupHandle&, const EdgeGroupHandle&) noexcept = default;
 };
 
 // One mip level for material texture upload. The data must stay alive for the
@@ -182,6 +191,12 @@ struct ShadowFlags {
 [[nodiscard]] ShadowFlags
 resolveShadowFlags(const eos::material::MaterialDesc& pack, const MaterialDesc& instance) noexcept;
 
+// Applies the double-sided cull override without disabling culling on the
+// outline pass. The outline keeps its authored front-face cull so the inverted
+// hull stays visible.
+[[nodiscard]] wgpu::CullMode
+resolvePassCull(bool doubleSided, eos::material::PassKind kind, wgpu::CullMode authored) noexcept;
+
 // Per-view overrides only. The active camera, light and ambient environment
 // live on Scene so a view cannot drift from the scene it renders.
 struct View {
@@ -203,14 +218,16 @@ struct RendererConfig {
 	std::string_view shadowName = "lit_shadow";
 };
 
-// Group-3 storage layout, one entry per render item.
+// Group-3 storage layout, one entry per render item. The four scalar words are
+// the prepass/edge/character words; the first is the entity id and the second
+// the screen-space edge group written to the prepass ID target.
 struct ObjectData {
 	eos::math::Mat4f model;
 	eos::math::Mat4f normalMatrix;
 	uint32_t id = 1;
-	uint32_t pad0 = 0;
-	uint32_t pad1 = 0;
-	uint32_t pad2 = 0;
+	uint32_t edgeGroup = 0;
+	uint32_t characterIndex = 0;
+	uint32_t skinOffset = 0;
 };
 
 static_assert(sizeof(ObjectData) == 144);
@@ -242,6 +259,22 @@ public:
 		return setMaterialParameter(handle, name, MaterialParameterValue{value});
 	}
 	Result<void> setOverride(std::string_view name, double value);
+
+	// Allocates a dense screen-space edge group. Group 0 is reserved for "no
+	// edges"; the post pass reads the group id from the prepass ID target.
+	Result<EdgeGroupHandle> createEdgeGroup();
+
+	// The forward depth-stencil format chosen for this device.
+	[[nodiscard]] wgpu::TextureFormat depthStencilFormat() const noexcept { return depthStencilFormat_; }
+	[[nodiscard]] bool uses32BitDepth() const noexcept {
+		return depthStencilFormat_ == wgpu::TextureFormat::Depth32FloatStencil8;
+	}
+
+	// Chooses the forward depth-stencil format from adapter capabilities:
+	// Qualcomm prefers the portable 24-bit format, everything else uses the
+	// 32-bit float format when the feature is present.
+	[[nodiscard]] static wgpu::TextureFormat
+	selectForwardDepthStencil(const eos::gpu::Capabilities& capabilities) noexcept;
 
 	// Reloads every definition in a pack. Bindings and parameters must stay
 	// compatible; a layout or uniform-size change requires a restart.
@@ -287,6 +320,12 @@ private:
 		wgpu::Sampler sampler;
 	};
 
+	struct PassRuntime {
+		uint32_t pipelineId = UINT32_MAX;
+		uint32_t generation = 0;
+		wgpu::BindGroup bindGroup;
+	};
+
 	struct MaterialInstance {
 		uint32_t definition = UINT32_MAX;
 		uint32_t featureMask = 0;
@@ -309,6 +348,7 @@ private:
 		wgpu::BindGroup bindGroup;
 		wgpu::BindGroup prepassBindGroup;
 		wgpu::BindGroup shadowBindGroup;
+		std::array<PassRuntime, eos::material::kPassKindCount> passes;
 		std::vector<std::byte> parameters;
 		eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
 		float alphaCutoff = 0.0f;
@@ -330,7 +370,7 @@ private:
 		wgpu::BindGroupLayout materialLayout;
 		wgpu::PipelineLayout pipelineLayout;
 		wgpu::PipelineLayout shadowPipelineLayout;
-		std::vector<uint64_t> pipelineKeys;
+		uint32_t overrideRevision = 0;
 	};
 
 	struct Batch {
@@ -353,27 +393,15 @@ private:
 		[[nodiscard]] friend bool operator==(const SamplerKey&, const SamplerKey&) = default;
 	};
 
-	[[nodiscard]] static uint64_t forwardStateKey(const eos::material::RenderState& state) noexcept {
-		return pipelineStateKey({state.cull, state.depthTest, state.depthWrite, state.blend, false});
-	}
-	[[nodiscard]] static uint64_t prepassStateKey(const eos::material::RenderState& state) noexcept {
-		return pipelineStateKey(
-			{state.cull, state.depthTest, state.depthWrite, eos::material::BlendMode::Opaque, false});
-	}
-	[[nodiscard]] static uint64_t shadowStateKey(const eos::material::RenderState& state) noexcept {
-		return pipelineStateKey({state.cull, true, true, eos::material::BlendMode::Opaque, false});
-	}
-	[[nodiscard]] static uint64_t
-	materialPipelineKey(uint32_t definition, uint32_t pass, uint32_t featureMask, uint64_t stateKey) noexcept {
-		return (uint64_t{1} << 60) | (uint64_t{definition & 0xFFF} << 48) | (uint64_t{pass & 0xF} << 44) |
-			   (uint64_t{featureMask & 0xFF} << 36) | (stateKey << 8);
-	}
-	[[nodiscard]] static uint64_t fallbackPrepassPipelineKey(const eos::material::RenderState& state) noexcept {
-		return (uint64_t{2} << 60) | (prepassStateKey(state) << 8);
-	}
-	[[nodiscard]] static uint64_t fallbackShadowPipelineKey(const eos::material::RenderState& state) noexcept {
-		return (uint64_t{4} << 60) | (shadowStateKey(state) << 8);
-	}
+	[[nodiscard]] PipelineDesc materialPipelineDesc(
+		const MaterialInstance& material,
+		eos::material::PassKind passKind,
+		RenderPassType renderPass,
+		const PipelineVertexLayout& vertexLayout,
+		wgpu::TextureFormat colorFormat,
+		wgpu::TextureFormat depthFormat,
+		uint32_t sampleCount,
+		const eos::material::RenderState& state) const noexcept;
 	[[nodiscard]] static uint64_t outputPipelineKey(wgpu::TextureFormat format) noexcept {
 		return (uint64_t{3} << 60) | static_cast<uint64_t>(format);
 	}
@@ -382,9 +410,6 @@ private:
 	[[nodiscard]] const eos::material::PassDesc* prepassPass(const MaterialDefinition& definition) const noexcept;
 	[[nodiscard]] uint32_t passIndex(const MaterialDefinition& definition, eos::material::PassKind kind) const noexcept;
 
-	[[nodiscard]] uint64_t forwardPipelineKey(const MaterialInstance& material) const noexcept;
-	[[nodiscard]] uint64_t prepassPipelineKey(const MaterialInstance& material) const noexcept;
-	[[nodiscard]] uint64_t shadowPipelineKey(const MaterialInstance& material) const noexcept;
 	[[nodiscard]] static bool transparent(const MaterialInstance& material) noexcept {
 		return material.renderState.blend != eos::material::BlendMode::Opaque;
 	}
@@ -393,10 +418,11 @@ private:
 	}
 
 	Result<void> requestOutputPipeline(wgpu::TextureFormat format);
-	Result<void> requestMaterialPipeline(const MaterialInstance& material);
-	Result<void> requestPrepassPipeline(const MaterialInstance& material);
-	Result<void> requestShadowPipeline(const MaterialInstance& material);
+	Result<void> requestMaterialPipeline(MaterialInstance& material);
+	Result<void> requestPrepassPipeline(MaterialInstance& material);
+	Result<void> requestShadowPipeline(MaterialInstance& material);
 	Result<void> requestAllPipelines(wgpu::TextureFormat format);
+	void eraseDefinitionPipelines(uint32_t definition);
 	Result<void> createEngineLayouts();
 	Result<MaterialDefinition> buildDefinition(size_t libraryIndex, const eos::material::MaterialDesc& description);
 	Result<void> loadMaterialPacks(const RendererConfig& config);
@@ -432,6 +458,13 @@ private:
 	void buildBatches();
 	Result<void> updateFrameData(const Scene& scene, const View& view, uint32_t width, uint32_t height);
 	void sortRenderItems(std::span<const RenderItem> items, const Camera& camera);
+	[[nodiscard]] static MaterialInstance
+	resolveInstanceState(const MaterialDefinition& definition, MaterialInstance material);
+	void drawBatches(
+		wgpu::RenderPassEncoder& pass,
+		std::span<const Batch> batches,
+		eos::material::PassKind kind,
+		eos::gpu::FrameStats& stats);
 	void renderShadow(PassContext& context);
 	void renderPrepass(PassContext& context, TextureHandle normal, TextureHandle id, TextureHandle depth);
 	void renderForward(PassContext& context, TextureHandle color, TextureHandle resolved, TextureHandle depth);
@@ -465,7 +498,6 @@ private:
 	uint64_t defaultVertexBufferSize_ = 0;
 
 	wgpu::BindGroupLayout viewLayout_;
-	wgpu::BindGroupLayout shadowViewLayout_;
 	wgpu::BindGroupLayout passLayout_;
 	wgpu::BindGroupLayout objectLayout_;
 	wgpu::BindGroupLayout prepassMaterialLayout_;
@@ -476,27 +508,38 @@ private:
 	wgpu::PipelineLayout shadowPipelineLayout_;
 	wgpu::PipelineLayout outputPipelineLayout_;
 
+	PipelineRegistry pipelineRegistry_;
 	eos::gpu::PipelineCache pipelines_;
 	eos::gpu::UploadRing upload_;
 	eos::gpu::FrameStats stats_;
 
 	wgpu::Buffer viewBuffer_;
-	std::array<wgpu::Buffer, kShadowCascadeCount> shadowViewBuffers_{};
 	wgpu::Buffer objectBuffer_;
 	wgpu::Buffer outputBuffer_;
+	wgpu::Buffer passParamsBuffer_;
+	wgpu::BindGroup passParamsBindGroup_;
+	uint32_t passParamsStride_ = 0;
+	static constexpr uint32_t kPassParamsSlotCount = 8;
+	std::array<uint32_t, kPassParamsSlotCount> passParamsOffsets_{};
 
 	wgpu::Sampler hdrSampler_;
 	wgpu::Sampler shadowSampler_;
 	wgpu::Texture shadowTexture_;
 	wgpu::TextureView shadowArrayView_;
 	std::array<wgpu::TextureView, kShadowCascadeCount> shadowCascadeViews_{};
-	std::array<wgpu::BindGroup, kShadowCascadeCount> shadowViewBindGroups_{};
+	wgpu::Texture shadowPlaceholderTexture_;
+	wgpu::TextureView shadowPlaceholderView_;
+	wgpu::BindGroup shadowCastingBindGroup_;
 	std::vector<std::pair<SamplerKey, wgpu::Sampler>> samplerCache_;
 	std::vector<TextureResource> defaultTextures_;
 
 	wgpu::BindGroup viewBindGroup_;
 	wgpu::BindGroup objectBindGroup_;
 	wgpu::BindGroup outputParamsBindGroup_;
+
+	wgpu::TextureFormat depthStencilFormat_ = wgpu::TextureFormat::Depth32Float;
+	eos::gpu::Capabilities capabilities_;
+	uint32_t edgeGroupCount_ = 0;
 
 	wgpu::TextureView hdrView_;
 	wgpu::BindGroup hdrBindGroup_;

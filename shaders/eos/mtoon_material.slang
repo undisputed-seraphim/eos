@@ -1,10 +1,6 @@
 #pragma once
 
-#include "eos/attributes.slang"
-#include "eos/common.slang"
-#include "eos/view.slang"
-#include "eos/object.slang"
-#include "eos/shading.slang"
+#include "eos/material_interface.slang"
 #include "eos/mtoon_shading.slang"
 
 // MToon 1.0 material block. The first two fields match the engine prepass and
@@ -38,12 +34,11 @@ struct MToonParams {
     float pad2;                                            // 172
 };
 
-struct MToonShadowView {
-    float4x4 viewProj;
-};
+#ifndef EOS_MATERIAL_ATTRIBUTES
+#define EOS_MATERIAL_ATTRIBUTES
+#endif
 
-[[vk::binding(3, 0)]] ConstantBuffer<MToonShadowView> shadowView;
-[[vk::binding(0, 2)]] ConstantBuffer<MToonParams> params;
+EOS_MATERIAL_ATTRIBUTES [[vk::binding(0, 2)]] ConstantBuffer<MToonParams> params;
 [[vk::binding(1, 2)]] [eosTexture("white")] Texture2D<float4> albedoTex;
 [[vk::binding(2, 2)]] SamplerState albedoSampler;
 [[vk::binding(3, 2)]] [eosTexture("flatNormal")] Texture2D<float4> normalTex;
@@ -63,42 +58,17 @@ struct MToonShadowView {
 [[vk::binding(17, 2)]] [eosTexture("black")] Texture2D<float4> emissiveTex;
 [[vk::binding(18, 2)]] SamplerState emissiveSampler;
 
-struct MToonVSOut {
-    float4 position : SV_Position;
-    float3 normal : NORMAL;
-    float2 uv : UV;
-    float3 positionWS : POSITION_WS;
-    float4 tangent : TANGENT;
-};
-
-MToonVSOut mtoonVertex(
-    float3 position : POSITION,
-    float3 normal : NORMAL,
-    float2 uv : UV,
-    float4 tangent : TANGENT,
-    uint instance : SV_InstanceID) {
-    ObjectData object = objects[instance];
-    MToonVSOut out;
-    const float4 world = mul(object.model, float4(position, 1.0));
-    out.position = mul(view.viewProj, world);
-    out.normal = normalize(mul(object.normalMatrix, float4(normal, 0.0)).xyz);
-    out.uv = uv;
-    out.positionWS = world.xyz;
-    out.tangent = tangent;
-    return out;
-}
-
 void mtoonTangentBasis(
-    MToonVSOut input,
+    StandardVaryings input,
     float3 normal,
     out float3 tangent,
     out float3 bitangent) {
     // Derivatives must be evaluated in uniform control flow, before the
     // authored-tangent branch.
-    const float3 dp1 = ddx(input.positionWS);
-    const float3 dp2 = ddy(input.positionWS);
-    const float2 duv1 = ddx(input.uv);
-    const float2 duv2 = ddy(input.uv);
+    const float3 dp1 = ddx(input.worldPosition);
+    const float3 dp2 = ddy(input.worldPosition);
+    const float2 duv1 = ddx(input.uv0);
+    const float2 duv2 = ddy(input.uv0);
 
     if (dot(input.tangent.xyz, input.tangent.xyz) > 1.0e-8) {
         tangent = normalize(input.tangent.xyz);
@@ -119,40 +89,45 @@ float occlusionTexValue(float2 uv) {
     return occlusionTex.Sample(occlusionSampler, uv).r;
 }
 
-MToonSurface mtoonSurface(MToonVSOut input, bool isFrontFace, out float alpha) {
-    const float4 texel = albedoTex.Sample(albedoSampler, input.uv);
+float mtoonAlpha(float2 uv) {
+    const float4 texel = albedoTex.Sample(albedoSampler, uv);
+    return texel.a * params.baseColor.a;
+}
+
+MToonSurface mtoonSurface(StandardVaryings input, bool isFrontFace, out float alpha) {
+    const float4 texel = albedoTex.Sample(albedoSampler, input.uv0);
     alpha = texel.a * params.baseColor.a;
 
     const float3 geometricNormal = normalize(input.normal) * (isFrontFace ? 1.0 : -1.0);
     float3 N = geometricNormal;
-    const float3 V = normalize(view.cameraPosExposure.xyz - input.positionWS);
+    const float3 V = normalize(view.cameraPosExposure.xyz - input.worldPosition);
 
     float3 T;
     float3 B;
     mtoonTangentBasis(input, N, T, B);
 
-    float3 tangentNormal = normalTex.Sample(normalSampler, input.uv).xyz * 2.0 - 1.0;
+    float3 tangentNormal = normalTex.Sample(normalSampler, input.uv0).xyz * 2.0 - 1.0;
     tangentNormal.xy *= params.normalScale;
     N = normalize(T * tangentNormal.x + B * tangentNormal.y + N * tangentNormal.z);
 
-    float occlusion = occlusionTexValue(input.uv);
+    float occlusion = occlusionTexValue(input.uv0);
 
     MToonSurface surface;
     surface.normal = N;
     surface.geometricNormal = geometricNormal;
     surface.baseColor = texel.rgb * params.baseColor.rgb;
-    surface.shadeColor = params.shadeColor.rgb * shadeMultiplyTex.Sample(shadeMultiplySampler, input.uv).rgb;
-    surface.rimColor = params.rimColor.rgb * rimMultiplyTex.Sample(rimMultiplySampler, input.uv).rgb;
+    surface.shadeColor = params.shadeColor.rgb * shadeMultiplyTex.Sample(shadeMultiplySampler, input.uv0).rgb;
+    surface.rimColor = params.rimColor.rgb * rimMultiplyTex.Sample(rimMultiplySampler, input.uv0).rgb;
     surface.rimFresnelPower = params.rimFresnelPower;
     surface.rimLift = params.rimLift;
     surface.rimLightingMix = params.rimLightingMix;
     surface.shadingShift = params.shadingShift +
-                           shadingShiftTex.Sample(shadingShiftSampler, input.uv).r * params.shadingShiftTextureScale;
+                           shadingShiftTex.Sample(shadingShiftSampler, input.uv0).r * params.shadingShiftTextureScale;
     surface.shadingToony = params.shadingToony;
     surface.giEqualization = params.giEqualization;
     surface.occlusion = lerp(1.0, occlusion, saturate(params.occlusionStrength));
     surface.viewDir = V;
-    surface.worldPosition = input.positionWS;
+    surface.worldPosition = input.worldPosition;
 
     const float3 viewNormal = normalize(mul(view.view, float4(N, 0.0)).xyz);
     const float3 viewDir = normalize(mul(view.view, float4(V, 0.0)).xyz);
@@ -161,12 +136,32 @@ MToonSurface mtoonSurface(MToonVSOut input, bool isFrontFace, out float alpha) {
     const float2 matcapUv = 0.5 + 0.5 * float2(dot(matcapX, viewNormal), -dot(matcapY, viewNormal));
     surface.matcapColor = params.matcapColor.rgb * matcapTex.Sample(matcapSampler, matcapUv).rgb;
     surface.matcapIntensity = params.matcapIntensity;
-    surface.emissive = params.emissive.rgb * emissiveTex.Sample(emissiveSampler, input.uv).rgb;
+    surface.emissive = params.emissive.rgb * emissiveTex.Sample(emissiveSampler, input.uv0).rgb;
     surface.nonPhysical = params.nonPhysical;
     surface.keyLightNormalization = params.keyLightNormalization;
     surface.receiveShadow = params.receiveShadow;
     surface.selfShadow = params.selfShadow;
     surface.outlineWidth = params.outlineWidth *
-                           outlineWidthMultiplyTex.Sample(outlineWidthMultiplySampler, input.uv).g;
+                           outlineWidthMultiplyTex.Sample(outlineWidthMultiplySampler, input.uv0).g;
     return surface;
 }
+
+struct MToonMaterial : IMaterial {
+    typealias Model = MToon;
+
+    static Model.Surface surface(StandardVaryings input, bool isFrontFace, out float alpha) {
+        return mtoonSurface(input, isFrontFace, alpha);
+    }
+    static float alpha(float2 uv) { return mtoonAlpha(uv); }
+    static float alphaCutoff() { return params.alphaCutoff; }
+    static override float3 shadingNormal(Model.Surface surface) { return surface.normal; }
+    static override float receiveShadow(Model.Surface surface) { return surface.receiveShadow; }
+    static override float outlineWidth(StandardVaryings input) {
+        // Width multiply belongs to the vertex stage; an explicit LOD keeps the
+        // sample legal outside fragment derivatives.
+        return params.outlineWidth *
+               outlineWidthMultiplyTex.SampleLevel(outlineWidthMultiplySampler, input.uv0, 0.0).g;
+    }
+    static override float3 outlineColor(Model.Surface surface) { return params.outlineColor.rgb; }
+    static override float outlineLightingMix(Model.Surface surface) { return params.outlineLightingMix; }
+};

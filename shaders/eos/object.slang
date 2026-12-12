@@ -3,10 +3,12 @@
 struct ObjectData {
     float4x4 model;
     float4x4 normalMatrix;
+    // id: entity id; edgeGroup: screen-space edge group (0 = none);
+    // characterIndex and skinOffset are reserved for M2.7.
     uint id;
-    uint pad0;
-    uint pad1;
-    uint pad2;
+    uint edgeGroup;
+    uint characterIndex;
+    uint skinOffset;
 };
 
 [[vk::binding(0, 3)]] StructuredBuffer<ObjectData> objects;

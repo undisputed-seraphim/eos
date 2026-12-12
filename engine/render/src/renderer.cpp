@@ -1,6 +1,7 @@
 #include "eos/render/renderer.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -18,10 +19,6 @@ namespace {
 
 constexpr const char* kLogger = "eos.render";
 
-struct ShadowViewParams {
-	eos::math::Mat4f viewProj;
-};
-
 struct OutputParams {
 	float exposure = 0.0f;
 	uint32_t tonemap = 1;
@@ -29,8 +26,8 @@ struct OutputParams {
 	float pad1 = 0.0f;
 };
 
-static_assert(sizeof(ShadowViewParams) == 64);
 static_assert(kEngineGroup0Bindings[0].minBindingSize == sizeof(ViewParams));
+static_assert(kEngineGroup1Bindings[0].minBindingSize == sizeof(PassParams));
 static_assert(kEngineGroup3Bindings[0].minBindingSize == sizeof(ObjectData));
 static_assert(sizeof(OutputParams) == 16);
 
@@ -133,6 +130,7 @@ struct VertexLayoutStorage {
 	std::array<uint32_t, kVertexStreamCount> counts{};
 	std::array<wgpu::VertexBufferLayout, kVertexStreamCount> buffers{};
 	uint32_t bufferCount = 0;
+	PipelineVertexLayout key;
 };
 
 [[nodiscard]] Result<void> buildVertexLayouts(
@@ -140,6 +138,7 @@ struct VertexLayoutStorage {
 	const std::array<int8_t, kVertexStreamCount>& slots,
 	VertexLayoutStorage& out) {
 	out.counts.fill(0);
+	out.key = {};
 	for (const eos::material::VertexInputDesc& input : variant.inputs) {
 		if (input.semantic.rfind("SV_", 0) == 0)
 			continue;
@@ -156,7 +155,20 @@ struct VertexLayoutStorage {
 		attribute.format = layout->format;
 		attribute.offset = layout->offset;
 		attribute.shaderLocation = input.location;
+		if (out.key.count >= kPipelineVertexAttributeLimit)
+			return makeError("too many vertex attributes for one pipeline", "eos.render");
+		out.key.attributes[out.key.count++] = {layout->stream, input.location, layout->offset, layout->format};
 	}
+	std::sort(
+		out.key.attributes.begin(),
+		out.key.attributes.begin() + out.key.count,
+		[](const PipelineVertexAttribute& a, const PipelineVertexAttribute& b) {
+			if (a.stream != b.stream)
+				return a.stream < b.stream;
+			if (a.location != b.location)
+				return a.location < b.location;
+			return a.offset < b.offset;
+		});
 	out.bufferCount = 0;
 	for (uint32_t stream = 0; stream < kVertexStreamCount; ++stream) {
 		if (slots[stream] < 0)
@@ -180,6 +192,14 @@ createBuffer(const wgpu::Device& device, uint64_t size, wgpu::BufferUsage usage,
 	if (!buffer)
 		return makeError("failed to create buffer", "eos.render");
 	return buffer;
+}
+
+[[nodiscard]] bool isQualcommAdapter(const eos::gpu::Capabilities& capabilities) {
+	std::string vendor = capabilities.adapterVendor;
+	std::transform(vendor.begin(), vendor.end(), vendor.begin(), [](unsigned char c) {
+		return static_cast<char>(std::tolower(c));
+	});
+	return capabilities.adapterVendorID == 0x5143 || vendor.find("qualcomm") != std::string::npos;
 }
 
 [[nodiscard]] bool isDefaultStencil(const eos::material::StencilState& stencil) noexcept {
@@ -301,6 +321,22 @@ ShadowFlags resolveShadowFlags(const eos::material::MaterialDesc& pack, const Ma
 		instance.receiveShadow.value_or(pack.shadow.receive),
 		instance.selfShadow.value_or(pack.shadow.self),
 	};
+}
+
+wgpu::CullMode resolvePassCull(bool doubleSided, eos::material::PassKind kind, wgpu::CullMode authored) noexcept {
+	if (!doubleSided || kind == eos::material::PassKind::Outline)
+		return authored;
+	return wgpu::CullMode::None;
+}
+
+wgpu::TextureFormat Renderer::selectForwardDepthStencil(const eos::gpu::Capabilities& capabilities) noexcept {
+	// Qualcomm D3D12 (and the same vendor on the web, where the backend type is
+	// not reliable) uses the portable 24-bit depth-stencil format.
+	if (isQualcommAdapter(capabilities))
+		return wgpu::TextureFormat::Depth24PlusStencil8;
+	if (capabilities.depth32FloatStencil8)
+		return wgpu::TextureFormat::Depth32FloatStencil8;
+	return wgpu::TextureFormat::Depth24PlusStencil8;
 }
 
 namespace {
@@ -435,6 +471,14 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 
 	device_ = context.device();
 	queue_ = context.queue();
+	capabilities_ = context.capabilities();
+	depthStencilFormat_ = Renderer::selectForwardDepthStencil(capabilities_);
+	EOS_LOG_INFO(
+		kLogger,
+		"forward depth-stencil: format={} 32-bit-depth={} depth32float-stencil8-feature={}",
+		static_cast<uint32_t>(depthStencilFormat_),
+		uses32BitDepth(),
+		capabilities_.depth32FloatStencil8);
 	upload_ = eos::gpu::UploadRing(queue_, &stats_);
 	frameGraph_ = eos::render::FrameGraph(device_);
 
@@ -479,15 +523,17 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		return result;
 
 	const std::span<const eos::material::LayoutBinding> group0 = engineGroup0Bindings();
+	const std::span<const eos::material::LayoutBinding> group1 = engineGroup1Bindings();
 	const std::span<const eos::material::LayoutBinding> group3 = engineGroup3Bindings();
-	const std::span<const eos::material::LayoutBinding> empty;
 	if (auto result = eos::material::validateGroupLayout(*prepass_, 0, group0); !result)
 		return result;
-	if (auto result = eos::material::validateGroupLayout(*prepass_, 1, empty); !result)
+	if (auto result = eos::material::validateGroupLayout(*prepass_, 1, group1); !result)
 		return result;
 	if (auto result = eos::material::validateGroupLayout(*prepass_, 3, group3); !result)
 		return result;
-	if (auto result = eos::material::validateGroupLayout(*shadow_, 1, empty); !result)
+	if (auto result = eos::material::validateGroupLayout(*shadow_, 0, group0); !result)
+		return result;
+	if (auto result = eos::material::validateGroupLayout(*shadow_, 1, group1); !result)
 		return result;
 	if (auto result = eos::material::validateGroupLayout(*shadow_, 2, prepassGroup2Bindings()); !result)
 		return result;
@@ -572,7 +618,7 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		prepassPipelineLayout_ = device_.CreatePipelineLayout(&descriptor);
 	}
 	{
-		wgpu::BindGroupLayout layouts[4] = {shadowViewLayout_, passLayout_, prepassMaterialLayout_, objectLayout_};
+		wgpu::BindGroupLayout layouts[4] = {viewLayout_, passLayout_, prepassMaterialLayout_, objectLayout_};
 		wgpu::PipelineLayoutDescriptor descriptor{};
 		descriptor.label = "shadow pipeline layout";
 		descriptor.bindGroupLayoutCount = 4;
@@ -588,25 +634,33 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		return makeError(viewBuffer.error().message, viewBuffer.error().code);
 	viewBuffer_ = *viewBuffer;
 
-	for (uint32_t cascade = 0; cascade < kShadowCascadeCount; ++cascade) {
-		auto shadowViewBuffer = createBuffer(
-			device_, sizeof(ShadowViewParams), wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst, "shadow view");
-		if (!shadowViewBuffer)
-			return makeError(shadowViewBuffer.error().message, shadowViewBuffer.error().code);
-		shadowViewBuffers_[cascade] = *shadowViewBuffer;
+	passParamsStride_ =
+		capabilities_.minUniformBufferOffsetAlignment != 0 ? capabilities_.minUniformBufferOffsetAlignment : 256u;
+	{
+		auto passParams = createBuffer(
+			device_,
+			static_cast<uint64_t>(passParamsStride_) * kPassParamsSlotCount,
+			wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst,
+			"pass params");
+		if (!passParams)
+			return makeError(passParams.error().message, passParams.error().code);
+		passParamsBuffer_ = *passParams;
+		for (uint32_t slot = 0; slot < kPassParamsSlotCount; ++slot)
+			passParamsOffsets_[slot] = slot * passParamsStride_;
 
 		wgpu::BindGroupEntry entry{};
-		entry.binding = 3;
-		entry.buffer = shadowViewBuffers_[cascade];
-		entry.size = sizeof(ShadowViewParams);
+		entry.binding = 0;
+		entry.buffer = passParamsBuffer_;
+		entry.offset = 0;
+		entry.size = sizeof(PassParams);
 		wgpu::BindGroupDescriptor descriptor{};
-		descriptor.label = "shadow view bind group";
-		descriptor.layout = shadowViewLayout_;
+		descriptor.label = "pass params bind group";
+		descriptor.layout = passLayout_;
 		descriptor.entryCount = 1;
 		descriptor.entries = &entry;
-		shadowViewBindGroups_[cascade] = device_.CreateBindGroup(&descriptor);
-		if (!shadowViewBindGroups_[cascade])
-			return makeError("failed to create shadow view bind group", "eos.render");
+		passParamsBindGroup_ = device_.CreateBindGroup(&descriptor);
+		if (!passParamsBindGroup_)
+			return makeError("failed to create pass params bind group", "eos.render");
 	}
 
 	auto outputBuffer = createBuffer(
@@ -676,6 +730,29 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		shadowSampler_ = device_.CreateSampler(&sampler);
 		if (!shadowArrayView_ || !shadowSampler_)
 			return makeError("failed to create shadow resources", "eos.render");
+
+		wgpu::TextureDescriptor placeholderDescriptor{};
+		placeholderDescriptor.label = "shadow casting placeholder";
+		placeholderDescriptor.size = {1, 1, 1};
+		placeholderDescriptor.format = wgpu::TextureFormat::Depth32Float;
+		placeholderDescriptor.usage = wgpu::TextureUsage::TextureBinding;
+		placeholderDescriptor.dimension = wgpu::TextureDimension::e2D;
+		placeholderDescriptor.mipLevelCount = 1;
+		placeholderDescriptor.sampleCount = 1;
+		shadowPlaceholderTexture_ = device_.CreateTexture(&placeholderDescriptor);
+		if (!shadowPlaceholderTexture_)
+			return makeError("failed to create the shadow-casting placeholder", "eos.render");
+		wgpu::TextureViewDescriptor placeholderView{};
+		placeholderView.label = "shadow casting placeholder view";
+		placeholderView.format = wgpu::TextureFormat::Depth32Float;
+		placeholderView.dimension = wgpu::TextureViewDimension::e2DArray;
+		placeholderView.baseMipLevel = 0;
+		placeholderView.mipLevelCount = 1;
+		placeholderView.baseArrayLayer = 0;
+		placeholderView.arrayLayerCount = 1;
+		shadowPlaceholderView_ = shadowPlaceholderTexture_.CreateView(&placeholderView);
+		if (!shadowPlaceholderView_)
+			return makeError("failed to create the shadow-casting placeholder view", "eos.render");
 	}
 
 	{
@@ -695,6 +772,22 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		viewBindGroup_ = device_.CreateBindGroup(&descriptor);
 	}
 	{
+		wgpu::BindGroupEntry entries[3]{};
+		entries[0].binding = 0;
+		entries[0].buffer = viewBuffer_;
+		entries[0].size = sizeof(ViewParams);
+		entries[1].binding = 1;
+		entries[1].textureView = shadowPlaceholderView_;
+		entries[2].binding = 2;
+		entries[2].sampler = shadowSampler_;
+		wgpu::BindGroupDescriptor descriptor{};
+		descriptor.label = "shadow-casting bind group";
+		descriptor.layout = viewLayout_;
+		descriptor.entryCount = 3;
+		descriptor.entries = entries;
+		shadowCastingBindGroup_ = device_.CreateBindGroup(&descriptor);
+	}
+	{
 		wgpu::BindGroupEntry entry{};
 		entry.binding = 0;
 		entry.buffer = outputBuffer_;
@@ -707,7 +800,7 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		outputParamsBindGroup_ = device_.CreateBindGroup(&descriptor);
 	}
 
-	if (!viewBindGroup_ || !objectBindGroup_ || !outputParamsBindGroup_ || !hdrSampler_)
+	if (!viewBindGroup_ || !shadowCastingBindGroup_ || !objectBindGroup_ || !outputParamsBindGroup_ || !hdrSampler_)
 		return makeError("failed to create renderer state", "eos.render");
 
 	EOS_LOG_INFO(kLogger, "initialized renderer with {} material definition(s)", definitions_.size());
@@ -736,21 +829,15 @@ Result<void> Renderer::createEngineLayouts() {
 	}
 	{
 		wgpu::BindGroupLayoutEntry entry{};
-		entry.binding = 3;
-		entry.visibility = wgpu::ShaderStage::Vertex;
+		entry.binding = 0;
+		entry.visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
 		entry.buffer.type = wgpu::BufferBindingType::Uniform;
-		entry.buffer.minBindingSize = sizeof(ShadowViewParams);
-		wgpu::BindGroupLayoutDescriptor descriptor{};
-		descriptor.label = "engine shadow view layout";
-		descriptor.entryCount = 1;
-		descriptor.entries = &entry;
-		shadowViewLayout_ = device_.CreateBindGroupLayout(&descriptor);
-	}
-	{
+		entry.buffer.hasDynamicOffset = true;
+		entry.buffer.minBindingSize = sizeof(PassParams);
 		wgpu::BindGroupLayoutDescriptor descriptor{};
 		descriptor.label = "engine pass layout";
-		descriptor.entryCount = 0;
-		descriptor.entries = nullptr;
+		descriptor.entryCount = 1;
+		descriptor.entries = &entry;
 		passLayout_ = device_.CreateBindGroupLayout(&descriptor);
 	}
 	{
@@ -765,15 +852,15 @@ Result<void> Renderer::createEngineLayouts() {
 		descriptor.entries = &entry;
 		objectLayout_ = device_.CreateBindGroupLayout(&descriptor);
 	}
-	if (!viewLayout_ || !shadowViewLayout_ || !passLayout_ || !objectLayout_)
+	if (!viewLayout_ || !passLayout_ || !objectLayout_)
 		return makeError("failed to create engine bind-group layouts", "eos.render");
 	return {};
 }
 
 Result<void> Renderer::loadMaterialPacks(const RendererConfig& config) {
 	const std::span<const eos::material::LayoutBinding> group0 = engineGroup0Bindings();
+	const std::span<const eos::material::LayoutBinding> group1 = engineGroup1Bindings();
 	const std::span<const eos::material::LayoutBinding> group3 = engineGroup3Bindings();
-	const std::span<const eos::material::LayoutBinding> empty;
 
 	for (const MaterialPackSource& source : config.materialPacks) {
 		if (source.name.empty())
@@ -801,7 +888,7 @@ Result<void> Renderer::loadMaterialPacks(const RendererConfig& config) {
 			}
 			if (auto result = eos::material::validateGroupLayout(material, 0, group0); !result)
 				return result;
-			if (auto result = eos::material::validateGroupLayout(material, 1, empty); !result)
+			if (auto result = eos::material::validateGroupLayout(material, 1, group1); !result)
 				return result;
 			if (auto result = eos::material::validateGroupLayout(material, 3, group3); !result)
 				return result;
@@ -894,7 +981,7 @@ Renderer::buildDefinition(size_t libraryIndex, const eos::material::MaterialDesc
 	}
 
 	if (description.findPass(eos::material::PassKind::Shadow) != nullptr) {
-		wgpu::BindGroupLayout layouts[4] = {shadowViewLayout_, passLayout_, definition.materialLayout, objectLayout_};
+		wgpu::BindGroupLayout layouts[4] = {viewLayout_, passLayout_, definition.materialLayout, objectLayout_};
 		wgpu::PipelineLayoutDescriptor descriptor{};
 		const std::string label = "material shadow pipeline layout: " + description.name;
 		descriptor.label = wgpu::StringView(label);
@@ -923,35 +1010,68 @@ uint32_t Renderer::passIndex(const MaterialDefinition& definition, eos::material
 	return UINT32_MAX;
 }
 
-uint64_t Renderer::forwardPipelineKey(const MaterialInstance& material) const noexcept {
-	if (material.definition >= definitions_.size())
-		return 0;
-	const MaterialDefinition& definition = definitions_[material.definition];
-	const uint32_t index = passIndex(definition, eos::material::PassKind::Forward);
-	if (index == UINT32_MAX)
-		return 0;
-	return materialPipelineKey(material.definition, index, material.featureMask, forwardStateKey(material.renderState));
+Renderer::MaterialInstance
+Renderer::resolveInstanceState(const MaterialDefinition& definition, MaterialInstance material) {
+	const eos::material::PassDesc* forward = definition.desc->findForwardPass();
+	if (forward != nullptr)
+		material.renderState = forward->renderState;
+	if (material.overrideBlend) {
+		material.renderState.blend = material.blend;
+		// Content-driven BLEND uses the safe default: depth-test against opaque
+		// geometry but do not write depth. Packs that declare blend themselves
+		// keep their authored depth state.
+		if (material.blend != eos::material::BlendMode::Opaque) {
+			material.renderState.depthWrite = false;
+			material.renderState.depthTest = true;
+		}
+	}
+
+	const eos::material::PassDesc* prepass = definition.desc->findPass(eos::material::PassKind::Prepass);
+	material.prepassState = prepass != nullptr ? prepass->renderState : material.renderState;
+	if (material.overrideBlend) {
+		material.prepassState.blend = material.blend;
+		if (material.blend != eos::material::BlendMode::Opaque)
+			material.prepassState.depthWrite = false;
+	}
+
+	const eos::material::PassDesc* shadow = definition.desc->findPass(eos::material::PassKind::Shadow);
+	material.shadowState = shadow != nullptr ? shadow->renderState : material.prepassState;
+
+	material.renderState.cull =
+		resolvePassCull(material.doubleSided, eos::material::PassKind::Forward, material.renderState.cull);
+	material.prepassState.cull =
+		resolvePassCull(material.doubleSided, eos::material::PassKind::Prepass, material.prepassState.cull);
+	material.shadowState.cull =
+		resolvePassCull(material.doubleSided, eos::material::PassKind::Shadow, material.shadowState.cull);
+	return material;
 }
 
-uint64_t Renderer::prepassPipelineKey(const MaterialInstance& material) const noexcept {
-	if (material.definition >= definitions_.size())
-		return 0;
-	const MaterialDefinition& definition = definitions_[material.definition];
-	const uint32_t index = passIndex(definition, eos::material::PassKind::Prepass);
-	if (index == UINT32_MAX)
-		return fallbackPrepassPipelineKey(material.prepassState);
-	return materialPipelineKey(
-		material.definition, index, material.featureMask, prepassStateKey(material.prepassState));
-}
-
-uint64_t Renderer::shadowPipelineKey(const MaterialInstance& material) const noexcept {
-	if (material.definition >= definitions_.size())
-		return 0;
-	const MaterialDefinition& definition = definitions_[material.definition];
-	const uint32_t index = passIndex(definition, eos::material::PassKind::Shadow);
-	if (index == UINT32_MAX)
-		return fallbackShadowPipelineKey(material.shadowState);
-	return materialPipelineKey(material.definition, index, material.featureMask, shadowStateKey(material.shadowState));
+PipelineDesc Renderer::materialPipelineDesc(
+	const MaterialInstance& material,
+	eos::material::PassKind passKind,
+	RenderPassType renderPass,
+	const PipelineVertexLayout& vertexLayout,
+	wgpu::TextureFormat colorFormat,
+	wgpu::TextureFormat depthFormat,
+	uint32_t sampleCount,
+	const eos::material::RenderState& state) const noexcept {
+	PipelineDesc desc;
+	desc.definition = material.definition;
+	desc.passKind = passKind;
+	desc.featureMask = material.featureMask;
+	desc.renderPass = renderPass;
+	desc.colorFormat = colorFormat;
+	desc.depthFormat = depthFormat;
+	desc.sampleCount = sampleCount;
+	desc.vertexLayout = vertexLayout;
+	desc.cull = state.cull;
+	desc.depthTest = state.depthTest;
+	desc.depthWrite = state.depthWrite;
+	desc.blend = state.blend;
+	desc.stencil = state.stencil;
+	if (material.definition < definitions_.size())
+		desc.overrideRevision = definitions_[material.definition].overrideRevision;
+	return desc;
 }
 
 Result<void> Renderer::ensureObjectBuffer(uint32_t count) {
@@ -1229,36 +1349,9 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 	material.selfShadowOverride = desc.selfShadow;
 	material.overrideBlend = desc.overrideBlend;
 	material.blend = desc.overrideBlend ? desc.blend : eos::material::BlendMode::Opaque;
-	material.renderState = forward->renderState;
-	if (desc.overrideBlend) {
-		material.renderState.blend = desc.blend;
-		// Content-driven BLEND uses the safe default: depth-test against opaque
-		// geometry but do not write depth. Packs that declare blend themselves
-		// keep their authored depth state.
-		if (desc.blend != eos::material::BlendMode::Opaque) {
-			material.renderState.depthWrite = false;
-			material.renderState.depthTest = true;
-		}
-	}
 	material.baseColor = desc.baseColor;
 	material.alphaCutoff = desc.alphaCutoff;
-	if (desc.doubleSided)
-		material.renderState.cull = wgpu::CullMode::None;
-
-	const eos::material::PassDesc* prepass = prepassPass(definition);
-	material.prepassState = prepass != nullptr ? prepass->renderState : material.renderState;
-	if (desc.overrideBlend) {
-		material.prepassState.blend = desc.blend;
-		if (desc.blend != eos::material::BlendMode::Opaque)
-			material.prepassState.depthWrite = false;
-	}
-	if (desc.doubleSided)
-		material.prepassState.cull = wgpu::CullMode::None;
-
-	const eos::material::PassDesc* shadowPass = definition.desc->findPass(eos::material::PassKind::Shadow);
-	material.shadowState = shadowPass != nullptr ? shadowPass->renderState : material.prepassState;
-	if (desc.doubleSided)
-		material.shadowState.cull = wgpu::CullMode::None;
+	material = resolveInstanceState(definition, std::move(material));
 
 	material.uniformSize = materialUniformSize(*definition.desc);
 	{
@@ -1687,7 +1780,8 @@ Result<void> Renderer::setOverride(std::string_view name, double value) {
 		return makeError("renderer is not initialized", "eos.render");
 
 	bool declared = false;
-	for (MaterialDefinition& definition : definitions_) {
+	for (uint32_t index = 0; index < definitions_.size(); ++index) {
+		MaterialDefinition& definition = definitions_[index];
 		const auto found = std::find_if(
 			definition.desc->overrides.begin(), definition.desc->overrides.end(), [&](const auto& override) {
 				return override.name == name;
@@ -1695,9 +1789,8 @@ Result<void> Renderer::setOverride(std::string_view name, double value) {
 		if (found == definition.desc->overrides.end())
 			continue;
 		declared = true;
-		for (uint64_t key : definition.pipelineKeys)
-			pipelines_.erase(key);
-		definition.pipelineKeys.clear();
+		++definition.overrideRevision;
+		eraseDefinitionPipelines(index);
 	}
 	if (!declared)
 		return makeError("no loaded material declares override " + std::string(name), "eos.render");
@@ -1709,7 +1802,7 @@ Result<void> Renderer::setOverride(std::string_view name, double value) {
 	else
 		overrideValues_.emplace_back(std::string(name), value);
 
-	for (const MaterialInstance& material : materials_) {
+	for (MaterialInstance& material : materials_) {
 		if (auto result = requestMaterialPipeline(material); !result)
 			return result;
 		if (prepassEligible(material)) {
@@ -1724,7 +1817,21 @@ Result<void> Renderer::setOverride(std::string_view name, double value) {
 	return {};
 }
 
-Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material) {
+void Renderer::eraseDefinitionPipelines(uint32_t definition) {
+	const std::vector<uint32_t> ids = pipelineRegistry_.takeDefinition(definition);
+	for (const uint32_t id : ids)
+		pipelines_.erase(id);
+}
+
+Result<EdgeGroupHandle> Renderer::createEdgeGroup() {
+	if (!device_)
+		return makeError("renderer is not initialized", "eos.render");
+	if (edgeGroupCount_ == UINT32_MAX)
+		return makeError("too many edge groups", "eos.render");
+	return EdgeGroupHandle{++edgeGroupCount_};
+}
+
+Result<void> Renderer::requestMaterialPipeline(MaterialInstance& material) {
 	if (material.definition >= definitions_.size())
 		return makeError("material instance has no definition", "eos.render");
 	MaterialDefinition& definition = definitions_[material.definition];
@@ -1741,19 +1848,27 @@ Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material)
 		return makeError("material variant has no entry point names", "eos.render");
 	if (material.featureMask >= modules.streamSlots.size())
 		return makeError("material vertex stream slots are missing", "eos.render");
-	if (!isDefaultStencil(material.renderState.stencil))
-		return makeError("stencil state requires a depth-stencil attachment", "eos.render");
-
-	const uint64_t key = materialPipelineKey(
-		material.definition, forwardIndex, material.featureMask, forwardStateKey(material.renderState));
-	if (pipelines_.get(key) || pipelines_.pending(key))
-		return {};
-	if (pipelines_.failed(key))
-		return makeError("material pipeline failed to compile", "eos.render");
 
 	VertexLayoutStorage vertexLayout;
 	if (auto result = buildVertexLayouts(*variant, modules.streamSlots[material.featureMask], vertexLayout); !result)
 		return result;
+
+	const PipelineDesc pipelineDesc = materialPipelineDesc(
+		material,
+		eos::material::PassKind::Forward,
+		RenderPassType::Forward,
+		vertexLayout.key,
+		wgpu::TextureFormat::RGBA16Float,
+		depthStencilFormat_,
+		4,
+		material.renderState);
+	const PipelineRegistry::Entry pipeline = pipelineRegistry_.intern(pipelineDesc);
+	material.passes[eos::material::passKindIndex(eos::material::PassKind::Forward)] = {
+		pipeline.id, pipeline.generation, material.bindGroup};
+	if (pipelines_.get(pipeline.id) || pipelines_.pending(pipeline.id))
+		return {};
+	if (pipelines_.failed(pipeline.id))
+		return makeError("material pipeline failed to compile", "eos.render");
 
 	wgpu::ColorTargetState target{};
 	target.format = wgpu::TextureFormat::RGBA16Float;
@@ -1823,10 +1938,24 @@ Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material)
 	}
 
 	wgpu::DepthStencilState depth{};
-	depth.format = wgpu::TextureFormat::Depth32Float;
+	depth.format = depthStencilFormat_;
 	depth.depthWriteEnabled = material.renderState.depthWrite;
 	depth.depthCompare =
 		material.renderState.depthTest ? wgpu::CompareFunction::Greater : wgpu::CompareFunction::Always;
+	depth.depthBias = 0;
+	depth.depthBiasSlopeScale = 0.0f;
+	depth.stencilFront = {
+		material.renderState.stencil.front.compare,
+		material.renderState.stencil.front.failOp,
+		material.renderState.stencil.front.depthFailOp,
+		material.renderState.stencil.front.passOp};
+	depth.stencilBack = {
+		material.renderState.stencil.back.compare,
+		material.renderState.stencil.back.failOp,
+		material.renderState.stencil.back.depthFailOp,
+		material.renderState.stencil.back.passOp};
+	depth.stencilReadMask = material.renderState.stencil.readMask;
+	depth.stencilWriteMask = material.renderState.stencil.writeMask;
 
 	wgpu::RenderPipelineDescriptor descriptor{};
 	descriptor.label = "material pipeline";
@@ -1845,15 +1974,11 @@ Result<void> Renderer::requestMaterialPipeline(const MaterialInstance& material)
 	descriptor.depthStencil = &depth;
 	descriptor.multisample.count = 4;
 	descriptor.fragment = &fragment;
-	pipelines_.request(device_, key, descriptor);
-	if (std::find(definition.pipelineKeys.begin(), definition.pipelineKeys.end(), key) ==
-		definition.pipelineKeys.end()) {
-		definition.pipelineKeys.push_back(key);
-	}
+	pipelines_.request(device_, pipeline.id, descriptor);
 	return {};
 }
 
-Result<void> Renderer::requestPrepassPipeline(const MaterialInstance& material) {
+Result<void> Renderer::requestPrepassPipeline(MaterialInstance& material) {
 	if (material.definition >= definitions_.size())
 		return makeError("material instance has no definition", "eos.render");
 	MaterialDefinition& definition = definitions_[material.definition];
@@ -1868,17 +1993,7 @@ Result<void> Renderer::requestPrepassPipeline(const MaterialInstance& material) 
 	if (variant == nullptr || variant->vertexEntry.empty() || variant->fragmentEntry.empty())
 		return makeError("prepass variant has no entry point names", "eos.render");
 	if (!isDefaultStencil(material.prepassState.stencil))
-		return makeError("stencil state requires a depth-stencil attachment", "eos.render");
-
-	const uint64_t key =
-		usesDefinitionPass
-			? materialPipelineKey(
-				  material.definition, index, material.featureMask, prepassStateKey(material.prepassState))
-			: fallbackPrepassPipelineKey(material.prepassState);
-	if (pipelines_.get(key) || pipelines_.pending(key))
-		return {};
-	if (pipelines_.failed(key))
-		return makeError("prepass pipeline failed to compile", "eos.render");
+		return makeError("stencil state is forward-only and cannot be used on the prepass", "eos.render");
 
 	std::array<int8_t, kVertexStreamCount> streamSlots{};
 	if (usesDefinitionPass) {
@@ -1892,6 +2007,27 @@ Result<void> Renderer::requestPrepassPipeline(const MaterialInstance& material) 
 	VertexLayoutStorage vertexLayout;
 	if (auto result = buildVertexLayouts(*variant, streamSlots, vertexLayout); !result)
 		return result;
+
+	PipelineDesc pipelineDesc = materialPipelineDesc(
+		material,
+		eos::material::PassKind::Prepass,
+		RenderPassType::Prepass,
+		vertexLayout.key,
+		wgpu::TextureFormat::RGBA16Float,
+		wgpu::TextureFormat::Depth32Float,
+		1,
+		material.prepassState);
+	pipelineDesc.blend = eos::material::BlendMode::Opaque;
+	pipelineDesc.stencil = {};
+	if (!usesDefinitionPass)
+		pipelineDesc.definition = UINT32_MAX;
+	const PipelineRegistry::Entry pipeline = pipelineRegistry_.intern(pipelineDesc);
+	material.passes[eos::material::passKindIndex(eos::material::PassKind::Prepass)] = {
+		pipeline.id, pipeline.generation, material.prepassBindGroup};
+	if (pipelines_.get(pipeline.id) || pipelines_.pending(pipeline.id))
+		return {};
+	if (pipelines_.failed(pipeline.id))
+		return makeError("prepass pipeline failed to compile", "eos.render");
 
 	wgpu::ColorTargetState targets[2]{};
 	targets[0].format = wgpu::TextureFormat::RGBA16Float;
@@ -1978,18 +2114,11 @@ Result<void> Renderer::requestPrepassPipeline(const MaterialInstance& material) 
 	descriptor.depthStencil = &depth;
 	descriptor.multisample.count = 1;
 	descriptor.fragment = &fragment;
-	pipelines_.request(device_, key, descriptor);
-	// Definition-specific prepass pipelines belong to this definition and are
-	// erased on reload. The fallback prepass pipeline is shared by every
-	// definition with the same state, so it is left in the cache.
-	if (usesDefinitionPass && std::find(definition.pipelineKeys.begin(), definition.pipelineKeys.end(), key) ==
-								  definition.pipelineKeys.end()) {
-		definition.pipelineKeys.push_back(key);
-	}
+	pipelines_.request(device_, pipeline.id, descriptor);
 	return {};
 }
 
-Result<void> Renderer::requestShadowPipeline(const MaterialInstance& material) {
+Result<void> Renderer::requestShadowPipeline(MaterialInstance& material) {
 	if (material.definition >= definitions_.size())
 		return makeError("material instance has no definition", "eos.render");
 	MaterialDefinition& definition = definitions_[material.definition];
@@ -2019,12 +2148,6 @@ Result<void> Renderer::requestShadowPipeline(const MaterialInstance& material) {
 	if (variant == nullptr || variant->vertexEntry.empty() || variant->fragmentEntry.empty())
 		return makeError("shadow variant has no entry point names", "eos.render");
 
-	const uint64_t key = shadowPipelineKey(material);
-	if (pipelines_.get(key) || pipelines_.pending(key))
-		return {};
-	if (pipelines_.failed(key))
-		return makeError("shadow pipeline failed to compile", "eos.render");
-
 	std::array<int8_t, kVertexStreamCount> streamSlots{};
 	if (declared) {
 		if (material.featureMask >= definition.passes[index].streamSlots.size())
@@ -2037,11 +2160,75 @@ Result<void> Renderer::requestShadowPipeline(const MaterialInstance& material) {
 	if (auto result = buildVertexLayouts(*variant, streamSlots, vertexLayout); !result)
 		return result;
 
+	eos::material::RenderState shadowState = material.shadowState;
+	shadowState.depthTest = true;
+	shadowState.depthWrite = true;
+	shadowState.blend = eos::material::BlendMode::Opaque;
+	shadowState.stencil = {};
+	PipelineDesc pipelineDesc = materialPipelineDesc(
+		material,
+		eos::material::PassKind::Shadow,
+		RenderPassType::Shadow,
+		vertexLayout.key,
+		wgpu::TextureFormat::Undefined,
+		wgpu::TextureFormat::Depth32Float,
+		1,
+		shadowState);
+	if (!declared)
+		pipelineDesc.definition = UINT32_MAX;
+	const PipelineRegistry::Entry pipeline = pipelineRegistry_.intern(pipelineDesc);
+	material.passes[eos::material::passKindIndex(eos::material::PassKind::Shadow)] = {
+		pipeline.id, pipeline.generation, declared ? material.bindGroup : material.shadowBindGroup};
+	if (pipelines_.get(pipeline.id) || pipelines_.pending(pipeline.id))
+		return {};
+	if (pipelines_.failed(pipeline.id))
+		return makeError("shadow pipeline failed to compile", "eos.render");
+
 	wgpu::FragmentState fragment{};
 	fragment.module = fragmentModule;
 	fragment.entryPoint = wgpu::StringView(variant->fragmentEntry);
 	fragment.targetCount = 0;
 	fragment.targets = nullptr;
+
+	std::vector<std::string> vertexKeys;
+	std::vector<std::string> fragmentKeys;
+	std::vector<wgpu::ConstantEntry> vertexConstants;
+	std::vector<wgpu::ConstantEntry> fragmentConstants;
+	if (declared) {
+		vertexKeys.reserve(definition.desc->overrides.size());
+		fragmentKeys.reserve(definition.desc->overrides.size());
+		for (const eos::material::OverrideDesc& override : definition.desc->overrides) {
+			if (override.pass != UINT32_MAX && override.pass != index)
+				continue;
+			if (override.variant != UINT32_MAX && override.variant != material.featureMask)
+				continue;
+			const auto value = std::find_if(overrideValues_.begin(), overrideValues_.end(), [&](const auto& entry) {
+				return entry.first == override.name;
+			});
+			if (value == overrideValues_.end())
+				continue;
+			const bool inVertex = override.stage == "vertex" || override.stage == "both";
+			const bool inFragment = override.stage == "fragment" || override.stage == "both";
+			if (inVertex) {
+				vertexKeys.push_back(std::to_string(override.id));
+				wgpu::ConstantEntry entry{};
+				entry.key = std::string_view(vertexKeys.back());
+				entry.value = value->second;
+				vertexConstants.push_back(entry);
+			}
+			if (inFragment) {
+				fragmentKeys.push_back(std::to_string(override.id));
+				wgpu::ConstantEntry entry{};
+				entry.key = std::string_view(fragmentKeys.back());
+				entry.value = value->second;
+				fragmentConstants.push_back(entry);
+			}
+		}
+	}
+	if (!fragmentConstants.empty()) {
+		fragment.constantCount = static_cast<uint32_t>(fragmentConstants.size());
+		fragment.constants = fragmentConstants.data();
+	}
 
 	wgpu::DepthStencilState depth{};
 	depth.format = wgpu::TextureFormat::Depth32Float;
@@ -2057,19 +2244,17 @@ Result<void> Renderer::requestShadowPipeline(const MaterialInstance& material) {
 	descriptor.vertex.entryPoint = wgpu::StringView(variant->vertexEntry);
 	descriptor.vertex.bufferCount = vertexLayout.bufferCount;
 	descriptor.vertex.buffers = vertexLayout.buffers.data();
+	if (!vertexConstants.empty()) {
+		descriptor.vertex.constantCount = static_cast<uint32_t>(vertexConstants.size());
+		descriptor.vertex.constants = vertexConstants.data();
+	}
 	descriptor.primitive.topology = wgpu::PrimitiveTopology::TriangleList;
 	descriptor.primitive.frontFace = wgpu::FrontFace::CCW;
 	descriptor.primitive.cullMode = material.shadowState.cull;
 	descriptor.depthStencil = &depth;
 	descriptor.multisample.count = 1;
 	descriptor.fragment = &fragment;
-	pipelines_.request(device_, key, descriptor);
-	if (declared) {
-		if (std::find(definition.pipelineKeys.begin(), definition.pipelineKeys.end(), key) ==
-			definition.pipelineKeys.end()) {
-			definition.pipelineKeys.push_back(key);
-		}
-	}
+	pipelines_.request(device_, pipeline.id, descriptor);
 	return {};
 }
 
@@ -2110,7 +2295,7 @@ Result<void> Renderer::requestOutputPipeline(wgpu::TextureFormat format) {
 Result<void> Renderer::requestAllPipelines(wgpu::TextureFormat format) {
 	if (auto result = requestOutputPipeline(format); !result)
 		return result;
-	for (const MaterialInstance& material : materials_) {
+	for (MaterialInstance& material : materials_) {
 		if (auto result = requestMaterialPipeline(material); !result)
 			return result;
 		if (prepassEligible(material)) {
@@ -2135,12 +2320,19 @@ bool Renderer::ready(wgpu::TextureFormat targetFormat) const {
 	if (!initialized() || !pipelines_.get(outputPipelineKey(targetFormat)))
 		return false;
 	for (const MaterialInstance& material : materials_) {
-		if (!pipelines_.get(forwardPipelineKey(material)))
+		const auto forward = material.passes[eos::material::passKindIndex(eos::material::PassKind::Forward)];
+		if (forward.pipelineId == UINT32_MAX || !pipelines_.get(forward.pipelineId))
 			return false;
-		if (prepassEligible(material) && !pipelines_.get(prepassPipelineKey(material)))
-			return false;
-		if (material.castShadow && !pipelines_.get(shadowPipelineKey(material)))
-			return false;
+		if (prepassEligible(material)) {
+			const auto prepass = material.passes[eos::material::passKindIndex(eos::material::PassKind::Prepass)];
+			if (prepass.pipelineId == UINT32_MAX || !pipelines_.get(prepass.pipelineId))
+				return false;
+		}
+		if (material.castShadow) {
+			const auto shadow = material.passes[eos::material::passKindIndex(eos::material::PassKind::Shadow)];
+			if (shadow.pipelineId == UINT32_MAX || !pipelines_.get(shadow.pipelineId))
+				return false;
+		}
 	}
 	return true;
 }
@@ -2162,10 +2354,11 @@ void Renderer::sortRenderItems(std::span<const RenderItem> items, const Camera& 
 		const MaterialInstance& material = materials_[item.material];
 		const Mesh& mesh = meshes_[item.mesh];
 		const float depth = sortDepth(mesh.bounds, item.transform, camera.position);
+		const auto& forward = material.passes[eos::material::passKindIndex(eos::material::PassKind::Forward)];
 		const SortKey key{
 			item.queue != UINT32_MAX ? item.queue : material.renderState.queue,
 			item.priority != UINT32_MAX ? item.priority : material.renderState.priority,
-			forwardPipelineKey(material),
+			forward.pipelineId,
 			item.material,
 			item.mesh,
 			depth,
@@ -2249,10 +2442,26 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 	if (auto result = upload_.write(viewBuffer_, 0, &viewParams, sizeof(viewParams)); !result)
 		return result;
 
+	const float proj11 = camera.projection(aspect)(1, 1);
+	const auto writePassParams = [&](uint32_t slot, const eos::math::Mat4f& viewProj, uint32_t cascade) {
+		PassParams params{};
+		params.passViewProj = viewProj;
+		params.viewport = {
+			static_cast<float>(width),
+			static_cast<float>(height),
+			1.0f / static_cast<float>(width),
+			1.0f / static_cast<float>(height)};
+		params.outline = {proj11, 1.0f, 0.0f, 0.0f};
+		params.cascadeIndex = cascade;
+		return upload_.write(passParamsBuffer_, passParamsOffsets_[slot], &params, sizeof(params));
+	};
+	// 0: prepass, 1: forward, 2: outline, 3: overlay/eyebrow.
+	for (uint32_t slot = 0; slot < 4; ++slot) {
+		if (auto result = writePassParams(slot, viewParams.viewProj, 0); !result)
+			return result;
+	}
 	for (uint32_t index = 0; index < kShadowCascadeCount; ++index) {
-		ShadowViewParams shadowView{};
-		shadowView.viewProj = cascades.cascades[index].lightViewProjection;
-		if (auto result = upload_.write(shadowViewBuffers_[index], 0, &shadowView, sizeof(shadowView)); !result)
+		if (auto result = writePassParams(4 + index, cascades.cascades[index].lightViewProjection, index); !result)
 			return result;
 	}
 
@@ -2263,6 +2472,9 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 		object.model = item.transform;
 		object.normalMatrix = eos::math::normalMatrix4(item.transform);
 		object.id = item.objectId;
+		object.edgeGroup = item.edgeGroup;
+		object.characterIndex = 0;
+		object.skinOffset = 0;
 	}
 	if (!objectData_.empty()) {
 		if (auto result = upload_.write(objectBuffer_, 0, objectData_.data(), objectData_.size() * sizeof(ObjectData));
@@ -2332,7 +2544,13 @@ Result<void> Renderer::render(
 	};
 
 	const auto prepassDepth = createTexture(
-		1, wgpu::TextureFormat::Depth32Float, width, height, 1, wgpu::TextureUsage::RenderAttachment, "prepass depth");
+		1,
+		wgpu::TextureFormat::Depth32Float,
+		width,
+		height,
+		1,
+		wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
+		"prepass depth");
 	const auto prepassNormal = createTexture(
 		2,
 		wgpu::TextureFormat::RGBA16Float,
@@ -2359,12 +2577,13 @@ Result<void> Renderer::render(
 		1,
 		wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
 		"hdr resolved");
-	const auto depthMsaa = createTexture(
-		6, wgpu::TextureFormat::Depth32Float, width, height, 4, wgpu::TextureUsage::RenderAttachment, "depth msaa");
+	const auto depthMsaa =
+		createTexture(6, depthStencilFormat_, width, height, 4, wgpu::TextureUsage::RenderAttachment, "depth msaa");
 	const auto finalTarget = frameGraph_.importTexture(7, {}, target, "final");
 
 	frameGraph_.preserve(prepassNormal);
 	frameGraph_.preserve(prepassId);
+	frameGraph_.preserve(prepassDepth);
 
 	frameGraph_.addPass("shadow").sideEffect().execute(
 		[this](eos::render::PassContext& context) { renderShadow(context); });
@@ -2400,6 +2619,58 @@ Result<void> Renderer::render(
 	return {};
 }
 
+void Renderer::drawBatches(
+	wgpu::RenderPassEncoder& pass,
+	std::span<const Batch> batches,
+	eos::material::PassKind kind,
+	eos::gpu::FrameStats& stats) {
+	for (const Batch& batch : batches) {
+		const MaterialInstance& material = materials_[batch.material];
+		const Mesh& mesh = meshes_[batch.mesh];
+		if (!mesh.indexCount)
+			continue;
+		const auto& runtime = material.passes[eos::material::passKindIndex(kind)];
+		if (runtime.pipelineId == UINT32_MAX)
+			continue;
+		const wgpu::RenderPipeline pipeline = pipelines_.get(runtime.pipelineId);
+		if (!pipeline)
+			continue;
+		pass.SetPipeline(pipeline);
+		pass.SetBindGroup(2, runtime.bindGroup);
+		if (kind == eos::material::PassKind::Forward)
+			pass.SetStencilReference(material.renderState.stencil.reference);
+		const auto* slots = streamSlotsFor(material, kind);
+		if (!slots)
+			continue;
+		bindVertexStreams(pass, mesh, *slots);
+		pass.SetIndexBuffer(mesh.indexBuffer, wgpu::IndexFormat::Uint32);
+		pass.DrawIndexed(mesh.indexCount, batch.instanceCount, 0, 0, batch.firstInstance);
+
+		switch (kind) {
+		case eos::material::PassKind::Shadow:
+			++stats.shadowDraws;
+			stats.shadowInstances += batch.instanceCount;
+			break;
+		case eos::material::PassKind::Prepass:
+			++stats.draws;
+			stats.instances += batch.instanceCount;
+			++stats.prepassDraws;
+			stats.prepassInstances += batch.instanceCount;
+			break;
+		case eos::material::PassKind::Forward:
+			++stats.draws;
+			stats.instances += batch.instanceCount;
+			++stats.forwardDraws;
+			stats.forwardInstances += batch.instanceCount;
+			break;
+		default:
+			break;
+		}
+		stats.bindGroups += 3;
+		++stats.pipelineBinds;
+	}
+}
+
 void Renderer::renderShadow(eos::render::PassContext& context) {
 	for (uint32_t cascade = 0; cascade < kShadowCascadeCount; ++cascade) {
 		wgpu::RenderPassDepthStencilAttachment depthAttachment{};
@@ -2415,29 +2686,10 @@ void Renderer::renderShadow(eos::render::PassContext& context) {
 		descriptor.depthStencilAttachment = &depthAttachment;
 
 		wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
-		pass.SetBindGroup(0, shadowViewBindGroups_[cascade]);
+		pass.SetBindGroup(0, shadowCastingBindGroup_);
+		pass.SetBindGroup(1, passParamsBindGroup_, 1, &passParamsOffsets_[4 + cascade]);
 		pass.SetBindGroup(3, objectBindGroup_);
-		for (const Batch& batch : shadowBatches_) {
-			const MaterialInstance& material = materials_[batch.material];
-			const Mesh& mesh = meshes_[batch.mesh];
-			if (!mesh.indexCount)
-				continue;
-			const wgpu::RenderPipeline pipeline = pipelines_.get(shadowPipelineKey(material));
-			if (!pipeline)
-				continue;
-			pass.SetPipeline(pipeline);
-			const bool declaredShadow =
-				passIndex(definitions_[material.definition], eos::material::PassKind::Shadow) != UINT32_MAX;
-			pass.SetBindGroup(2, declaredShadow ? material.bindGroup : material.shadowBindGroup);
-			const auto* slots = streamSlotsFor(material, eos::material::PassKind::Shadow);
-			if (!slots)
-				continue;
-			bindVertexStreams(pass, mesh, *slots);
-			pass.SetIndexBuffer(mesh.indexBuffer, wgpu::IndexFormat::Uint32);
-			pass.DrawIndexed(mesh.indexCount, batch.instanceCount, 0, 0, batch.firstInstance);
-			++stats_.shadowDraws;
-			stats_.shadowInstances += batch.instanceCount;
-		}
+		drawBatches(pass, shadowBatches_, eos::material::PassKind::Shadow, stats_);
 		pass.End();
 	}
 }
@@ -2471,32 +2723,10 @@ void Renderer::renderPrepass(
 
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
 	pass.SetBindGroup(0, viewBindGroup_);
+	pass.SetBindGroup(1, passParamsBindGroup_, 1, &passParamsOffsets_[0]);
 	pass.SetBindGroup(3, objectBindGroup_);
 	++stats_.passes;
-	for (const Batch& batch : prepassBatches_) {
-		const MaterialInstance& material = materials_[batch.material];
-		const Mesh& mesh = meshes_[batch.mesh];
-		if (!mesh.indexCount)
-			continue;
-		const uint64_t key = prepassPipelineKey(material);
-		const wgpu::RenderPipeline pipeline = pipelines_.get(key);
-		if (!pipeline)
-			continue;
-		pass.SetPipeline(pipeline);
-		pass.SetBindGroup(2, material.prepassBindGroup);
-		const auto* slots = streamSlotsFor(material, eos::material::PassKind::Prepass);
-		if (!slots)
-			continue;
-		bindVertexStreams(pass, mesh, *slots);
-		pass.SetIndexBuffer(mesh.indexBuffer, wgpu::IndexFormat::Uint32);
-		pass.DrawIndexed(mesh.indexCount, batch.instanceCount, 0, 0, batch.firstInstance);
-		++stats_.draws;
-		stats_.instances += batch.instanceCount;
-		++stats_.prepassDraws;
-		stats_.prepassInstances += batch.instanceCount;
-		stats_.bindGroups += 3;
-		++stats_.pipelineBinds;
-	}
+	drawBatches(pass, prepassBatches_, eos::material::PassKind::Prepass, stats_);
 	pass.End();
 }
 
@@ -2517,6 +2747,9 @@ void Renderer::renderForward(
 	depthAttachment.depthLoadOp = wgpu::LoadOp::Clear;
 	depthAttachment.depthStoreOp = wgpu::StoreOp::Store;
 	depthAttachment.depthClearValue = 0.0f;
+	depthAttachment.stencilLoadOp = wgpu::LoadOp::Clear;
+	depthAttachment.stencilStoreOp = wgpu::StoreOp::Discard;
+	depthAttachment.stencilClearValue = 0;
 
 	wgpu::RenderPassDescriptor descriptor{};
 	descriptor.label = "forward";
@@ -2526,32 +2759,10 @@ void Renderer::renderForward(
 
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
 	pass.SetBindGroup(0, viewBindGroup_);
+	pass.SetBindGroup(1, passParamsBindGroup_, 1, &passParamsOffsets_[1]);
 	pass.SetBindGroup(3, objectBindGroup_);
 	++stats_.passes;
-	for (const Batch& batch : forwardBatches_) {
-		const MaterialInstance& material = materials_[batch.material];
-		const Mesh& mesh = meshes_[batch.mesh];
-		if (!mesh.indexCount)
-			continue;
-		const uint64_t key = forwardPipelineKey(material);
-		const wgpu::RenderPipeline pipeline = pipelines_.get(key);
-		if (!pipeline)
-			continue;
-		pass.SetPipeline(pipeline);
-		pass.SetBindGroup(2, material.bindGroup);
-		const auto* slots = streamSlotsFor(material, eos::material::PassKind::Forward);
-		if (!slots)
-			continue;
-		bindVertexStreams(pass, mesh, *slots);
-		pass.SetIndexBuffer(mesh.indexBuffer, wgpu::IndexFormat::Uint32);
-		pass.DrawIndexed(mesh.indexCount, batch.instanceCount, 0, 0, batch.firstInstance);
-		++stats_.draws;
-		stats_.instances += batch.instanceCount;
-		++stats_.forwardDraws;
-		stats_.forwardInstances += batch.instanceCount;
-		stats_.bindGroups += 3;
-		++stats_.pipelineBinds;
-	}
+	drawBatches(pass, forwardBatches_, eos::material::PassKind::Forward, stats_);
 	pass.End();
 }
 
@@ -2659,12 +2870,12 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 		return makeError("hot reload cannot add or remove definitions; restart the renderer", "eos.render");
 
 	const std::span<const eos::material::LayoutBinding> group0 = engineGroup0Bindings();
+	const std::span<const eos::material::LayoutBinding> group1 = engineGroup1Bindings();
 	const std::span<const eos::material::LayoutBinding> group3 = engineGroup3Bindings();
-	const std::span<const eos::material::LayoutBinding> empty;
 	for (const eos::material::MaterialDesc& material : library->materials()) {
 		if (auto result = eos::material::validateGroupLayout(material, 0, group0); !result)
 			return result;
-		if (auto result = eos::material::validateGroupLayout(material, 1, empty); !result)
+		if (auto result = eos::material::validateGroupLayout(material, 1, group1); !result)
 			return result;
 		if (auto result = eos::material::validateGroupLayout(material, 3, group3); !result)
 			return result;
@@ -2729,29 +2940,9 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 		candidate.castShadow = shadowFlags.cast;
 		candidate.receiveShadow = shadowFlags.receive;
 		candidate.selfShadow = shadowFlags.self;
-		candidate.renderState = forward->renderState;
-		if (candidate.overrideBlend) {
-			candidate.renderState.blend = candidate.blend;
-			if (candidate.blend != eos::material::BlendMode::Opaque) {
-				candidate.renderState.depthWrite = false;
-				candidate.renderState.depthTest = true;
-			}
-		}
-		candidate.prepassState = prepass != nullptr ? prepass->renderState : candidate.renderState;
-		if (candidate.overrideBlend) {
-			candidate.prepassState.blend = candidate.blend;
-			if (candidate.blend != eos::material::BlendMode::Opaque)
-				candidate.prepassState.depthWrite = false;
-		}
-		const eos::material::PassDesc* shadowDescription = definition.desc->findPass(eos::material::PassKind::Shadow);
-		candidate.shadowState = shadowDescription != nullptr ? shadowDescription->renderState : candidate.prepassState;
-		if (candidate.doubleSided) {
-			candidate.renderState.cull = wgpu::CullMode::None;
-			candidate.prepassState.cull = wgpu::CullMode::None;
-			candidate.shadowState.cull = wgpu::CullMode::None;
-		}
-		if (!isDefaultStencil(candidate.renderState.stencil) || !isDefaultStencil(candidate.prepassState.stencil))
-			return makeError("stencil state requires a depth-stencil attachment", "eos.render");
+		candidate = resolveInstanceState(definition, std::move(candidate));
+		if (!isDefaultStencil(candidate.prepassState.stencil))
+			return makeError("stencil state is forward-only and cannot be used on the prepass", "eos.render");
 		if (prepass != nullptr && prepassEligible(candidate) && prepass->findVariant(candidate.featureMask) == nullptr)
 			return makeError("reloaded material is missing the requested prepass variant", "eos.render");
 		const uint32_t shadowIndex = passIndex(definition, eos::material::PassKind::Shadow);
@@ -2776,11 +2967,8 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 
 	// All replacement bind groups and states are ready; only now commit the
 	// definition swap so a mid-reload failure leaves the old set intact.
-	for (size_t index : affected) {
-		for (uint64_t key : definitions_[index].pipelineKeys)
-			pipelines_.erase(key);
-		definitions_[index].pipelineKeys.clear();
-	}
+	for (size_t index : affected)
+		eraseDefinitionPipelines(static_cast<uint32_t>(index));
 	materialLibraries_[libraryIndex] = std::move(newLibrary);
 	for (PendingDefinition& entry : pending)
 		definitions_[entry.index] = std::move(entry.definition);
@@ -2859,17 +3047,23 @@ void Renderer::shutdown() {
 	shadowVertexModules_.clear();
 	shadowFragmentModules_.clear();
 	viewLayout_ = {};
-	shadowViewLayout_ = {};
 	passLayout_ = {};
 	objectLayout_ = {};
 	prepassMaterialLayout_ = {};
 	shadowPipelineLayout_ = {};
-	shadowViewBuffers_ = {};
-	shadowViewBindGroups_ = {};
 	shadowArrayView_ = {};
 	shadowCascadeViews_ = {};
+	shadowPlaceholderView_ = {};
+	shadowPlaceholderTexture_ = {};
+	shadowCastingBindGroup_ = {};
 	shadowSampler_ = {};
 	shadowTexture_ = {};
+	passParamsBuffer_ = {};
+	passParamsBindGroup_ = {};
+	passParamsStride_ = 0;
+	passParamsOffsets_ = {};
+	pipelineRegistry_ = PipelineRegistry{};
+	edgeGroupCount_ = 0;
 	outputGroup0Layout_ = {};
 	outputGroup1Layout_ = {};
 	prepassPipelineLayout_ = {};

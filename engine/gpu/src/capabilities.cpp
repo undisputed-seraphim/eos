@@ -1,5 +1,7 @@
 #include "eos/gpu/capabilities.h"
 
+#include <string>
+
 #include "eos/core/log.h"
 
 namespace eos::gpu {
@@ -41,6 +43,18 @@ Capabilities Capabilities::query(const wgpu::Device& device) {
 	caps.shaderF16 = has(device, wgpu::FeatureName::ShaderF16);
 	caps.indirectFirstInstance = has(device, wgpu::FeatureName::IndirectFirstInstance);
 	caps.coreFeaturesAndLimits = has(device, wgpu::FeatureName::CoreFeaturesAndLimits);
+	caps.depth32FloatStencil8 = has(device, wgpu::FeatureName::Depth32FloatStencil8);
+
+	wgpu::AdapterInfo info{};
+	if (device.GetAdapterInfo(&info) == wgpu::Status::Success) {
+		if (info.vendor.data != nullptr) {
+			const size_t length = info.vendor.length == WGPU_STRLEN ? std::char_traits<char>::length(info.vendor.data)
+																	: info.vendor.length;
+			caps.adapterVendor.assign(info.vendor.data, length);
+		}
+		caps.adapterVendorID = info.vendorID;
+		caps.backend = info.backendType;
+	}
 
 	wgpu::Limits limits{};
 	if (device.GetLimits(&limits) == wgpu::Status::Success) {
@@ -54,6 +68,7 @@ Capabilities Capabilities::query(const wgpu::Device& device) {
 		caps.maxVertexBuffers = limits.maxVertexBuffers;
 		caps.maxStorageBufferBindingSize = limits.maxStorageBufferBindingSize;
 		caps.maxBufferSize = limits.maxBufferSize;
+		caps.minUniformBufferOffsetAlignment = limits.minUniformBufferOffsetAlignment;
 		caps.coreLimits = coreLimitsSatisfied(limits);
 	}
 	return caps;
@@ -62,14 +77,22 @@ Capabilities Capabilities::query(const wgpu::Device& device) {
 void Capabilities::log(const char* logger) const {
 	EOS_LOG_INFO(
 		logger,
-		"device caps: bc={} etc2={} astc={} ts={} f16={} indirect-first-instance={} core={}",
+		"device caps: bc={} etc2={} astc={} ts={} f16={} indirect-first-instance={} core={} "
+		"depth32float-stencil8={}",
 		textureCompressionBC,
 		textureCompressionETC2,
 		textureCompressionASTC,
 		timestampQuery,
 		shaderF16,
 		indirectFirstInstance,
-		coreFeaturesAndLimits);
+		coreFeaturesAndLimits,
+		depth32FloatStencil8);
+	EOS_LOG_INFO(
+		logger,
+		"adapter: vendor='{}' vendor-id={:#x} backend={}",
+		adapterVendor,
+		adapterVendorID,
+		static_cast<uint32_t>(backend));
 	EOS_LOG_INFO(
 		logger,
 		"device limits: bind-groups={} color-attachment-bytes={} tex2d={} storage-binding={} "

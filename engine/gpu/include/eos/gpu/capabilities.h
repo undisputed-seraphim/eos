@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 #include <webgpu/webgpu_cpp.h>
 
@@ -17,6 +18,14 @@ struct Capabilities {
 	bool shaderF16 = false;
 	bool indirectFirstInstance = false;
 	bool coreFeaturesAndLimits = false;
+	// Depth32FloatStencil8 is the preferred forward depth-stencil format when
+	// the adapter exposes it.
+	bool depth32FloatStencil8 = false;
+
+	// Adapter identity used for the Qualcomm depth24plus-stencil8 fallback.
+	std::string adapterVendor;
+	uint32_t adapterVendorID = 0;
+	wgpu::BackendType backend = wgpu::BackendType::Undefined;
 
 	// True when the device meets the WebGPU Core minimum limits. On Vulkan this
 	// is the proxy for "Vulkan 1.1 class or newer"; compatibility-mode/older
@@ -33,6 +42,7 @@ struct Capabilities {
 	uint32_t maxVertexBuffers = 0;
 	uint64_t maxStorageBufferBindingSize = 0;
 	uint64_t maxBufferSize = 0;
+	uint32_t minUniformBufferOffsetAlignment = 256;
 
 	// Checks the adapter limits before RequestDevice so unsupported hardware is
 	// rejected without creating a device.

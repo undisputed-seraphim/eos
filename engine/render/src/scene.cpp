@@ -18,6 +18,7 @@ std::span<const RenderItem> Scene::buildRenderItems() {
 			renderable.material,
 			renderable.queue,
 			renderable.priority,
+			renderable.edgeGroup,
 		});
 	});
 

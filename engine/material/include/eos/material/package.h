@@ -10,6 +10,7 @@
 
 #include <webgpu/webgpu_cpp.h>
 
+#include "eos/core/containers.h"
 #include "eos/core/error.h"
 
 namespace eos::material {
@@ -27,8 +28,13 @@ enum class PassKind {
 	Shadow,
 	Outline,
 	Overlay,
+	Eyebrow,
 	Custom,
 };
+
+inline constexpr size_t kPassKindCount = 7;
+
+[[nodiscard]] constexpr size_t passKindIndex(PassKind kind) noexcept { return static_cast<size_t>(kind); }
 
 enum class BlendMode {
 	Opaque,
@@ -42,6 +48,8 @@ struct StencilFaceState {
 	wgpu::StencilOperation failOp = wgpu::StencilOperation::Keep;
 	wgpu::StencilOperation depthFailOp = wgpu::StencilOperation::Keep;
 	wgpu::StencilOperation passOp = wgpu::StencilOperation::Keep;
+
+	[[nodiscard]] friend constexpr bool operator==(const StencilFaceState&, const StencilFaceState&) noexcept = default;
 };
 
 struct StencilState {
@@ -50,7 +58,15 @@ struct StencilState {
 	uint32_t reference = 0;
 	StencilFaceState front{};
 	StencilFaceState back{};
+
+	[[nodiscard]] friend constexpr bool operator==(const StencilState&, const StencilState&) noexcept = default;
 };
+
+BOOST_DESCRIBE_STRUCT(StencilFaceState, (), (compare, failOp, depthFailOp, passOp))
+BOOST_DESCRIBE_STRUCT(StencilState, (), (readMask, writeMask, reference, front, back))
+
+[[nodiscard]] inline size_t hash_value(const StencilFaceState& value) noexcept { return eos::hashDescribe(value); }
+[[nodiscard]] inline size_t hash_value(const StencilState& value) noexcept { return eos::hashDescribe(value); }
 
 struct ShadowState {
 	bool cast = true;

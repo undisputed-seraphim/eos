@@ -14,9 +14,10 @@ inline constexpr uint32_t kFragmentStage = static_cast<uint32_t>(wgpu::ShaderSta
 
 // Engine-owned group 0 for forward/prepass pipelines: the view uniform plus the
 // CSM depth array and its comparison sampler. Shadow pipelines use the same
-// layout but bind a smaller ShadowView block at binding 3. Materials may use a
-// subset of these bindings, but cannot change their kind, size or visibility.
-inline constexpr std::array<eos::material::LayoutBinding, 4> kEngineGroup0Bindings{{
+// layout and bind a placeholder depth array, so there is one layout and two
+// bind groups (scene and shadow-casting). Materials may use a subset of these
+// bindings, but cannot change their kind, size or visibility.
+inline constexpr std::array<eos::material::LayoutBinding, 3> kEngineGroup0Bindings{{
 	{
 		.binding = 0,
 		.kind = eos::material::BindingKind::UniformBuffer,
@@ -36,11 +37,15 @@ inline constexpr std::array<eos::material::LayoutBinding, 4> kEngineGroup0Bindin
 		.visibility = kFragmentStage,
 		.samplerType = wgpu::SamplerBindingType::Comparison,
 	},
+}};
+
+// Engine-owned group 1: one dynamically-offset PassParams entry per scene pass.
+inline constexpr std::array<eos::material::LayoutBinding, 1> kEngineGroup1Bindings{{
 	{
-		.binding = 3,
+		.binding = 0,
 		.kind = eos::material::BindingKind::UniformBuffer,
 		.visibility = kVertexFragmentStage,
-		.minBindingSize = 64,
+		.minBindingSize = 128,
 	},
 }};
 
@@ -80,6 +85,10 @@ inline constexpr std::array<eos::material::LayoutBinding, 3> kPrepassGroup2Bindi
 
 [[nodiscard]] constexpr std::span<const eos::material::LayoutBinding> engineGroup0Bindings() noexcept {
 	return kEngineGroup0Bindings;
+}
+
+[[nodiscard]] constexpr std::span<const eos::material::LayoutBinding> engineGroup1Bindings() noexcept {
+	return kEngineGroup1Bindings;
 }
 
 [[nodiscard]] constexpr std::span<const eos::material::LayoutBinding> engineGroup3Bindings() noexcept {

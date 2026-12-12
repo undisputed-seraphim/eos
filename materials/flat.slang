@@ -1,7 +1,5 @@
 #include "eos/attributes.slang"
-#include "eos/common.slang"
-#include "eos/view.slang"
-#include "eos/object.slang"
+#include "eos/material_interface.slang"
 
 // A distinct material block: it keeps the prepass-compatible baseColor and
 // alphaCutoff at the same offsets, then adds a tint parameter and a second
@@ -13,48 +11,40 @@ struct FlatParams {
     float4 tint;
 };
 
-[[vk::binding(0, 2)]] ConstantBuffer<FlatParams> params;
+[eosMaterial("FlatMaterial")] [eosPass("main", "forward")] [eosShadow(1, 1, 1)] [[vk::binding(0, 2)]] ConstantBuffer<FlatParams> params;
 [[vk::binding(1, 2)]] Texture2D<float4> albedoTex;
 [[vk::binding(2, 2)]] SamplerState albedoSampler;
 [[vk::binding(3, 2)]] Texture2D<float4> tintTex;
 [[vk::binding(4, 2)]] SamplerState tintSampler;
 
-struct VSOut {
-    float4 position : SV_Position;
-    float3 normal : NORMAL;
-    float2 uv : UV;
+// A deliberately simple second material definition. Flat is display-referred
+// and reuses the Unlit model with a tinted base colour.
+struct FlatMaterial : IMaterial {
+    typealias Model = Unlit;
+
+    static Model.Surface surface(StandardVaryings input, bool isFrontFace, out float alpha) {
+        const float4 texel = albedoTex.Sample(albedoSampler, input.uv0);
+        const float3 tint = tintTex.Sample(tintSampler, input.uv0).rgb * params.tint.rgb;
+        alpha = texel.a * params.baseColor.a;
+
+        SurfaceData surface = {};
+        surface.normal = normalize(input.normal);
+        surface.geometricNormal = surface.normal;
+        surface.baseColor = texel.rgb * params.baseColor.rgb * tint;
+        surface.worldPosition = input.worldPosition;
+        surface.viewDir = normalize(view.cameraPosExposure.xyz - input.worldPosition);
+        surface.uv = input.uv0;
+        surface.receiveShadow = 1.0;
+        surface.selfShadow = 1.0;
+        return surface;
+    }
+    static float alpha(float2 uv) {
+        const float4 texel = albedoTex.Sample(albedoSampler, uv);
+        return texel.a * params.baseColor.a;
+    }
+    static float alphaCutoff() { return params.alphaCutoff; }
+    static override float3 shadingNormal(Model.Surface surface) { return surface.normal; }
+    static override float receiveShadow(Model.Surface surface) { return surface.receiveShadow; }
 };
 
-[shader("vertex")]
-VSOut vsMain(
-    float3 position : POSITION,
-    float3 normal : NORMAL,
-    float2 uv : UV,
-    float4 tangent : TANGENT,
-    uint instance : SV_InstanceID) {
-    ObjectData object = objects[instance];
-    VSOut out;
-    out.position = mul(view.viewProj, mul(object.model, float4(position, 1.0)));
-    out.normal = normalize(mul(object.normalMatrix, float4(normal, 0.0)).xyz);
-    out.uv = uv;
-    return out;
-}
-
-// A deliberately simple second material definition. It shares no group-2
-// layout with the default material beyond the prepass-compatible subset, so a
-// frame that contains both definitions exercises per-definition pipeline
-// layouts, textures and parameter blocks.
-[shader("fragment")]
-[eosQueue(2000)]
-[eosCull("back")]
-[eosDepthTest(1)]
-[eosDepthWrite(1)]
-[eosBlend("opaque")]
-float4 fsMain(VSOut input) : SV_Target {
-    float4 texel = albedoTex.Sample(albedoSampler, input.uv);
-    float3 tint = tintTex.Sample(tintSampler, input.uv).rgb * params.tint.rgb;
-    float alpha = texel.a * params.baseColor.a;
-    if (alpha < params.alphaCutoff)
-        discard;
-    return float4(texel.rgb * params.baseColor.rgb * tint, alpha);
-}
+#include "eos/passes.slang"

@@ -68,6 +68,8 @@ namespace {
 		return PassKind::Outline;
 	if (text == "overlay")
 		return PassKind::Overlay;
+	if (text == "eyebrow")
+		return PassKind::Eyebrow;
 	if (text == "custom")
 		return PassKind::Custom;
 	return std::nullopt;

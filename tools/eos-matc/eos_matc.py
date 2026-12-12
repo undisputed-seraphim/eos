@@ -48,11 +48,57 @@ def entry_point(reflection: dict) -> dict:
     return points[0]
 
 
+def compile_probe(args: argparse.Namespace, out_dir: Path) -> dict:
+    """Compile the module without entry points to reflect the parameter block.
+
+    Engine pass headers guard their [shader] entries with EOS_MATC_PROBE so the
+    probe sees only the material's group-2 block and its attributes.
+    """
+    reflection_path = out_dir / f"{args.name}.probe.json"
+    command = [
+        args.slangc,
+        args.source,
+        "-target",
+        "wgsl",
+        "-reflection-json",
+        str(reflection_path),
+        "-DEOS_MATC_PROBE=1",
+    ]
+    for define in args.defines:
+        name, _, value = define.partition("=")
+        command.append(f"-D{name}={value or '1'}")
+    for include in args.includes:
+        command += ["-I", include]
+    run(command)
+    return json.loads(reflection_path.read_text(encoding="utf-8"))
+
+
+def block_attributes(reflection: dict) -> list[dict]:
+    for parameter in reflection.get("parameters", []):
+        binding = parameter.get("binding", {})
+        if (
+            binding.get("kind") == "descriptorTableSlot"
+            and int(binding.get("space", 0)) == 2
+            and int(binding.get("index", 0)) == 0
+        ):
+            return parameter.get("userAttribs", [])
+    return []
+
+
+def attributes_named(attributes: list[dict], name: str) -> list[list]:
+    result: list[list] = []
+    for attrib in attributes:
+        if attrib.get("name") == name:
+            result.append(attrib.get("arguments", []))
+    return result
+
+
 def compile_stage(
     args: argparse.Namespace,
     pass_name: str,
     key: int,
-    entry: str,
+    entry_name: str,
+    entry_arg: str,
     stage: str,
     out_dir: Path,
     defines: list[str],
@@ -66,7 +112,7 @@ def compile_stage(
         "-target",
         "wgsl",
         "-entry",
-        entry,
+        entry_arg,
         "-stage",
         stage,
         "-o",
@@ -309,6 +355,162 @@ def variant_combinations(axes: list[str]) -> list[tuple[int, list[str]]]:
     return result
 
 
+def declared_axes_from_attributes(attributes: list[dict]) -> list[str]:
+    axes: list[str] = []
+    for value in attributes_named(attributes, "eosVariants"):
+        for name in str(value[0]).split(","):
+            name = name.strip()
+            if not name:
+                continue
+            if name not in VARIANT_BITS:
+                raise MatcError(f"unknown eosVariants axis: {name}")
+            if name not in axes:
+                axes.append(name)
+    axes.sort(key=lambda name: VARIANT_BITS[name])
+    return axes
+
+
+def default_render_state() -> dict:
+    face = {
+        "compare": "always",
+        "failOp": "keep",
+        "depthFailOp": "keep",
+        "passOp": "keep",
+    }
+    return {
+        "queue": 2000,
+        "priority": 0,
+        "cull": "back",
+        "depthTest": True,
+        "depthWrite": True,
+        "blend": "opaque",
+        "stencil": {
+            "readMask": 255,
+            "writeMask": 255,
+            "reference": 0,
+            "front": dict(face),
+            "back": dict(face),
+        },
+    }
+
+
+def parse_bool(value: str) -> bool:
+    lowered = value.strip().lower()
+    if lowered in ("1", "true", "yes", "on"):
+        return True
+    if lowered in ("0", "false", "no", "off"):
+        return False
+    raise MatcError(f"invalid boolean render-state value: {value}")
+
+
+STATE_INTS = {
+    "queue": ("queue", int),
+    "priority": ("priority", int),
+    "stencil.readMask": ("stencil", "readMask", int),
+    "stencil.writeMask": ("stencil", "writeMask", int),
+    "stencil.reference": ("stencil", "reference", int),
+}
+STATE_STRINGS = {
+    "cull": ("cull",),
+    "blend": ("blend",),
+}
+STATE_BOOLS = {
+    "depthTest": ("depthTest",),
+    "depthWrite": ("depthWrite",),
+}
+
+
+def apply_state_override(state: dict, key: str, value: str, context: str) -> None:
+    if key in STATE_INTS:
+        path = STATE_INTS[key]
+        try:
+            parsed = path[-1](value)
+        except ValueError as error:
+            raise MatcError(f"{context}: invalid {key} value '{value}'") from error
+        target = state
+        for part in path[:-2]:
+            target = target.setdefault(part, {})
+        target[path[-2]] = parsed
+        return
+    if key in STATE_STRINGS:
+        path = STATE_STRINGS[key]
+        state[path[0]] = value.strip().lower()
+        return
+    if key in STATE_BOOLS:
+        path = STATE_BOOLS[key]
+        state[path[0]] = parse_bool(value)
+        return
+    if key.startswith("stencil.front.") or key.startswith("stencil.back."):
+        _, face_name, field = key.split(".", 2)
+        if field not in ("compare", "failOp", "depthFailOp", "passOp"):
+            raise MatcError(f"{context}: unknown stencil field '{field}'")
+        state.setdefault("stencil", {}).setdefault(face_name, {})[field] = value.strip().lower()
+        return
+    raise MatcError(f"{context}: unknown render-state key '{key}'")
+
+
+def apply_state_string(state: dict, text: str, context: str) -> None:
+    for part in text.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        key, separator, value = part.partition("=")
+        if not separator:
+            raise MatcError(f"{context}: render-state override '{part}' is missing '='")
+        apply_state_override(state, key.strip(), value.strip(), context)
+
+
+def pass_state_overrides(attributes: list[dict]) -> dict[str, dict]:
+    result: dict[str, dict] = {}
+    for arguments in attributes_named(attributes, "eosPassState"):
+        if len(arguments) < 2:
+            raise MatcError("eosPassState requires a pass name and a value")
+        pass_name = str(arguments[0])
+        overrides = result.setdefault(pass_name, {})
+        apply_state_string(overrides, str(arguments[1]), f"eosPassState({pass_name})")
+    return result
+
+
+def kind_default_state(forward: dict, kind: str) -> dict:
+    import copy
+
+    state = copy.deepcopy(forward)
+    if kind == "outline":
+        state["cull"] = "front"
+        state["queue"] = forward["queue"] + 450
+    elif kind in ("overlay", "eyebrow"):
+        state["queue"] = 2500
+        state["cull"] = "none"
+    elif kind in ("prepass", "shadow"):
+        state["cull"] = forward["cull"]
+    return state
+
+
+def merge_state(target: dict, source: dict) -> None:
+    for key, value in source.items():
+        if isinstance(value, dict):
+            merge_state(target.setdefault(key, {}), value)
+        else:
+            target[key] = value
+
+
+def resolve_pass_state(forward: dict, kind: str, overrides: dict[str, dict], pass_name: str) -> dict:
+    import copy
+
+    state = kind_default_state(forward, kind)
+    merge_state(state, overrides.get(pass_name, {}))
+    return copy.deepcopy(state)
+
+
+FIXED_PASS_ENTRIES = {
+    "forward": ("vsForward", "fsForward"),
+    "prepass": ("vsPrepass", "fsPrepass"),
+    "shadow": ("vsShadow", "fsShadow"),
+    "outline": ("vsOutline", "fsOutline"),
+    "overlay": ("vsOverlay", "fsOverlay"),
+    "eyebrow": ("vsEyebrow", "fsEyebrow"),
+}
+
 def parameter_type(type_info: dict) -> str:
     kind = type_info.get("kind")
     if kind == "scalar":
@@ -333,7 +535,40 @@ def parameter_type(type_info: dict) -> str:
     return "unknown"
 
 
-def collect_vertex_inputs(vertex_reflection: dict) -> list[dict]:
+def canonical_semantic(name: str, semantic: str) -> str:
+    lowered = name.lower()
+    if lowered.startswith("position"):
+        return "POSITION"
+    if lowered.startswith("normal"):
+        return "NORMAL"
+    if lowered.startswith("tangent"):
+        return "TANGENT"
+    if lowered.startswith("outlinenormal"):
+        return "OUTLINE_NORMAL"
+    if lowered in ("uv", "uv0", "texcoord0"):
+        return "UV"
+    if lowered in ("uv1", "texcoord1"):
+        return "UV1"
+    if lowered.startswith("color"):
+        return "COLOR"
+    return semantic
+
+
+def wgsl_vertex_locations(wgsl: str) -> dict[str, int]:
+    match = re.search(r"struct\s+vertexInput_\d+\s*\{(.*?)\};", wgsl, re.S)
+    if match is None:
+        return {}
+    locations: dict[str, int] = {}
+    for line in match.group(1).splitlines():
+        location = re.search(r"@location\((\d+)\)", line)
+        name = re.search(r"@location\(\d+\)\s+([A-Za-z_]\w*?)(?:_\d+)?\s*:", line)
+        if location and name:
+            locations[name.group(1)] = int(location.group(1))
+    return locations
+
+
+def collect_vertex_inputs(vertex_reflection: dict, vertex_wgsl: str) -> list[dict]:
+    locations = wgsl_vertex_locations(vertex_wgsl)
     inputs: list[dict] = []
     for parameter in entry_point(vertex_reflection).get("parameters", []):
         binding = parameter.get("binding", {})
@@ -342,11 +577,15 @@ def collect_vertex_inputs(vertex_reflection: dict) -> list[dict]:
         semantic = str(parameter.get("semanticName", ""))
         if semantic.startswith("SV_"):
             continue
+        name = parameter.get("name", "")
         inputs.append(
             {
-                "name": parameter.get("name", ""),
-                "semantic": semantic,
-                "location": int(binding.get("index", 0)),
+                "name": name,
+                "semantic": canonical_semantic(name, semantic),
+                # Slang's reflection locations can disagree with the emitted
+                # WGSL when an entry has many varyings. Prefer the location the
+                # WGSL actually declares.
+                "location": locations.get(name, int(binding.get("index", 0))),
                 "type": parameter_type(parameter.get("type", {})),
             }
         )
@@ -478,7 +717,7 @@ PASS_KIND_ALIASES = {
     "main": "forward",
     "depth": "prepass",
 }
-PASS_KINDS = {"forward", "prepass", "shadow", "outline", "overlay", "custom"}
+PASS_KINDS = {"forward", "prepass", "shadow", "outline", "overlay", "eyebrow", "custom"}
 
 
 def pass_specs(args: argparse.Namespace) -> list[tuple[str, str, str, str]]:
@@ -503,15 +742,77 @@ def pass_specs(args: argparse.Namespace) -> list[tuple[str, str, str, str]]:
     return result
 
 
+def material_pass_specs(attributes: list[dict]) -> tuple[str | None, list[tuple[str, str, str, str]]]:
+    material_type: str | None = None
+    for arguments in attributes_named(attributes, "eosMaterial"):
+        if arguments:
+            material_type = str(arguments[0])
+
+    specs: list[tuple[str, str, str, str]] = []
+    for attrib in attributes:
+        name = attrib.get("name")
+        arguments = attrib.get("arguments", [])
+        if name == "eosPass":
+            if len(arguments) < 2:
+                raise MatcError("eosPass requires a name and a kind")
+            pass_name = str(arguments[0])
+            kind = PASS_KIND_ALIASES.get(str(arguments[1]), str(arguments[1]))
+            if kind not in PASS_KINDS:
+                raise MatcError(f"unknown pass kind: {kind}")
+            if kind not in FIXED_PASS_ENTRIES:
+                raise MatcError(f"pass kind '{kind}' requires explicit entry names via eosPassEntry")
+            vertex_entry, fragment_entry = FIXED_PASS_ENTRIES[kind]
+            specs.append((pass_name, kind, vertex_entry, fragment_entry))
+        elif name == "eosPassEntry":
+            if len(arguments) < 4:
+                raise MatcError("eosPassEntry requires a name, kind, vertex entry and fragment entry")
+            pass_name = str(arguments[0])
+            kind = PASS_KIND_ALIASES.get(str(arguments[1]), str(arguments[1]))
+            if kind not in PASS_KINDS:
+                raise MatcError(f"unknown pass kind: {kind}")
+            specs.append((pass_name, kind, str(arguments[2]), str(arguments[3])))
+    return material_type, specs
+
+
+def shadow_flags_from_attributes(attributes: list[dict]) -> dict:
+    for arguments in attributes_named(attributes, "eosShadow"):
+        if len(arguments) >= 3:
+            return {
+                "cast": bool(int(arguments[0])),
+                "receive": bool(int(arguments[1])),
+                "self": bool(int(arguments[2])),
+            }
+    return {"cast": True, "receive": True, "self": True}
+
+
 def compile_pack(args: argparse.Namespace) -> None:
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    specs = pass_specs(args)
+    # Probe without entry points to reflect the group-2 parameter block and its
+    # material-level attributes. Engine pass headers are guarded by
+    # EOS_MATC_PROBE for this compile.
+    block_user_attributes: list[dict] = []
+    try:
+        probe_reflection = compile_probe(args, out_dir)
+        block_user_attributes = block_attributes(probe_reflection)
+    except MatcError:
+        block_user_attributes = []
+
+    material_type, discovered_specs = material_pass_specs(block_user_attributes)
+    specs = discovered_specs if discovered_specs else pass_specs(args)
+    axes = declared_axes_from_attributes(block_user_attributes)
+    state_overrides = pass_state_overrides(block_user_attributes)
+    shadow_state = shadow_flags_from_attributes(block_user_attributes)
+
+    forward_name = next((name for (name, kind, _, _) in specs if kind == "forward"), None)
+    forward_state = default_render_state()
+    if forward_name is not None:
+        forward_state = resolve_pass_state(default_render_state(), "forward", state_overrides, forward_name)
+
     merged_bindings: dict[tuple[int, int], dict] = {}
     parameters: list[dict] = []
     overrides: list[dict] = []
-    shadow_state = {"cast": True, "receive": True, "self": True}
     skinned_state = False
     passes: list[dict] = []
 
@@ -519,20 +820,9 @@ def compile_pack(args: argparse.Namespace) -> None:
         variant_entries: list[dict] = []
         render_state: dict = {}
 
-        # Probe both stages for declared feature axes. Slang currently reflects
-        # custom user attributes on the fragment entry reliably; the vertex
-        # entry is probed as well so either declaration works.
-        probe_wgsl, probe_reflection = compile_stage(
-            args, pass_name, 0, vertex_entry, "vertex", out_dir, []
-        )
-        probe_fragment_wgsl, probe_fragment_reflection = compile_stage(
-            args, pass_name, 0, fragment_entry, "fragment", out_dir, []
-        )
-        axes = declared_axes(probe_reflection)
-        for axis in declared_axes(probe_fragment_reflection):
-            if axis not in axes:
-                axes.append(axis)
-        axes.sort(key=lambda name: VARIANT_BITS[name])
+        vertex_arg = f"{vertex_entry}<{material_type}>" if material_type else vertex_entry
+        fragment_arg = f"{fragment_entry}<{material_type}>" if material_type else fragment_entry
+
         if args.variants > 1 and not axes:
             raise MatcError(
                 f"pass '{pass_name}' requests --variants {args.variants} without "
@@ -541,16 +831,12 @@ def compile_pack(args: argparse.Namespace) -> None:
         combinations = variant_combinations(axes)
 
         for key, defines in combinations:
-            if key == 0 and not axes:
-                vertex_wgsl, vertex_reflection = probe_wgsl, probe_reflection
-                fragment_wgsl, fragment_reflection = probe_fragment_wgsl, probe_fragment_reflection
-            else:
-                vertex_wgsl, vertex_reflection = compile_stage(
-                    args, pass_name, key, vertex_entry, "vertex", out_dir, defines
-                )
-                fragment_wgsl, fragment_reflection = compile_stage(
-                    args, pass_name, key, fragment_entry, "fragment", out_dir, defines
-                )
+            vertex_wgsl, vertex_reflection = compile_stage(
+                args, pass_name, key, vertex_entry, vertex_arg, "vertex", out_dir, defines
+            )
+            fragment_wgsl, fragment_reflection = compile_stage(
+                args, pass_name, key, fragment_entry, fragment_arg, "fragment", out_dir, defines
+            )
             variant_entries.append(
                 {
                     "key": key,
@@ -558,7 +844,7 @@ def compile_pack(args: argparse.Namespace) -> None:
                     "fragmentEntry": fragment_entry,
                     "vertexWgsl": vertex_wgsl,
                     "fragmentWgsl": fragment_wgsl,
-                    "inputs": collect_vertex_inputs(vertex_reflection),
+                    "inputs": collect_vertex_inputs(vertex_reflection, vertex_wgsl),
                 }
             )
 
@@ -582,20 +868,21 @@ def compile_pack(args: argparse.Namespace) -> None:
                 overrides.append(override)
 
             entry = entry_point(fragment_reflection)
-            variant_state = read_render_state(entry)
+            if discovered_specs:
+                variant_state = resolve_pass_state(forward_state, pass_kind, state_overrides, pass_name)
+            else:
+                variant_state = read_render_state(entry)
             if key == 0:
                 render_state = variant_state
             elif variant_state != render_state:
-                raise MatcError(
-                    f"pass '{pass_name}' render state differs across variants"
-                )
+                raise MatcError(f"pass '{pass_name}' render state differs across variants")
 
             if pass_kind == "forward" and key == 0:
                 vertex_reflection_entry = entry_point(vertex_reflection)
                 skinned = attribute(vertex_reflection_entry, "eosSkinned") or [0]
                 skinned_state = bool(skinned[0]) or ("skinning" in axes)
 
-            if key == 0 and (pass_kind == "forward" or pass_index == 0):
+            if not discovered_specs and key == 0 and (pass_kind == "forward" or pass_index == 0):
                 cast_shadow = attribute(entry, "eosCastShadow") or [1]
                 receive_shadow = attribute(entry, "eosReceiveShadow") or [1]
                 self_shadow = attribute(entry, "eosSelfShadow") or [1]

@@ -16,6 +16,8 @@ struct RenderableDesc {
 	uint32_t material = UINT32_MAX;
 	uint32_t queue = UINT32_MAX;
 	uint32_t priority = UINT32_MAX;
+	// 0 means no screen-space edge group.
+	uint32_t edgeGroup = 0;
 	bool visible = true;
 };
 
@@ -24,6 +26,7 @@ struct Renderable {
 	uint32_t material = UINT32_MAX;
 	uint32_t queue = UINT32_MAX;
 	uint32_t priority = UINT32_MAX;
+	uint32_t edgeGroup = 0;
 	bool visible = true;
 };
 
@@ -37,6 +40,7 @@ struct RenderItem {
 	uint32_t material = UINT32_MAX;
 	uint32_t queue = UINT32_MAX;
 	uint32_t priority = UINT32_MAX;
+	uint32_t edgeGroup = 0;
 };
 
 // Distance from the active camera to the world-space mesh-bounds centre. A

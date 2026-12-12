@@ -1,0 +1,66 @@
+#pragma once
+
+#include "eos/passes/vertex.slang"
+
+// Shared forward shading body used by forward, overlay and eyebrow entries.
+float4 forwardShade<T : IMaterial>(StandardVaryings input, bool isFrontFace) {
+    float alpha;
+    T.Model.Surface surface = T.surface(input, isFrontFace, alpha);
+    if (alpha < T.alphaCutoff())
+        discard;
+
+    T.Model model = {};
+    const float3 geometricNormal = normalize(input.normal) * (isFrontFace ? 1.0 : -1.0);
+    const float shadow = sampleShadow(input.worldPosition, geometricNormal, T.receiveShadow(surface));
+    return float4(T.finish(surface, shade(model, surface, T.shadingNormal(surface), shadow)), alpha);
+}
+
+#ifndef EOS_MATC_PROBE
+[shader("vertex")] StandardVaryings vsForward<T : IMaterial>(
+    [[vk::location(0)]] float3 position : POSITION,
+    [[vk::location(1)]] float3 normal : NORMAL,
+    [[vk::location(2)]] float4 tangent : TANGENT,
+    [[vk::location(3)]] float2 uv0 : TEXCOORD0,
+    [[vk::location(4)]] float2 uv1 : TEXCOORD1,
+    uint instance : SV_InstanceID) {
+    return transformVertex(position, normal, tangent, uv0, uv1, instance);
+}
+
+[shader("fragment")] float4 fsForward<T : IMaterial>(
+    StandardVaryings input,
+    bool isFrontFace : SV_IsFrontFace) : SV_Target {
+    return forwardShade<T>(input, isFrontFace);
+}
+
+[shader("vertex")] StandardVaryings vsOverlay<T : IMaterial>(
+    [[vk::location(0)]] float3 position : POSITION,
+    [[vk::location(1)]] float3 normal : NORMAL,
+    [[vk::location(2)]] float4 tangent : TANGENT,
+    [[vk::location(3)]] float2 uv0 : TEXCOORD0,
+    [[vk::location(4)]] float2 uv1 : TEXCOORD1,
+    uint instance : SV_InstanceID) {
+    return transformVertex(position, normal, tangent, uv0, uv1, instance);
+}
+
+[shader("fragment")] float4 fsOverlay<T : IMaterial>(
+    StandardVaryings input,
+    bool isFrontFace : SV_IsFrontFace) : SV_Target {
+    return forwardShade<T>(input, isFrontFace);
+}
+
+[shader("vertex")] StandardVaryings vsEyebrow<T : IMaterial>(
+    [[vk::location(0)]] float3 position : POSITION,
+    [[vk::location(1)]] float3 normal : NORMAL,
+    [[vk::location(2)]] float4 tangent : TANGENT,
+    [[vk::location(3)]] float2 uv0 : TEXCOORD0,
+    [[vk::location(4)]] float2 uv1 : TEXCOORD1,
+    uint instance : SV_InstanceID) {
+    return transformVertex(position, normal, tangent, uv0, uv1, instance);
+}
+
+[shader("fragment")] float4 fsEyebrow<T : IMaterial>(
+    StandardVaryings input,
+    bool isFrontFace : SV_IsFrontFace) : SV_Target {
+    return forwardShade<T>(input, isFrontFace);
+}
+#endif

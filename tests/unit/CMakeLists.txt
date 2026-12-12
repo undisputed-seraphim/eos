@@ -4,6 +4,11 @@ eos_add_shader_pack(test_variant_axes
   PASS_KIND forward
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
 
+eos_add_shader_pack(test_pass_state
+  SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/pass_state.slang"
+  VARIANTS 1
+  INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
+
 add_executable(eos_unit_tests
   main.cpp
   math_test.cpp
@@ -16,7 +21,9 @@ add_executable(eos_unit_tests
   assets_test.cpp
   scene_test.cpp
   render_scene_test.cpp
-  pipeline_key_test.cpp
+  renderer_state_test.cpp
+  pipeline_desc_test.cpp
+  pass_state_test.cpp
   shadow_test.cpp
   variant_test.cpp)
 
@@ -28,8 +35,11 @@ target_link_libraries(eos_unit_tests PRIVATE
   eos::material
   eos::assets)
 target_include_directories(eos_unit_tests PRIVATE
-  "${CMAKE_CURRENT_BINARY_DIR}/shaders/test_variant_axes")
-add_dependencies(eos_unit_tests eos_shader_pack_test_variant_axes)
+  "${CMAKE_CURRENT_BINARY_DIR}/shaders/test_variant_axes"
+  "${CMAKE_CURRENT_BINARY_DIR}/shaders/test_pass_state")
+add_dependencies(eos_unit_tests
+  eos_shader_pack_test_variant_axes
+  eos_shader_pack_test_pass_state)
 target_compile_definitions(eos_unit_tests PRIVATE
   EOS_ASSET_DIR="${CMAKE_SOURCE_DIR}/tests/assets")
 

@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-#include "eos/render/mtoon_reference.h"
+#include "mtoon_reference.h"
 
 namespace {
 

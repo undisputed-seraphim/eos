@@ -1,6 +1,58 @@
 #pragma once
 
 // Attributes consumed by eos-matc and the runtime material reflection.
+//
+// Material-level attributes live on the group-2 parameter-block global. Slang
+// does not reflect attributes on structs or non-entry functions, so every
+// material declares its pass list and material type there.
+
+// Material type specialized into the engine-owned generic entry points.
+[__AttributeUsage(_AttributeTargets.Var)]
+struct eosMaterial {
+    string type;
+};
+
+// One repeated pass declaration: NAME, KIND. Entry names are fixed per kind.
+[__AttributeUsage(_AttributeTargets.Var)]
+struct eosPass {
+    string name;
+    string kind;
+};
+
+// Custom/overlay pass with explicit entry names.
+[__AttributeUsage(_AttributeTargets.Var)]
+struct eosPassEntry {
+    string name;
+    string kind;
+    string vertexEntry;
+    string fragmentEntry;
+};
+
+// Partial render-state override for one pass. The value is a semicolon-separated
+// list of key=value pairs, e.g. "cull=front;stencil.front.compare=equal".
+[__AttributeUsage(_AttributeTargets.Var)]
+struct eosPassState {
+    string pass;
+    string value;
+};
+
+// Material-level shadow flags: cast, receive, self.
+[__AttributeUsage(_AttributeTargets.Var)]
+struct eosShadow {
+    int cast;
+    int receive;
+    int self;
+};
+
+// Declared feature axes for variant generation.
+[__AttributeUsage(_AttributeTargets.Var)]
+struct eosVariants {
+    // Comma-separated feature axes, e.g. "skinning,morph".
+    string value;
+};
+
+// Legacy entry-point render-state attributes, used by hand-written packs and
+// the engine-owned output/prepass/shadow packs.
 [__AttributeUsage(_AttributeTargets.Function)]
 struct eosQueue {
     int value;
@@ -40,11 +92,6 @@ struct eosSelfShadow {
 [__AttributeUsage(_AttributeTargets.Function)]
 struct eosSkinned {
     int value;
-};
-[__AttributeUsage(_AttributeTargets.Function)]
-struct eosVariants {
-    // Comma-separated feature axes, e.g. "skinning,morph".
-    string value;
 };
 
 // Parameter defaults emitted into the pack and applied when an instance is
