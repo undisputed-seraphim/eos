@@ -49,6 +49,30 @@ BOOST_AUTO_TEST_CASE(depth_stencil_selection_prefers_32_bit_except_qualcomm) {
 	BOOST_CHECK(Renderer::selectForwardDepthStencil(caps) == wgpu::TextureFormat::Depth32FloatStencil8);
 }
 
+BOOST_AUTO_TEST_CASE(feature_mask_resolution_keeps_required_bits) {
+	using eos::material::Feature;
+	using eos::material::featureBit;
+	const uint32_t skinning = featureBit(Feature::Skinning);
+	const uint32_t morph = featureBit(Feature::Morph);
+	const uint32_t alphaMask = featureBit(Feature::AlphaMask);
+	const uint32_t shadowReceive = featureBit(Feature::ShadowReceive);
+
+	BOOST_CHECK_EQUAL(eos::render::resolveFeatureMask(skinning, skinning | morph, alphaMask), skinning);
+	BOOST_CHECK_EQUAL(eos::render::resolveFeatureMask(skinning | morph, skinning | morph, alphaMask), skinning | morph);
+	BOOST_CHECK_EQUAL(
+		eos::render::resolveFeatureMask(0, alphaMask | shadowReceive, alphaMask | shadowReceive),
+		alphaMask | shadowReceive);
+	BOOST_CHECK_EQUAL(eos::render::resolveFeatureMask(skinning, 0, 0), skinning);
+	BOOST_CHECK_EQUAL(eos::render::featureMaskLabel(skinning | morph), "skinning | morph");
+}
+
+BOOST_AUTO_TEST_CASE(joints_and_weights_are_a_pair) {
+	BOOST_CHECK(eos::render::validateMeshDeformationAttributes(false, false));
+	BOOST_CHECK(eos::render::validateMeshDeformationAttributes(true, true));
+	BOOST_CHECK(!eos::render::validateMeshDeformationAttributes(true, false));
+	BOOST_CHECK(!eos::render::validateMeshDeformationAttributes(false, true));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 } // namespace

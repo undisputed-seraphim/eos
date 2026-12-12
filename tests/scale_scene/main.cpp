@@ -183,7 +183,7 @@ int main(int argc, char** argv) {
 	buildScene(scene, mesh->index, materialHandle->index);
 	eos::render::View renderView;
 
-	if (auto result = renderer.prepare(wgpu::TextureFormat::RGBA8Unorm); !result) {
+	if (auto result = renderer.prepare(scene, wgpu::TextureFormat::RGBA8Unorm); !result) {
 		std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
 		return 1;
 	}

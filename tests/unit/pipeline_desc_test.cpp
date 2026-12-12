@@ -56,6 +56,10 @@ BOOST_AUTO_TEST_CASE(field_changes_change_identity) {
 	differs(changed);
 
 	changed = base;
+	changed.owner = eos::render::PipelineOwner::Output;
+	differs(changed);
+
+	changed = base;
 	changed.renderPass = RenderPassType::Prepass;
 	differs(changed);
 

@@ -167,7 +167,7 @@ int main(int argc, char** argv) {
 	eos::render::View renderView = built->view;
 	renderView.outputTransform = options.tonemap;
 
-	if (auto result = renderer.prepare(wgpu::TextureFormat::RGBA8Unorm); !result) {
+	if (auto result = renderer.prepare(built->scene, wgpu::TextureFormat::RGBA8Unorm); !result) {
 		std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
 		return 1;
 	}

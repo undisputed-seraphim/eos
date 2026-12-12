@@ -543,23 +543,46 @@ def parameter_type(type_info: dict) -> str:
     return "unknown"
 
 
-def canonical_semantic(name: str, semantic: str) -> str:
+def canonical_semantic(name: str, semantic: str, legacy: bool) -> str:
     lowered = name.lower()
-    if lowered.startswith("position"):
+    if legacy:
+        if lowered.startswith("position"):
+            return "POSITION"
+        if lowered.startswith("normal"):
+            return "NORMAL"
+        if lowered.startswith("tangent"):
+            return "TANGENT"
+        if lowered.startswith("outlinenormal"):
+            return "OUTLINE_NORMAL"
+        if lowered in ("uv", "uv0", "texcoord0"):
+            return "UV"
+        if lowered in ("uv1", "texcoord1"):
+            return "UV1"
+        if lowered.startswith("color"):
+            return "COLOR"
+        return semantic
+
+    upper = semantic.upper()
+    if upper in ("POSITION", "POSITION0"):
         return "POSITION"
-    if lowered.startswith("normal"):
+    if upper in ("NORMAL", "NORMAL0"):
         return "NORMAL"
-    if lowered.startswith("tangent"):
+    if upper in ("TANGENT", "TANGENT0"):
         return "TANGENT"
-    if lowered.startswith("outlinenormal"):
+    if upper in ("OUTLINE_NORMAL", "OUTLINE_NORMAL0"):
         return "OUTLINE_NORMAL"
-    if lowered in ("uv", "uv0", "texcoord0"):
-        return "UV"
-    if lowered in ("uv1", "texcoord1"):
-        return "UV1"
-    if lowered.startswith("color"):
+    if upper in ("COLOR", "COLOR0", "COLOR_0"):
         return "COLOR"
-    return semantic
+    if upper in ("TEXCOORD", "TEXCOORD0", "TEXCOORD_0", "UV", "UV0"):
+        # Slang reports every UV set as TEXCOORD. The authored parameter name is
+        # the only way to distinguish uv0 from uv1; reject anything else so a
+        # name like normalMapUv cannot silently bind.
+        if lowered in ("uv", "uv0", "texcoord0"):
+            return "UV"
+        if lowered in ("uv1", "texcoord1"):
+            return "UV1"
+        return upper
+    return upper
 
 
 def wgsl_vertex_locations(wgsl: str) -> dict[str, int]:
@@ -575,7 +598,7 @@ def wgsl_vertex_locations(wgsl: str) -> dict[str, int]:
     return locations
 
 
-def collect_vertex_inputs(vertex_reflection: dict, vertex_wgsl: str) -> list[dict]:
+def collect_vertex_inputs(vertex_reflection: dict, vertex_wgsl: str, legacy: bool) -> list[dict]:
     locations = wgsl_vertex_locations(vertex_wgsl)
     inputs: list[dict] = []
     for parameter in entry_point(vertex_reflection).get("parameters", []):
@@ -589,7 +612,7 @@ def collect_vertex_inputs(vertex_reflection: dict, vertex_wgsl: str) -> list[dic
         inputs.append(
             {
                 "name": name,
-                "semantic": canonical_semantic(name, semantic),
+                "semantic": canonical_semantic(name, semantic, legacy),
                 # Slang's reflection locations can disagree with the emitted
                 # WGSL when an entry has many varyings. Prefer the location the
                 # WGSL actually declares.
@@ -822,11 +845,16 @@ def compile_pack(args: argparse.Namespace) -> None:
         probe_reflection = compile_probe(args, out_dir)
         block_user_attributes = block_attributes(probe_reflection)
     except MatcError:
+        if not args.legacy_pass_spec:
+            raise
         block_user_attributes = []
 
     material_type, discovered_specs = material_pass_specs(block_user_attributes)
+    if not discovered_specs and not args.legacy_pass_spec:
+        raise MatcError("material pack has no eosPass attributes; use --legacy-pass-spec for engine packs")
     specs = discovered_specs if discovered_specs else pass_specs(args)
     axes = declared_axes_from_attributes(block_user_attributes)
+    declared_feature_mask = sum(1 << VARIANT_BITS[axis] for axis in axes)
     state_overrides = pass_state_overrides(block_user_attributes)
     enable_parameters = pass_enable_parameters(block_user_attributes)
     shadow_state = shadow_flags_from_attributes(block_user_attributes)
@@ -839,7 +867,6 @@ def compile_pack(args: argparse.Namespace) -> None:
     merged_bindings: dict[tuple[int, int], dict] = {}
     parameters: list[dict] = []
     overrides: list[dict] = []
-    skinned_state = False
     passes: list[dict] = []
 
     for pass_index, (pass_name, pass_kind, vertex_entry, fragment_entry) in enumerate(specs):
@@ -870,7 +897,7 @@ def compile_pack(args: argparse.Namespace) -> None:
                     "fragmentEntry": fragment_entry,
                     "vertexWgsl": vertex_wgsl,
                     "fragmentWgsl": fragment_wgsl,
-                    "inputs": collect_vertex_inputs(vertex_reflection, vertex_wgsl),
+                    "inputs": collect_vertex_inputs(vertex_reflection, vertex_wgsl, args.legacy_pass_spec),
                 }
             )
 
@@ -903,11 +930,6 @@ def compile_pack(args: argparse.Namespace) -> None:
             elif variant_state != render_state:
                 raise MatcError(f"pass '{pass_name}' render state differs across variants")
 
-            if pass_kind == "forward" and key == 0:
-                vertex_reflection_entry = entry_point(vertex_reflection)
-                skinned = attribute(vertex_reflection_entry, "eosSkinned") or [0]
-                skinned_state = bool(skinned[0]) or ("skinning" in axes)
-
             if not discovered_specs and key == 0 and (pass_kind == "forward" or pass_index == 0):
                 cast_shadow = attribute(entry, "eosCastShadow") or [1]
                 receive_shadow = attribute(entry, "eosReceiveShadow") or [1]
@@ -928,10 +950,10 @@ def compile_pack(args: argparse.Namespace) -> None:
             pass_entry["enableParameter"] = enable_parameters[pass_name]
         passes.append(pass_entry)
 
-    if skinned_state:
+    if declared_feature_mask & ((1 << VARIANT_BITS["skinning"]) | (1 << VARIANT_BITS["morph"])):
         kinds = {kind for (_, kind, _, _) in specs}
         if "prepass" not in kinds or "shadow" not in kinds:
-            raise MatcError("skinned material must declare prepass and shadow passes")
+            raise MatcError("deforming material must declare prepass and shadow passes")
 
     bindings = sorted(merged_bindings.values(), key=lambda item: (item["group"], item["binding"]))
     document = {
@@ -939,7 +961,7 @@ def compile_pack(args: argparse.Namespace) -> None:
         "materials": [
             {
                 "name": args.name,
-                "skinned": skinned_state,
+                "declaredFeatureMask": declared_feature_mask,
                 "shadow": shadow_state,
                 "passes": passes,
                 "bindings": bindings,
@@ -992,6 +1014,7 @@ def main() -> int:
     parser.add_argument("--fragment-entry", default="fsMain")
     parser.add_argument("--pass-name", default="main")
     parser.add_argument("--pass-kind", default="forward")
+    parser.add_argument("--legacy-pass-spec", action="store_true")
     parser.add_argument(
         "--pass",
         dest="passes",

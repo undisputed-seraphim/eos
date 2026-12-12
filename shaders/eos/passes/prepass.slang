@@ -18,20 +18,18 @@ struct PrepassPSOut {
 [shader("vertex")] PrepassVSOut vsPrepass<T : IMaterial>(
     [[vk::location(0)]] float3 position : POSITION,
     [[vk::location(1)]] float3 normal : NORMAL,
-    [[vk::location(2)]] float4 tangent : TANGENT,
     [[vk::location(3)]] float2 uv0 : TEXCOORD0,
-    [[vk::location(4)]] float2 uv1 : TEXCOORD1,
     uint instance : SV_InstanceID) {
-    ObjectData object = objects[instance];
-    const float4 world = mul(object.model, float4(position, 1.0));
-    const float3 worldNormal = normalize(mul(object.normalMatrix, float4(normal, 0.0)).xyz);
+    const DeformedVertex deformed =
+        deformVertex(position, normal, float4(0.0, 0.0, 0.0, 1.0), float3(0.0, 0.0, 0.0), uv0, float2(0.0, 0.0), instance);
+    const ProjectedVertex projected = projectVertex(deformed, instance);
     PrepassVSOut out;
-    out.position = mul(pass.passViewProj, world);
+    out.position = projected.position;
     // View-space normals keep the prepass normal target independent of the
     // camera's world position.
-    out.normal = normalize(mul(view.view, float4(worldNormal, 0.0)).xyz);
-    out.uv = uv0;
-    out.id = object.edgeGroup;
+    out.normal = normalize(mul(view.view, float4(projected.normal, 0.0)).xyz);
+    out.uv = projected.uv0;
+    out.id = objects[instance].edgeGroup;
     return out;
 }
 

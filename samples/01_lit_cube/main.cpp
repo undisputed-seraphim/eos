@@ -590,7 +590,7 @@ public:
 			}
 		}
 		if (!renderer_.ready(surface_->format())) {
-			if (auto result = renderer_.prepare(surface_->format()); !result) {
+			if (auto result = renderer_.prepare(scene_, surface_->format()); !result) {
 				std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;
 			}
@@ -738,7 +738,7 @@ private:
 		}
 		if (!captureStarted_) {
 			captureStarted_ = true;
-			if (auto result = renderer_.prepare(wgpu::TextureFormat::RGBA8Unorm); !result) {
+			if (auto result = renderer_.prepare(scene_, wgpu::TextureFormat::RGBA8Unorm); !result) {
 				std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;
 			}

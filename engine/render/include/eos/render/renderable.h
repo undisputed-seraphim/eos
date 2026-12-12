@@ -41,6 +41,9 @@ struct RenderItem {
 	uint32_t queue = UINT32_MAX;
 	uint32_t priority = UINT32_MAX;
 	uint32_t edgeGroup = 0;
+	// Filled by Renderer::prepare/resolvePreparedItems; callers leave them zero.
+	uint32_t featureMask = 0;
+	uint32_t forwardPipeline = UINT32_MAX;
 };
 
 // Distance from the active camera to the world-space mesh-bounds centre. A

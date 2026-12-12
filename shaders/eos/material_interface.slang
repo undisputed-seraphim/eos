@@ -30,9 +30,11 @@ interface IMaterial {
     static float alpha(float2 uv);
     static float alphaCutoff();
 
-    // The engine only needs these two surface fields outside the shading model.
-    static float3 shadingNormal(Model.Surface surface) { return float3(0.0, 1.0, 0.0); }
-    static float receiveShadow(Model.Surface surface) { return 1.0; }
+    // The engine needs these outside the shading model. Materials must supply
+    // them explicitly so a missing override cannot silently light everything
+    // as if it faced up.
+    static float3 shadingNormal(Model.Surface surface);
+    static float receiveShadow(Model.Surface surface);
 
     // Outline accessors are split by stage. Width lives in the vertex stage;
     // colour and lighting mix live in the fragment stage.

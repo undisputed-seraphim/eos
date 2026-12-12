@@ -229,6 +229,7 @@ BOOST_AUTO_TEST_CASE(parses_multiple_materials_in_one_pack) {
     },
     {
       "name": "depth_only",
+      "declaredFeatureMask": 12,
       "bindings": [],
       "parameters": [],
       "overrides": [],
@@ -236,7 +237,7 @@ BOOST_AUTO_TEST_CASE(parses_multiple_materials_in_one_pack) {
         "name": "prepass",
         "kind": "prepass",
         "variants": [{
-          "key": 3,
+          "key": 12,
           "vertexEntry": "vsPrepass",
           "fragmentEntry": "fsPrepass",
           "vertexWgsl": "@vertex fn vsPrepass() {}",
@@ -263,7 +264,7 @@ BOOST_AUTO_TEST_CASE(parses_multiple_materials_in_one_pack) {
 	BOOST_REQUIRE(depthOnly->findPass(eos::material::PassKind::Prepass) != nullptr);
 	BOOST_REQUIRE(depthOnly->findPass("prepass") != nullptr);
 	BOOST_CHECK_EQUAL(depthOnly->findPass("prepass")->variants.size(), 1u);
-	BOOST_CHECK(depthOnly->findPass("prepass")->findVariant(3) != nullptr);
+	BOOST_CHECK(depthOnly->findPass("prepass")->findVariant(12) != nullptr);
 }
 
 BOOST_AUTO_TEST_CASE(defaults_and_missing_pass_kind) {
@@ -676,12 +677,13 @@ BOOST_AUTO_TEST_CASE(parses_multi_pass_overrides) {
 	constexpr std::string_view json = R"json({
   "materials": [{
     "name": "m",
+    "declaredFeatureMask": 4,
     "overrides": [
-      {"name": "kA", "id": 1, "stage": "fragment", "pass": 0, "variant": 2},
+      {"name": "kA", "id": 1, "stage": "fragment", "pass": 0, "variant": 4},
       {"name": "kB", "id": 2, "stage": "vertex", "pass": 1}
     ],
     "passes": [
-      {"name": "main", "kind": "forward", "variants": [{"key": 2, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]},
+      {"name": "main", "kind": "forward", "variants": [{"key": 4, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]},
       {"name": "prepass", "kind": "prepass", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]}
     ]
   }]
@@ -692,7 +694,7 @@ BOOST_AUTO_TEST_CASE(parses_multi_pass_overrides) {
 	BOOST_REQUIRE(material != nullptr);
 	BOOST_REQUIRE_EQUAL(material->overrides.size(), 2u);
 	BOOST_CHECK_EQUAL(material->overrides[0].pass, 0u);
-	BOOST_CHECK_EQUAL(material->overrides[0].variant, 2u);
+	BOOST_CHECK_EQUAL(material->overrides[0].variant, 4u);
 	BOOST_CHECK_EQUAL(material->overrides[1].pass, 1u);
 	BOOST_CHECK_EQUAL(material->overrides[1].variant, UINT32_MAX);
 	BOOST_CHECK(material->findForwardPass() != nullptr);
@@ -757,7 +759,7 @@ BOOST_AUTO_TEST_CASE(requires_skinned_prepass_and_shadow_passes) {
 	constexpr std::string_view complete = R"json({
   "materials": [{
     "name": "skinned",
-    "skinned": true,
+    "declaredFeatureMask": 1,
     "passes": [
       {"name": "main", "kind": "forward", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]},
       {"name": "prepass", "kind": "prepass", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]},
@@ -768,7 +770,7 @@ BOOST_AUTO_TEST_CASE(requires_skinned_prepass_and_shadow_passes) {
 	constexpr std::string_view missingPrepass = R"json({
   "materials": [{
     "name": "skinned",
-    "skinned": true,
+    "declaredFeatureMask": 1,
     "passes": [
       {"name": "main", "kind": "forward", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]},
       {"name": "shadow", "kind": "shadow", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]}
@@ -778,17 +780,35 @@ BOOST_AUTO_TEST_CASE(requires_skinned_prepass_and_shadow_passes) {
 	constexpr std::string_view missingShadow = R"json({
   "materials": [{
     "name": "skinned",
-    "skinned": true,
+    "declaredFeatureMask": 1,
     "passes": [
       {"name": "main", "kind": "forward", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]},
       {"name": "prepass", "kind": "prepass", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]}
     ]
   }]
 })json";
+	constexpr std::string_view morphMissingPasses = R"json({
+  "materials": [{
+    "name": "morph",
+    "declaredFeatureMask": 2,
+    "passes": [
+      {"name": "main", "kind": "forward", "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]}
+    ]
+  }]
+})json";
+	constexpr std::string_view undeclaredVariant = R"json({
+  "materials": [{
+    "name": "bad",
+    "declaredFeatureMask": 0,
+    "passes": [
+      {"name": "main", "kind": "forward", "variants": [{"key": 1, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]}
+    ]
+  }]
+})json";
 	constexpr std::string_view missingVariant = R"json({
   "materials": [{
     "name": "skinned",
-    "skinned": true,
+    "declaredFeatureMask": 1,
     "passes": [
       {"name": "main", "kind": "forward", "variants": [
         {"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""},
@@ -802,10 +822,12 @@ BOOST_AUTO_TEST_CASE(requires_skinned_prepass_and_shadow_passes) {
 
 	auto library = eos::material::Library::fromJson(complete);
 	BOOST_REQUIRE(library);
-	BOOST_CHECK(library->find("skinned")->skinned);
+	BOOST_CHECK(library->find("skinned")->declaredFeatureMask == 1u);
 	BOOST_CHECK(!eos::material::Library::fromJson(missingPrepass));
 	BOOST_CHECK(!eos::material::Library::fromJson(missingShadow));
 	BOOST_CHECK(!eos::material::Library::fromJson(missingVariant));
+	BOOST_CHECK(!eos::material::Library::fromJson(morphMissingPasses));
+	BOOST_CHECK(!eos::material::Library::fromJson(undeclaredVariant));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

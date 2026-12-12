@@ -13,7 +13,17 @@
     [[vk::location(4)]] float2 uv1 : TEXCOORD1,
     [[vk::location(5)]] float3 outlineNormal : OUTLINE_NORMAL,
     uint instance : SV_InstanceID) {
-    StandardVaryings out = transformVertex(position, normal, tangent, uv0, uv1, instance);
+    const DeformedVertex deformed = deformVertex(position, normal, tangent, outlineNormal, uv0, uv1, instance);
+    const ProjectedVertex projected = projectVertex(deformed, instance);
+    StandardVaryings out;
+    out.position = projected.position;
+    out.worldPosition = projected.worldPosition;
+    out.normal = projected.normal;
+    out.tangent = projected.tangent;
+    out.uv0 = projected.uv0;
+    out.uv1 = projected.uv1;
+    out.spare0 = float4(0.0, 0.0, 0.0, 0.0);
+    out.spare1 = float4(0.0, 0.0, 0.0, 0.0);
     const float width = max(T.outlineWidth(out), 0.0);
     if (width <= 0.0)
         return out;
@@ -21,7 +31,7 @@
     // A missing outline-normal stream falls back to the shading normal. Authored
     // and CPU-welded normals take priority when they are present.
     const float3 objectOutlineNormal =
-        dot(outlineNormal, outlineNormal) > 1.0e-8 ? outlineNormal : normal;
+        dot(deformed.outlineNormal, deformed.outlineNormal) > 1.0e-8 ? deformed.outlineNormal : deformed.normal;
     const ObjectData object = objects[instance];
     const float3 worldOutlineNormal =
         normalize(mul(object.normalMatrix, float4(objectOutlineNormal, 0.0)).xyz);
@@ -42,7 +52,7 @@
     } else {
         // World-space metres. Extrude after the model transform so a scaled
         // object keeps the authored world width.
-        float4 world = mul(object.model, float4(position, 1.0));
+        float4 world = mul(object.model, float4(deformed.position, 1.0));
         world.xyz += worldOutlineNormal * width;
         out.position = mul(pass.passViewProj, world);
         out.worldPosition = world.xyz;

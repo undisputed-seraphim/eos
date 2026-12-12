@@ -1,38 +1,35 @@
 eos_add_shader_pack(lit_pbcel
   SOURCE "${CMAKE_SOURCE_DIR}/materials/default.slang"
   VARIANTS 1
-  PASS_NAME main
-  PASS_KIND forward
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
 eos_add_shader_pack(lit_unlit
   SOURCE "${CMAKE_SOURCE_DIR}/materials/unlit.slang"
   VARIANTS 1
-  PASS_NAME main
-  PASS_KIND forward
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
 eos_add_shader_pack(lit_output
   SOURCE "${CMAKE_SOURCE_DIR}/shaders/eos/output.slang"
   VARIANTS 1
+  LEGACY_PASS_SPEC
   PASS_NAME output
   PASS_KIND custom
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
 eos_add_shader_pack(lit_prepass
   SOURCE "${CMAKE_SOURCE_DIR}/shaders/eos/prepass.slang"
   VARIANTS 1
+  LEGACY_PASS_SPEC
   PASS_NAME prepass
   PASS_KIND prepass
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
 eos_add_shader_pack(lit_shadow
   SOURCE "${CMAKE_SOURCE_DIR}/shaders/eos/shadow.slang"
   VARIANTS 1
+  LEGACY_PASS_SPEC
   PASS_NAME shadow
   PASS_KIND shadow
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
 eos_add_shader_pack(lit_flat
   SOURCE "${CMAKE_SOURCE_DIR}/materials/flat.slang"
   VARIANTS 1
-  PASS_NAME main
-  PASS_KIND forward
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
 eos_add_shader_pack(lit_mtoon
   SOURCE "${CMAKE_SOURCE_DIR}/materials/mtoon.slang"
@@ -41,6 +38,7 @@ eos_add_shader_pack(lit_mtoon
 eos_add_shader_pack(lit_edges
   SOURCE "${CMAKE_SOURCE_DIR}/shaders/eos/edges.slang"
   VARIANTS 1
+  LEGACY_PASS_SPEC
   PASS_NAME edges
   PASS_KIND custom
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")

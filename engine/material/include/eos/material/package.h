@@ -36,6 +36,22 @@ inline constexpr size_t kPassKindCount = 7;
 
 [[nodiscard]] constexpr size_t passKindIndex(PassKind kind) noexcept { return static_cast<size_t>(kind); }
 
+// Feature bits shared by matc, the material pack and the renderer. The numeric
+// values are part of the pack format.
+enum class Feature : uint32_t {
+	Skinning = 1u << 0,
+	Morph = 1u << 1,
+	AlphaMask = 1u << 2,
+	ShadowReceive = 1u << 3,
+};
+
+inline constexpr uint32_t featureBit(Feature feature) noexcept { return static_cast<uint32_t>(feature); }
+
+inline constexpr uint32_t kKnownFeatureMask = featureBit(Feature::Skinning) | featureBit(Feature::Morph) |
+											  featureBit(Feature::AlphaMask) | featureBit(Feature::ShadowReceive);
+
+inline constexpr uint32_t kDeformationFeatureMask = featureBit(Feature::Skinning) | featureBit(Feature::Morph);
+
 enum class BlendMode {
 	Opaque,
 	Alpha,
@@ -159,9 +175,10 @@ struct PassDesc {
 
 struct MaterialDesc {
 	std::string name;
-	// Skinned definitions must declare their own prepass and shadow passes so
-	// those passes can use the same deformation stage as the forward pass.
-	bool skinned = false;
+	// Feature axes the definition supports. A deformation definition must
+	// declare its own prepass and shadow passes so those passes can use the same
+	// deformation stage as the forward pass.
+	uint32_t declaredFeatureMask = 0;
 	ShadowState shadow{};
 	std::vector<PassDesc> passes;
 	std::vector<BindingDesc> bindings;
@@ -207,9 +224,9 @@ struct LayoutBinding {
 [[nodiscard]] Result<void>
 validateGroupLayout(const MaterialDesc& material, uint32_t group, std::span<const LayoutBinding> engineBindings);
 
-// Skinned materials must declare prepass and shadow passes that cover every
+// Deforming materials must declare prepass and shadow passes that cover every
 // forward variant.
-[[nodiscard]] Result<void> validateSkinnedMaterial(const MaterialDesc& material);
+[[nodiscard]] Result<void> validateDeformationMaterial(const MaterialDesc& material);
 
 // Typed view over a material's reflected parameter block. The renderer copies
 // values into a CPU byte buffer and uploads it to the material UBO.

@@ -326,7 +326,12 @@ Result<Library> Library::fromJson(std::string_view json) {
 		if (library.find(material.name) != nullptr)
 			return makeError("duplicate material name '" + material.name + "'", "eos.material");
 
-		material.skinned = getBool(object, "skinned", false);
+		const int64_t declaredMask = getInt(object, "declaredFeatureMask", 0);
+		if (declaredMask < 0 ||
+			(static_cast<uint64_t>(declaredMask) & ~static_cast<uint64_t>(kKnownFeatureMask)) != 0) {
+			return makeError("material '" + material.name + "' declares unknown feature bits", "eos.material");
+		}
+		material.declaredFeatureMask = static_cast<uint32_t>(declaredMask);
 		if (const boost::json::value* shadowValue = object.if_contains("shadow")) {
 			if (!shadowValue->is_object())
 				return makeError("material '" + material.name + "' shadow must be an object", "eos.material");
@@ -379,6 +384,12 @@ Result<Library> Library::fromJson(std::string_view json) {
 						const boost::json::object& variantObject = variantValue.as_object();
 						VariantDesc variant;
 						variant.key = static_cast<uint32_t>(getInt(variantObject, "key", 0));
+						if ((variant.key & ~material.declaredFeatureMask) != 0) {
+							return makeError(
+								"material '" + material.name + "' pass '" + pass.name + "' variant 0x" +
+									std::to_string(variant.key) + " uses undeclared feature bits",
+								"eos.material");
+						}
 						if (std::any_of(pass.variants.begin(), pass.variants.end(), [&](const VariantDesc& existing) {
 								return existing.key == variant.key;
 							})) {
@@ -552,7 +563,7 @@ Result<Library> Library::fromJson(std::string_view json) {
 			}
 		}
 
-		if (auto result = validateSkinnedMaterial(material); !result)
+		if (auto result = validateDeformationMaterial(material); !result)
 			return makeError(result.error().message, result.error().code);
 		library.materials_.push_back(std::move(material));
 	}
@@ -631,23 +642,24 @@ validateGroupLayout(const MaterialDesc& material, uint32_t group, std::span<cons
 	return {};
 }
 
-Result<void> validateSkinnedMaterial(const MaterialDesc& material) {
-	if (!material.skinned)
+Result<void> validateDeformationMaterial(const MaterialDesc& material) {
+	if ((material.declaredFeatureMask & kDeformationFeatureMask) == 0)
 		return {};
 	const PassDesc* forward = material.findForwardPass();
 	if (forward == nullptr)
-		return makeError("skinned material '" + material.name + "' has no forward pass", "eos.material");
+		return makeError("deforming material '" + material.name + "' has no forward pass", "eos.material");
 	for (const PassKind kind : {PassKind::Prepass, PassKind::Shadow}) {
 		const PassDesc* pass = material.findPass(kind);
 		if (pass == nullptr) {
 			return makeError(
-				"skinned material '" + material.name + "' must declare its own prepass and shadow passes",
+				"deforming material '" + material.name + "' must declare its own prepass and shadow passes",
 				"eos.material");
 		}
 		for (const VariantDesc& variant : forward->variants) {
 			if (pass->findVariant(variant.key) == nullptr) {
 				return makeError(
-					"skinned material '" + material.name + "' is missing a prepass or shadow variant", "eos.material");
+					"deforming material '" + material.name + "' is missing a prepass or shadow variant",
+					"eos.material");
 			}
 		}
 	}

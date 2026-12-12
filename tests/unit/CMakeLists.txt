@@ -1,5 +1,6 @@
 eos_add_shader_pack(test_variant_axes
   SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/variant_axes.slang"
+  LEGACY_PASS_SPEC
   PASS_NAME main
   PASS_KIND forward
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")

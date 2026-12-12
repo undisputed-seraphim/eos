@@ -24,6 +24,14 @@ enum class RenderPassType : uint8_t {
 	Edges,
 };
 
+// Resource owner for cache identity. Engine post passes do not belong to a
+// material definition but still use the same dense-id registry.
+enum class PipelineOwner : uint8_t {
+	Material,
+	Output,
+	Edges,
+};
+
 inline constexpr uint32_t kPipelineVertexAttributeLimit = 16;
 
 struct PipelineVertexAttribute {
@@ -51,6 +59,7 @@ struct PipelineDesc {
 	// UINT32_MAX marks an engine-owned pipeline (fallback prepass/shadow, output
 	// or post passes) that no definition owns.
 	uint32_t definition = UINT32_MAX;
+	PipelineOwner owner = PipelineOwner::Material;
 	material::PassKind passKind = material::PassKind::Forward;
 	uint32_t featureMask = 0;
 	RenderPassType renderPass = RenderPassType::Forward;
@@ -75,6 +84,7 @@ BOOST_DESCRIBE_STRUCT(
 	PipelineDesc,
 	(),
 	(definition,
+	 owner,
 	 passKind,
 	 featureMask,
 	 renderPass,

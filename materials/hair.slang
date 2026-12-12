@@ -38,6 +38,8 @@ struct HairMaterial : IMaterial {
         surface.selfShadow = 1.0;
         return surface;
     }
+    static override float3 shadingNormal(Model.Surface surface) { return surface.normal; }
+    static override float receiveShadow(Model.Surface surface) { return surface.receiveShadow; }
     static float alpha(float2 uv) { return albedoTex.Sample(albedoSampler, uv).a * params.baseColor.a; }
     static float alphaCutoff() { return params.alphaCutoff; }
 };

@@ -68,6 +68,9 @@ struct MeshDesc {
 	std::span<const std::array<uint16_t, 4>> weights;
 	std::span<const uint32_t> indices;
 	std::span<const MeshSubmesh> submeshes;
+	// Optional debug name for feature-resolution errors. The handle is always
+	// included as well because names can repeat.
+	std::string_view name;
 };
 
 struct MeshHandle {
@@ -116,6 +119,37 @@ struct ForwardSortKey {
 };
 
 [[nodiscard]] bool forwardSortLess(const ForwardSortKey& a, const ForwardSortKey& b) noexcept;
+
+// One compiled material-pass entry. The owner supplies the material instance.
+struct PassVariantKey {
+	eos::material::PassKind kind = eos::material::PassKind::Forward;
+	uint32_t featureMask = 0;
+
+	[[nodiscard]] friend constexpr bool operator==(const PassVariantKey&, const PassVariantKey&) noexcept = default;
+};
+
+BOOST_DESCRIBE_STRUCT(PassVariantKey, (), (kind, featureMask))
+
+[[nodiscard]] inline size_t hash_value(const PassVariantKey& value) noexcept { return eos::hashDescribe(value); }
+
+struct PipelineRef {
+	uint32_t pipelineId = UINT32_MAX;
+	uint32_t generation = 0;
+
+	[[nodiscard]] constexpr explicit operator bool() const noexcept { return pipelineId != UINT32_MAX; }
+	[[nodiscard]] friend constexpr bool operator==(const PipelineRef&, const PipelineRef&) noexcept = default;
+};
+
+// Resolves required deformation bits and optional material specializations.
+// The caller rejects required bits the definition does not declare.
+[[nodiscard]] uint32_t resolveFeatureMask(uint32_t required, uint32_t declared, uint32_t specializations) noexcept;
+
+// Human-readable bit names for feature-resolution errors.
+[[nodiscard]] std::string featureMaskLabel(uint32_t mask);
+
+// Joints and weights are a paired contract. Kept pure so addMesh validation is
+// testable without a GPU device.
+[[nodiscard]] Result<void> validateMeshDeformationAttributes(bool hasJoints, bool hasWeights);
 
 // One mip level for material texture upload. The data must stay alive for the
 // duration of addMaterial().
@@ -175,10 +209,6 @@ private:
 struct MaterialDesc {
 	// Empty selects the first loaded material definition.
 	std::string definition;
-	// Mesh/material feature bits declared by [eosVariants]. Shading models are
-	// definitions, not bits. M2.7 derives this from mesh and material state; the
-	// explicit override remains for samples and tests.
-	uint32_t featureMask = 0;
 	eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
 	float alphaCutoff = 0.0f;
 	bool doubleSided = false;
@@ -270,7 +300,7 @@ public:
 	Renderer& operator=(const Renderer&) = delete;
 
 	Result<void> initialize(const gpu::Context& context, const RendererConfig& config);
-	Result<void> prepare(wgpu::TextureFormat targetFormat);
+	Result<void> prepare(Scene& scene, wgpu::TextureFormat targetFormat);
 	[[nodiscard]] bool ready(wgpu::TextureFormat targetFormat) const;
 	[[nodiscard]] bool initialized() const noexcept { return device_ != nullptr; }
 
@@ -330,11 +360,13 @@ private:
 	};
 
 	struct Mesh {
+		std::string name;
 		std::array<VertexStream, kVertexStreamCount> streams;
 		wgpu::Buffer indexBuffer;
 		uint32_t indexCount = 0;
 		std::vector<MeshSubmesh> submeshes;
 		eos::math::AABB bounds = eos::math::AABB::empty();
+		uint32_t featureMask = 0;
 	};
 
 	struct TextureResource {
@@ -348,15 +380,8 @@ private:
 		wgpu::Sampler sampler;
 	};
 
-	struct PassRuntime {
-		uint32_t pipelineId = UINT32_MAX;
-		uint32_t generation = 0;
-		wgpu::BindGroup bindGroup;
-	};
-
 	struct MaterialInstance {
 		uint32_t definition = UINT32_MAX;
-		uint32_t featureMask = 0;
 		bool doubleSided = false;
 		bool castShadow = true;
 		bool receiveShadow = true;
@@ -379,7 +404,7 @@ private:
 		wgpu::BindGroup bindGroup;
 		wgpu::BindGroup prepassBindGroup;
 		wgpu::BindGroup shadowBindGroup;
-		std::array<PassRuntime, eos::material::kPassKindCount> passes;
+		FlatMap<PassVariantKey, PipelineRef> passes;
 		std::vector<std::byte> parameters;
 		eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
 		float alphaCutoff = 0.0f;
@@ -388,12 +413,20 @@ private:
 		bool hasOutline = false;
 	};
 
+	struct CompiledVariant {
+		uint32_t featureMask = 0;
+		wgpu::ShaderModule vertex;
+		wgpu::ShaderModule fragment;
+		// Vertex-buffer slot for each physical stream, or -1 when unused.
+		std::array<int8_t, kVertexStreamCount> streamSlots{};
+	};
+
 	struct PassModules {
 		const eos::material::PassDesc* desc = nullptr;
-		std::vector<wgpu::ShaderModule> vertex;
-		std::vector<wgpu::ShaderModule> fragment;
-		// Vertex-buffer slot for each physical stream, or -1 when unused.
-		std::vector<std::array<int8_t, kVertexStreamCount>> streamSlots;
+		// Sorted by feature mask. Keys are sparse; storage is dense.
+		std::vector<CompiledVariant> variants;
+
+		[[nodiscard]] const CompiledVariant* find(uint32_t featureMask) const noexcept;
 	};
 
 	struct MaterialDefinition {
@@ -412,6 +445,7 @@ private:
 		uint32_t material = UINT32_MAX;
 		uint32_t firstInstance = 0;
 		uint32_t instanceCount = 0;
+		uint32_t featureMask = 0;
 	};
 
 	struct ForwardDraw {
@@ -433,22 +467,6 @@ private:
 		[[nodiscard]] friend bool operator==(const SamplerKey&, const SamplerKey&) = default;
 	};
 
-	[[nodiscard]] PipelineDesc materialPipelineDesc(
-		const MaterialInstance& material,
-		eos::material::PassKind passKind,
-		RenderPassType renderPass,
-		const PipelineVertexLayout& vertexLayout,
-		wgpu::TextureFormat colorFormat,
-		wgpu::TextureFormat depthFormat,
-		uint32_t sampleCount,
-		const eos::material::RenderState& state) const noexcept;
-	[[nodiscard]] static uint64_t outputPipelineKey(wgpu::TextureFormat format) noexcept {
-		return (uint64_t{3} << 60) | static_cast<uint64_t>(format);
-	}
-	[[nodiscard]] static uint64_t edgePipelineKey(wgpu::TextureFormat format) noexcept {
-		return (uint64_t{4} << 60) | static_cast<uint64_t>(format);
-	}
-
 	[[nodiscard]] const eos::material::PassDesc* forwardPass(const MaterialDefinition& definition) const noexcept;
 	[[nodiscard]] const eos::material::PassDesc* prepassPass(const MaterialDefinition& definition) const noexcept;
 	[[nodiscard]] uint32_t passIndex(const MaterialDefinition& definition, eos::material::PassKind kind) const noexcept;
@@ -460,19 +478,16 @@ private:
 		return !transparent(material) || material.renderState.depthWrite;
 	}
 
-	Result<void> requestOutputPipeline(wgpu::TextureFormat format);
-	Result<void> requestMaterialPipeline(MaterialInstance& material);
-	Result<void> requestColorPassPipeline(
+	Result<void> requestOutputPipeline(wgpu::TextureFormat format, PipelineRef& out);
+	Result<void> requestEdgePipeline(wgpu::TextureFormat format, PipelineRef& out);
+	Result<PipelineRef> requestPassPipeline(
 		MaterialInstance& material,
 		eos::material::PassKind kind,
-		RenderPassType renderPass,
-		wgpu::TextureFormat colorFormat,
-		wgpu::TextureFormat depthFormat,
-		uint32_t sampleCount);
-	Result<void> requestPrepassPipeline(MaterialInstance& material);
-	Result<void> requestShadowPipeline(MaterialInstance& material);
-	Result<void> requestEdgePipeline(wgpu::TextureFormat format);
-	Result<void> requestAllPipelines(wgpu::TextureFormat format);
+		uint32_t featureMask,
+		std::string_view meshLabel = {});
+	Result<void> prepareScene(Scene& scene, wgpu::TextureFormat format);
+	Result<void> resolvePreparedItems(Scene& scene);
+	Result<void> requestPreparedPipelines();
 	void eraseDefinitionPipelines(uint32_t definition);
 	Result<void> createEngineLayouts();
 	Result<MaterialDefinition> buildDefinition(size_t libraryIndex, const eos::material::MaterialDesc& description);
@@ -505,7 +520,9 @@ private:
 		const Mesh& mesh,
 		const std::array<int8_t, kVertexStreamCount>& streamSlots) const;
 	[[nodiscard]] const std::array<int8_t, kVertexStreamCount>*
-	streamSlotsFor(const MaterialInstance& material, eos::material::PassKind kind) const noexcept;
+	streamSlotsFor(const MaterialInstance& material, eos::material::PassKind kind, uint32_t featureMask) const noexcept;
+	[[nodiscard]] const PipelineRef*
+	pipelineFor(const MaterialInstance& material, eos::material::PassKind kind, uint32_t featureMask) const noexcept;
 	void buildBatches(const Camera& camera);
 	Result<void> updateFrameData(const Scene& scene, const View& view, uint32_t width, uint32_t height);
 	void sortRenderItems(std::span<const RenderItem> items, const Camera& camera);
@@ -555,8 +572,8 @@ private:
 	std::vector<wgpu::ShaderModule> edgeFragmentModules_;
 	std::array<int8_t, kVertexStreamCount> prepassStreamSlots_{};
 	std::array<int8_t, kVertexStreamCount> shadowStreamSlots_{};
-	wgpu::Buffer defaultVertexBuffer_;
-	uint64_t defaultVertexBufferSize_ = 0;
+	std::array<wgpu::Buffer, kVertexStreamCount> defaultVertexBuffers_{};
+	std::array<uint64_t, kVertexStreamCount> defaultVertexBufferSizes_{};
 
 	wgpu::BindGroupLayout viewLayout_;
 	wgpu::BindGroupLayout passLayout_;
@@ -616,8 +633,18 @@ private:
 	eos::render::FrameGraph frameGraph_;
 	std::vector<wgpu::TextureFormat> requestedOutputFormats_;
 
+	struct PreparedRequirement {
+		uint32_t material = UINT32_MAX;
+		PassVariantKey key;
+	};
+
 	std::vector<Mesh> meshes_;
 	std::vector<MaterialInstance> materials_;
+	std::vector<eos::render::RenderItem> preparedItems_;
+	std::vector<PreparedRequirement> preparedRequirements_;
+	wgpu::TextureFormat preparedFormat_ = wgpu::TextureFormat::Undefined;
+	PipelineRef preparedOutput_;
+	PipelineRef preparedEdge_;
 	std::vector<Batch> prepassBatches_;
 	std::vector<ForwardDraw> forwardDraws_;
 	std::vector<Batch> shadowBatches_;

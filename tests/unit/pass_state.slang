@@ -32,6 +32,8 @@ struct PassStateMaterial : IMaterial {
         surface.selfShadow = 1.0;
         return surface;
     }
+    static override float3 shadingNormal(Model.Surface surface) { return surface.normal; }
+    static override float receiveShadow(Model.Surface surface) { return surface.receiveShadow; }
     static float alpha(float2 uv) { return params.baseColor.a; }
     static float alphaCutoff() { return params.alphaCutoff; }
 };
