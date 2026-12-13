@@ -12,22 +12,15 @@
 
 namespace eos::assets {
 
-struct MeshVertex {
-	eos::math::Vec3f position{};
-	eos::math::Vec3f normal{0.0f, 1.0f, 0.0f};
-	eos::math::Vec2f uv{};
-	// xyz: tangent, w: bitangent sign. Zero xyz means derive from UVs.
-	eos::math::Vec4f tangent{0.0f, 0.0f, 0.0f, 1.0f};
-	// Object-space normal used for inverted-hull extrusion. Authored custom
-	// attributes win; the loader computes a welded fallback when absent.
-	eos::math::Vec3f outlineNormal{};
-	bool authoredOutlineNormal = false;
-	bool hasNormal = false;
-	eos::math::Vec4f color{1.0f, 1.0f, 1.0f, 1.0f};
-};
-
 struct Mesh {
-	std::vector<MeshVertex> vertices;
+	std::vector<eos::math::Vec3f> positions;
+	std::vector<eos::math::Vec3f> normals;
+	std::vector<eos::math::Vec4f> tangents;
+	std::vector<eos::math::Vec2f> uvs;
+	std::vector<eos::math::Vec3f> outlineNormals;
+	std::vector<eos::math::Vec4f> colors;
+	bool hasNormals = false;
+	bool authoredOutlineNormals = false;
 	std::vector<uint32_t> indices;
 	eos::math::AABB bounds = eos::math::AABB::empty();
 };

@@ -112,6 +112,34 @@ BOOST_AUTO_TEST_CASE(cascades_use_caster_bounds) {
 	BOOST_CHECK(withBounds.cascades[0].depthScale < without.cascades[0].depthScale);
 }
 
+BOOST_AUTO_TEST_CASE(caster_bounds_outside_cascade_xy_do_not_extend_range) {
+	Camera camera;
+	camera.position = {0.0f, 0.0f, 10.0f};
+	camera.target = {0.0f, 0.0f, 0.0f};
+	camera.fovYRadians = eos::math::radians(45.0f);
+	camera.nearPlane = 0.1f;
+	camera.shadowDistance = 50.0f;
+
+	DirectionalLight light;
+	light.direction = {0.4f, 0.8f, 0.5f};
+	const eos::math::Vec3f lightForward = eos::math::normalize(-light.direction);
+	const eos::math::Vec3f up =
+		std::abs(lightForward.y) > 0.99f ? eos::math::Vec3f{0.0f, 0.0f, 1.0f} : eos::math::Vec3f{0.0f, 1.0f, 0.0f};
+	const eos::math::Vec3f lightSide = eos::math::normalize(eos::math::cross(lightForward, up));
+
+	const eos::render::ShadowCascades without = eos::render::computeShadowCascades(camera, light, 1.0f, 4, 1024);
+	const eos::render::ShadowCascade& cascade = without.cascades[0];
+	const eos::math::Vec3f casterCenter = cascade.center + lightSide * 100.0f + lightForward * (cascade.radius + 10.0f);
+	const eos::math::AABB caster{
+		casterCenter - eos::math::Vec3f{0.5f, 0.5f, 0.5f},
+		casterCenter + eos::math::Vec3f{0.5f, 0.5f, 0.5f},
+	};
+
+	const eos::render::ShadowCascades withBounds =
+		eos::render::computeShadowCascades(camera, light, 1.0f, 4, 1024, std::span<const eos::math::AABB>(&caster, 1));
+	BOOST_CHECK_CLOSE(withBounds.cascades[0].depthScale, without.cascades[0].depthScale, 1.0e-5f);
+}
+
 BOOST_AUTO_TEST_CASE(packed_view_params_fill_every_cascade) {
 	eos::render::Scene scene;
 	scene.camera.position = {0.0f, 1.0f, 6.0f};

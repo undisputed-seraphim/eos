@@ -6,6 +6,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -143,14 +144,79 @@ computeSmoothedNormals(std::span<const eos::math::Vec3f> positions, std::span<co
 	if (positions.empty())
 		return normals;
 
-	const auto keyFor = [](const eos::math::Vec3f& position) {
-		constexpr double scale = 10000.0;
+	eos::math::Vec3f minimum = positions.front();
+	eos::math::Vec3f maximum = positions.front();
+	for (const eos::math::Vec3f& position : positions) {
+		minimum.x = std::min(minimum.x, position.x);
+		minimum.y = std::min(minimum.y, position.y);
+		minimum.z = std::min(minimum.z, position.z);
+		maximum.x = std::max(maximum.x, position.x);
+		maximum.y = std::max(maximum.y, position.y);
+		maximum.z = std::max(maximum.z, position.z);
+	}
+	const float diagonal = eos::math::length(maximum - minimum);
+	const float epsilon = std::max(diagonal * 1.0e-5f, 1.0e-6f);
+	const float inverseEpsilon = 1.0f / epsilon;
+	const float epsilonSquared = epsilon * epsilon;
+
+	std::vector<uint32_t> parent(positions.size());
+	std::vector<uint8_t> rank(positions.size(), 0);
+	std::iota(parent.begin(), parent.end(), 0u);
+	const auto findRoot = [&](uint32_t index) {
+		uint32_t root = index;
+		while (parent[root] != root)
+			root = parent[root];
+		while (parent[index] != index) {
+			const uint32_t next = parent[index];
+			parent[index] = root;
+			index = next;
+		}
+		return root;
+	};
+	const auto unite = [&](uint32_t a, uint32_t b) {
+		a = findRoot(a);
+		b = findRoot(b);
+		if (a == b)
+			return;
+		if (rank[a] < rank[b])
+			std::swap(a, b);
+		parent[b] = a;
+		if (rank[a] == rank[b])
+			++rank[a];
+	};
+
+	const auto cellFor = [inverseEpsilon](const eos::math::Vec3f& position) {
 		return std::array<int64_t, 3>{
-			static_cast<int64_t>(std::llround(static_cast<double>(position.x) * scale)),
-			static_cast<int64_t>(std::llround(static_cast<double>(position.y) * scale)),
-			static_cast<int64_t>(std::llround(static_cast<double>(position.z) * scale)),
+			static_cast<int64_t>(std::floor(static_cast<double>(position.x) * inverseEpsilon)),
+			static_cast<int64_t>(std::floor(static_cast<double>(position.y) * inverseEpsilon)),
+			static_cast<int64_t>(std::floor(static_cast<double>(position.z) * inverseEpsilon)),
 		};
 	};
+	std::map<std::array<int64_t, 3>, std::vector<uint32_t>> cells;
+	for (uint32_t index = 0; index < positions.size(); ++index) {
+		const auto cell = cellFor(positions[index]);
+		bool welded = false;
+		for (int64_t z = -1; z <= 1 && !welded; ++z) {
+			for (int64_t y = -1; y <= 1 && !welded; ++y) {
+				for (int64_t x = -1; x <= 1 && !welded; ++x) {
+					const auto found = cells.find({cell[0] + x, cell[1] + y, cell[2] + z});
+					if (found == cells.end())
+						continue;
+					for (const uint32_t candidate : found->second) {
+						const eos::math::Vec3f delta = positions[index] - positions[candidate];
+						if (eos::math::dot(delta, delta) <= epsilonSquared) {
+							unite(index, candidate);
+							welded = true;
+							break;
+						}
+					}
+				}
+			}
+		}
+		if (!welded)
+			cells[cell].push_back(index);
+	}
+
 	const auto cornerAngle = [](const eos::math::Vec3f& a, const eos::math::Vec3f& b) {
 		const float lengthA = eos::math::length(a);
 		const float lengthB = eos::math::length(b);
@@ -160,7 +226,7 @@ computeSmoothedNormals(std::span<const eos::math::Vec3f> positions, std::span<co
 		return std::acos(std::clamp(cosine, -1.0f, 1.0f));
 	};
 
-	std::map<std::array<int64_t, 3>, eos::math::Vec3f> accumulated;
+	std::map<uint32_t, eos::math::Vec3f> accumulated;
 	const auto addTriangle = [&](uint32_t i0, uint32_t i1, uint32_t i2) {
 		if (i0 >= positions.size() || i1 >= positions.size() || i2 >= positions.size())
 			return;
@@ -174,9 +240,9 @@ computeSmoothedNormals(std::span<const eos::math::Vec3f> positions, std::span<co
 		if (length < 1.0e-8f)
 			return;
 		face = face / length;
-		accumulated[keyFor(p0)] += face * cornerAngle(e01, e02);
-		accumulated[keyFor(p1)] += face * cornerAngle(p0 - p1, p2 - p1);
-		accumulated[keyFor(p2)] += face * cornerAngle(p0 - p2, p1 - p2);
+		accumulated[findRoot(i0)] += face * cornerAngle(e01, e02);
+		accumulated[findRoot(i1)] += face * cornerAngle(p0 - p1, p2 - p1);
+		accumulated[findRoot(i2)] += face * cornerAngle(p0 - p2, p1 - p2);
 	};
 
 	if (indices.empty()) {
@@ -189,7 +255,7 @@ computeSmoothedNormals(std::span<const eos::math::Vec3f> positions, std::span<co
 	}
 
 	for (size_t index = 0; index < positions.size(); ++index) {
-		const auto found = accumulated.find(keyFor(positions[index]));
+		const auto found = accumulated.find(findRoot(static_cast<uint32_t>(index)));
 		if (found == accumulated.end())
 			continue;
 		const float length = eos::math::length(found->second);
@@ -385,7 +451,14 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 			}
 
 			Mesh mesh;
-			mesh.vertices.resize(positions->count);
+			mesh.positions.resize(positions->count);
+			mesh.normals.resize(positions->count);
+			mesh.tangents.resize(positions->count);
+			mesh.uvs.resize(positions->count);
+			mesh.outlineNormals.resize(positions->count);
+			mesh.colors.resize(positions->count);
+			mesh.hasNormals = normals != nullptr;
+			mesh.authoredOutlineNormals = outlineNormals != nullptr;
 			mesh.bounds = eos::math::AABB::empty();
 			for (cgltf_size vertexIndex = 0; vertexIndex < positions->count; ++vertexIndex) {
 				float position[3] = {0.0f, 0.0f, 0.0f};
@@ -413,32 +486,31 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 						return makeError("failed to read a glTF colour accessor", "eos.assets");
 				}
 
-				MeshVertex& vertex = mesh.vertices[vertexIndex];
-				vertex.position = {position[0], position[1], position[2]};
-				vertex.normal = {normal[0], normal[1], normal[2]};
-				vertex.uv = {uv[0], uv[1]};
-				vertex.tangent = {tangent[0], tangent[1], tangent[2], tangent[3]};
-				vertex.outlineNormal = {outlineNormal[0], outlineNormal[1], outlineNormal[2]};
-				vertex.authoredOutlineNormal = outlineNormals != nullptr;
-				vertex.hasNormal = normals != nullptr;
-				vertex.color = {color[0], color[1], color[2], color[3]};
+				mesh.positions[vertexIndex] = {position[0], position[1], position[2]};
+				mesh.normals[vertexIndex] = {normal[0], normal[1], normal[2]};
+				mesh.uvs[vertexIndex] = {uv[0], uv[1]};
+				mesh.tangents[vertexIndex] = {tangent[0], tangent[1], tangent[2], tangent[3]};
+				mesh.outlineNormals[vertexIndex] = {outlineNormal[0], outlineNormal[1], outlineNormal[2]};
+				mesh.colors[vertexIndex] = {color[0], color[1], color[2], color[3]};
 				if (faceNormals != nullptr) {
 					eos::math::Vec3f authoredNormal{faceNormal[0], faceNormal[1], faceNormal[2]};
 					const float normalLength = eos::math::length(authoredNormal);
 					if (normalLength > 1.0e-8f) {
-						vertex.normal = authoredNormal / normalLength;
-						eos::math::Vec3f authoredTangent = {vertex.tangent.x, vertex.tangent.y, vertex.tangent.z};
+						mesh.normals[vertexIndex] = authoredNormal / normalLength;
+						eos::math::Vec3f authoredTangent = {
+							mesh.tangents[vertexIndex].x, mesh.tangents[vertexIndex].y, mesh.tangents[vertexIndex].z};
 						authoredTangent =
-							authoredTangent - vertex.normal * eos::math::dot(authoredTangent, vertex.normal);
+							authoredTangent -
+							mesh.normals[vertexIndex] * eos::math::dot(authoredTangent, mesh.normals[vertexIndex]);
 						const float tangentLength = eos::math::length(authoredTangent);
 						if (tangentLength > 1.0e-8f) {
 							authoredTangent = authoredTangent / tangentLength;
-							vertex.tangent = {
-								authoredTangent.x, authoredTangent.y, authoredTangent.z, vertex.tangent.w};
+							mesh.tangents[vertexIndex] = {
+								authoredTangent.x, authoredTangent.y, authoredTangent.z, mesh.tangents[vertexIndex].w};
 						}
 					}
 				}
-				mesh.bounds = mesh.bounds.merged({vertex.position, vertex.position});
+				mesh.bounds = mesh.bounds.merged({mesh.positions[vertexIndex], mesh.positions[vertexIndex]});
 			}
 
 			if (primitive.indices != nullptr) {
@@ -446,7 +518,7 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 				for (cgltf_size index = 0; index < primitive.indices->count; ++index)
 					mesh.indices[index] = static_cast<uint32_t>(cgltf_accessor_read_index(primitive.indices, index));
 			} else {
-				mesh.indices.resize(mesh.vertices.size());
+				mesh.indices.resize(mesh.positions.size());
 				for (size_t index = 0; index < mesh.indices.size(); ++index)
 					mesh.indices[index] = static_cast<uint32_t>(index);
 			}
@@ -478,8 +550,8 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 		for (const uint32_t meshIndex : group) {
 			const Mesh& mesh = asset.meshes[meshIndex];
 			const uint32_t vertexBase = static_cast<uint32_t>(positions.size());
-			for (uint32_t vertexIndex = 0; vertexIndex < mesh.vertices.size(); ++vertexIndex) {
-				positions.push_back(mesh.vertices[vertexIndex].position);
+			for (uint32_t vertexIndex = 0; vertexIndex < mesh.positions.size(); ++vertexIndex) {
+				positions.push_back(mesh.positions[vertexIndex]);
 				sources.push_back({meshIndex, vertexIndex});
 			}
 			for (const uint32_t index : mesh.indices)
@@ -487,15 +559,16 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 		}
 		const std::vector<eos::math::Vec3f> smoothedNormals = computeSmoothedNormals(positions, indices);
 		for (size_t index = 0; index < sources.size(); ++index) {
-			MeshVertex& vertex = asset.meshes[sources[index].mesh].vertices[sources[index].vertex];
-			if (vertex.authoredOutlineNormal)
+			Mesh& mesh = asset.meshes[sources[index].mesh];
+			const uint32_t vertex = sources[index].vertex;
+			if (mesh.authoredOutlineNormals)
 				continue;
 			eos::math::Vec3f normal = smoothedNormals[index];
 			if (eos::math::length(normal) < 1.0e-8f)
 				continue;
-			if (vertex.hasNormal && eos::math::dot(normal, vertex.normal) < 0.0f)
+			if (mesh.hasNormals && eos::math::dot(normal, mesh.normals[vertex]) < 0.0f)
 				normal = normal * -1.0f;
-			vertex.outlineNormal = normal;
+			mesh.outlineNormals[vertex] = normal;
 		}
 	}
 

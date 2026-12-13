@@ -9,6 +9,16 @@
 
 namespace eos::render {
 
+// Dense screen-space edge group handle. 0 means "no edges"; groups are
+// allocated only when edges are enabled, one group per character in M2.8.
+struct EdgeGroupHandle {
+	uint32_t index = 0;
+	uint32_t generation = 0;
+
+	[[nodiscard]] constexpr explicit operator bool() const noexcept { return index != 0; }
+	[[nodiscard]] friend constexpr bool operator==(const EdgeGroupHandle&, const EdgeGroupHandle&) noexcept = default;
+};
+
 // A renderable may override the material's queue/priority. UINT32_MAX means
 // "use the material value"; any other value is an explicit override.
 struct RenderableDesc {
@@ -17,7 +27,7 @@ struct RenderableDesc {
 	uint32_t queue = UINT32_MAX;
 	uint32_t priority = UINT32_MAX;
 	// 0 means no screen-space edge group.
-	uint32_t edgeGroup = 0;
+	EdgeGroupHandle edgeGroup{};
 	// UINT32_MAX keeps the material's authored stencil reference.
 	uint32_t stencilReference = UINT32_MAX;
 	bool visible = true;
@@ -28,7 +38,7 @@ struct Renderable {
 	uint32_t material = UINT32_MAX;
 	uint32_t queue = UINT32_MAX;
 	uint32_t priority = UINT32_MAX;
-	uint32_t edgeGroup = 0;
+	EdgeGroupHandle edgeGroup{};
 	uint32_t stencilReference = UINT32_MAX;
 	bool visible = true;
 };
@@ -43,7 +53,7 @@ struct RenderItem {
 	uint32_t material = UINT32_MAX;
 	uint32_t queue = UINT32_MAX;
 	uint32_t priority = UINT32_MAX;
-	uint32_t edgeGroup = 0;
+	EdgeGroupHandle edgeGroup{};
 	// UINT32_MAX keeps the material's authored stencil reference.
 	uint32_t stencilReference = UINT32_MAX;
 	// Filled by Renderer::prepare/resolvePreparedItems; callers leave them zero.

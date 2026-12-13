@@ -39,6 +39,26 @@ BOOST_AUTO_TEST_CASE(smoothed_normals_weld_across_duplicated_positions) {
 	BOOST_CHECK((normals[2] == normals[7]));
 }
 
+BOOST_AUTO_TEST_CASE(smoothed_normals_weld_across_quantization_cells) {
+	// These two seam vertices straddle the old fixed 0.1 mm cell boundary while
+	// remaining within the bounds-relative weld epsilon.
+	const std::vector<eos::math::Vec3f> positions = {
+		{0.000049f, 0.0f, 0.0f},
+		{1.0f, 0.0f, 0.0f},
+		{0.0f, 1.0f, 0.0f},
+		{0.000051f, 0.0f, 0.0f},
+		{1.0f, 0.0f, 0.0f},
+		{0.0f, 0.0f, 1.0f},
+	};
+	const std::vector<uint32_t> indices = {0, 1, 2, 3, 4, 5};
+	const std::vector<eos::math::Vec3f> normals = eos::assets::computeSmoothedNormals(positions, indices);
+	BOOST_REQUIRE_EQUAL(normals.size(), positions.size());
+	BOOST_CHECK_CLOSE(normals[0].y, normals[3].y, 0.001f);
+	BOOST_CHECK_CLOSE(normals[0].z, normals[3].z, 0.001f);
+	BOOST_CHECK(std::abs(normals[0].y) > 0.1f);
+	BOOST_CHECK(normals[0].z > 0.1f);
+}
+
 BOOST_AUTO_TEST_CASE(load_damaged_helmet) {
 	const std::string path = std::string(EOS_ASSET_DIR) + "/DamagedHelmet/DamagedHelmet.gltf";
 	std::ifstream file(path, std::ios::binary);
@@ -55,9 +75,9 @@ BOOST_AUTO_TEST_CASE(load_damaged_helmet) {
 	BOOST_CHECK_EQUAL(asset->textures.size(), 5u);
 	BOOST_CHECK_EQUAL(asset->nodes.size(), 1u);
 	BOOST_REQUIRE(!asset->meshes.empty());
-	BOOST_CHECK_GT(asset->meshes[0].vertices.size(), 1000u);
+	BOOST_CHECK_GT(asset->meshes[0].positions.size(), 1000u);
 	BOOST_CHECK_GT(asset->meshes[0].indices.size(), 1000u);
-	BOOST_CHECK_GT(eos::math::length(asset->meshes[0].vertices[0].outlineNormal), 0.5f);
+	BOOST_CHECK_GT(eos::math::length(asset->meshes[0].outlineNormals[0]), 0.5f);
 	BOOST_CHECK(asset->bounds.valid());
 	BOOST_CHECK(asset->materials[0].baseColorTexture != UINT32_MAX);
 	if (asset->materials[0].baseColorTexture < asset->textures.size())
@@ -131,15 +151,15 @@ BOOST_AUTO_TEST_CASE(loads_custom_vertex_attributes) {
 	auto asset = eos::assets::loadGltf(path.string());
 	BOOST_REQUIRE(asset);
 	BOOST_REQUIRE_EQUAL(asset->meshes.size(), 1u);
-	const eos::assets::MeshVertex& vertex = asset->meshes[0].vertices[0];
-	BOOST_CHECK((vertex.normal == eos::math::Vec3f{0.0f, 1.0f, 0.0f}));
-	BOOST_CHECK((vertex.outlineNormal == eos::math::Vec3f{0.0f, 0.0f, 1.0f}));
-	BOOST_CHECK(vertex.authoredOutlineNormal);
-	BOOST_CHECK((vertex.color == eos::math::Vec4f{1.0f, 0.0f, 0.0f, 1.0f}));
+	const eos::assets::Mesh& mesh = asset->meshes[0];
+	BOOST_CHECK((mesh.normals[0] == eos::math::Vec3f{0.0f, 1.0f, 0.0f}));
+	BOOST_CHECK((mesh.outlineNormals[0] == eos::math::Vec3f{0.0f, 0.0f, 1.0f}));
+	BOOST_CHECK(mesh.authoredOutlineNormals);
+	BOOST_CHECK((mesh.colors[0] == eos::math::Vec4f{1.0f, 0.0f, 0.0f, 1.0f}));
 	// The authored tangent (1, 1, 0) is re-orthogonalized against the new normal.
-	BOOST_CHECK_CLOSE(vertex.tangent.x, 1.0f, 0.001f);
-	BOOST_CHECK_SMALL(vertex.tangent.y, 1.0e-4f);
-	BOOST_CHECK_SMALL(vertex.tangent.z, 1.0e-4f);
+	BOOST_CHECK_CLOSE(mesh.tangents[0].x, 1.0f, 0.001f);
+	BOOST_CHECK_SMALL(mesh.tangents[0].y, 1.0e-4f);
+	BOOST_CHECK_SMALL(mesh.tangents[0].z, 1.0e-4f);
 }
 
 BOOST_AUTO_TEST_CASE(rejects_malformed_gltf) {
@@ -229,8 +249,8 @@ BOOST_AUTO_TEST_CASE(loads_authored_tangents) {
 	BOOST_REQUIRE(asset);
 	bool found = false;
 	for (const eos::assets::Mesh& mesh : asset->meshes) {
-		for (const eos::assets::MeshVertex& vertex : mesh.vertices) {
-			if (eos::math::length(vertex.tangent.xyz()) > 1.0e-4f) {
+		for (const eos::math::Vec4f& tangent : mesh.tangents) {
+			if (eos::math::length(tangent.xyz()) > 1.0e-4f) {
 				found = true;
 				break;
 			}

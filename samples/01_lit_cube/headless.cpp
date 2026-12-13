@@ -360,7 +360,7 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "edge group setup failed: %s\n", result.error().message.c_str());
 			return 1;
 		}
-		eos::samples::configureEdgeScene(scene, edgeCubeMesh->index, material->index, first->index, second->index);
+		eos::samples::configureEdgeScene(scene, edgeCubeMesh->index, material->index, *first, *second);
 	} else if (options.eyebrow) {
 		auto quad = eos::samples::makeQuadMesh();
 		auto quadMesh = eos::samples::addSampleMesh(renderer, quad);

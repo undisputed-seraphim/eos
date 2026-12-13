@@ -422,8 +422,7 @@ public:
 					std::fprintf(stderr, "edge group setup failed: %s\n", result.error().message.c_str());
 					return SDL_APP_FAILURE;
 				}
-				eos::samples::configureEdgeScene(
-					scene_, edgeCubeMesh->index, material->index, first->index, second->index);
+				eos::samples::configureEdgeScene(scene_, edgeCubeMesh->index, material->index, *first, *second);
 			} else if (eyebrow) {
 				auto quad = eos::samples::makeQuadMesh();
 				auto quadMesh = eos::samples::addSampleMesh(renderer_, quad);

@@ -723,8 +723,8 @@ void configureEdgeScene(
 	eos::render::Scene& scene,
 	uint32_t mesh,
 	uint32_t material,
-	uint32_t firstGroup,
-	uint32_t secondGroup) {
+	eos::render::EdgeGroupHandle firstGroup,
+	eos::render::EdgeGroupHandle secondGroup) {
 	scene.clear();
 	scene.camera.position = {0.0f, 0.0f, 5.5f};
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
@@ -734,7 +734,7 @@ void configureEdgeScene(
 	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
 	scene.lights.keyLight().illuminance = 100000.0f;
 
-	const auto add = [&](float x, float z, float scale, uint32_t group) {
+	const auto add = [&](float x, float z, float scale, eos::render::EdgeGroupHandle group) {
 		const eos::render::Entity entity = scene.create();
 		scene.transforms().setLocal(
 			entity, eos::math::translationMatrix({x, 0.0f, z}) * eos::math::scaleMatrix({scale, scale, scale}));

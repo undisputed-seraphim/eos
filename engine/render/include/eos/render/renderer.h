@@ -87,15 +87,6 @@ struct MaterialHandle {
 	[[nodiscard]] friend constexpr bool operator==(const MaterialHandle&, const MaterialHandle&) noexcept = default;
 };
 
-// Dense screen-space edge group handle. 0 means "no edges"; groups are
-// allocated only when edges are enabled, one group per character in M2.8.
-struct EdgeGroupHandle {
-	uint32_t index = 0;
-
-	[[nodiscard]] constexpr explicit operator bool() const noexcept { return index != 0; }
-	[[nodiscard]] friend constexpr bool operator==(const EdgeGroupHandle&, const EdgeGroupHandle&) noexcept = default;
-};
-
 // Per-character screen-space edge styling. The edge pass reads these values
 // from its own bind group; group 0 is the reserved "no edges" handle.
 struct EdgeGroupDesc {
@@ -321,6 +312,7 @@ public:
 	// edges"; the post pass reads the group id from the prepass ID target.
 	Result<EdgeGroupHandle> createEdgeGroup();
 	Result<void> configureEdgeGroup(EdgeGroupHandle handle, const EdgeGroupDesc& desc);
+	Result<void> destroyEdgeGroup(EdgeGroupHandle handle);
 
 	// The forward depth-stencil format chosen for this device.
 	[[nodiscard]] wgpu::TextureFormat depthStencilFormat() const noexcept { return depthStencilFormat_; }
@@ -625,8 +617,9 @@ private:
 
 	wgpu::TextureFormat depthStencilFormat_ = wgpu::TextureFormat::Depth32Float;
 	eos::gpu::Capabilities capabilities_;
-	uint32_t edgeGroupCount_ = 0;
 	std::vector<EdgeGroupDesc> edgeGroups_;
+	std::vector<uint32_t> edgeGroupGenerations_;
+	std::vector<uint32_t> freeEdgeGroups_;
 
 	wgpu::TextureView hdrView_;
 	wgpu::BindGroup hdrBindGroup_;

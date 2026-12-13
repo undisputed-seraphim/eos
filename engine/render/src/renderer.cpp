@@ -1979,19 +1979,40 @@ Result<EdgeGroupHandle> Renderer::createEdgeGroup() {
 		return makeError("renderer is not initialized", "eos.render");
 	if (edge_ == nullptr)
 		return makeError("renderer has no edge pass configured", "eos.render");
-	if (edgeGroupCount_ >= kMaxEdgeGroups)
-		return makeError("too many edge groups", "eos.render");
-	++edgeGroupCount_;
-	edgeGroups_.push_back({});
-	return EdgeGroupHandle{edgeGroupCount_};
+	uint32_t index = UINT32_MAX;
+	if (!freeEdgeGroups_.empty()) {
+		index = freeEdgeGroups_.back();
+		freeEdgeGroups_.pop_back();
+		++edgeGroupGenerations_[index];
+		edgeGroups_[index] = {};
+	} else {
+		if (edgeGroups_.size() >= kMaxEdgeGroups)
+			return makeError("too many edge groups", "eos.render");
+		index = static_cast<uint32_t>(edgeGroups_.size());
+		edgeGroups_.push_back({});
+		edgeGroupGenerations_.push_back(1);
+	}
+	return EdgeGroupHandle{index + 1, edgeGroupGenerations_[index]};
 }
 
 Result<void> Renderer::configureEdgeGroup(EdgeGroupHandle handle, const EdgeGroupDesc& desc) {
 	if (!device_)
 		return makeError("renderer is not initialized", "eos.render");
-	if (!handle || handle.index > edgeGroups_.size())
+	if (!handle || handle.index > edgeGroups_.size() || handle.generation != edgeGroupGenerations_[handle.index - 1])
 		return makeError("invalid edge group handle", "eos.render");
 	edgeGroups_[handle.index - 1] = desc;
+	return {};
+}
+
+Result<void> Renderer::destroyEdgeGroup(EdgeGroupHandle handle) {
+	if (!device_)
+		return makeError("renderer is not initialized", "eos.render");
+	if (!handle || handle.index > edgeGroups_.size() || handle.generation != edgeGroupGenerations_[handle.index - 1])
+		return makeError("invalid edge group handle", "eos.render");
+	const uint32_t index = handle.index - 1;
+	edgeGroups_[index] = EdgeGroupDesc{.enabled = false};
+	++edgeGroupGenerations_[index];
+	freeEdgeGroups_.push_back(index);
 	return {};
 }
 
@@ -2705,7 +2726,7 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 		object.model = item.transform;
 		object.normalMatrix = eos::math::normalMatrix4(item.transform);
 		object.id = item.objectId;
-		object.edgeGroup = item.edgeGroup;
+		object.edgeGroup = item.edgeGroup.index;
 		object.characterIndex = 0;
 		object.skinOffset = 0;
 	}
@@ -3427,7 +3448,8 @@ void Renderer::shutdown() {
 	passParamsStride_ = 0;
 	passParamsOffsets_ = {};
 	pipelineRegistry_ = PipelineRegistry{};
-	edgeGroupCount_ = 0;
+	edgeGroupGenerations_.clear();
+	freeEdgeGroups_.clear();
 	outputGroup0Layout_ = {};
 	outputGroup1Layout_ = {};
 	prepassPipelineLayout_ = {};

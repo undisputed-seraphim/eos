@@ -124,8 +124,8 @@ void configureEdgeScene(
 	eos::render::Scene& scene,
 	uint32_t mesh,
 	uint32_t material,
-	uint32_t firstGroup,
-	uint32_t secondGroup);
+	eos::render::EdgeGroupHandle firstGroup,
+	eos::render::EdgeGroupHandle secondGroup);
 
 // Stencil layering test: a large hair quad writes stencil, a small eyebrow quad
 // behind it draws only through the eyebrow pass.

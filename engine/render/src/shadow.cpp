@@ -117,7 +117,7 @@ template <class ReachFn>
 		// centred on the snapped light-space coordinate, so it only ever jumps
 		// by whole texels. The z offset includes any caster reach toward the
 		// light that lies outside the cascade sphere.
-		const float casterReach = std::max(reachFor(center, radius, lightForward), 0.0f);
+		const float casterReach = std::max(reachFor(center, radius, lightForward, lightSide, lightTrueUp), 0.0f);
 		const float eyeOffset = 2.0f * radius + casterReach;
 		const eos::math::Vec3f eye = lightForward * (centerForward - eyeOffset);
 		const eos::math::Mat4f lightView = eos::math::lookAt(eye, eye + lightForward, lightUp);
@@ -153,7 +153,10 @@ ShadowCascades computeShadowCascades(
 		aspect,
 		cascadeCount,
 		mapSize,
-		[casterReach](const eos::math::Vec3f&, float, const eos::math::Vec3f&) { return casterReach; });
+		[casterReach](
+			const eos::math::Vec3f&, float, const eos::math::Vec3f&, const eos::math::Vec3f&, const eos::math::Vec3f&) {
+			return casterReach;
+		});
 }
 
 ShadowCascades computeShadowCascades(
@@ -169,11 +172,30 @@ ShadowCascades computeShadowCascades(
 		aspect,
 		cascadeCount,
 		mapSize,
-		[casterBounds](const eos::math::Vec3f& center, float radius, const eos::math::Vec3f& lightForward) {
+		[casterBounds](
+			const eos::math::Vec3f& center,
+			float radius,
+			const eos::math::Vec3f& lightForward,
+			const eos::math::Vec3f& lightSide,
+			const eos::math::Vec3f& lightTrueUp) {
+			const float centerSide = eos::math::dot(center, lightSide);
+			const float centerUp = eos::math::dot(center, lightTrueUp);
+			const eos::math::Vec3f absSide{std::abs(lightSide.x), std::abs(lightSide.y), std::abs(lightSide.z)};
+			const eos::math::Vec3f absUp{std::abs(lightTrueUp.x), std::abs(lightTrueUp.y), std::abs(lightTrueUp.z)};
 			float reach = 0.0f;
 			for (const eos::math::AABB& bounds : casterBounds) {
 				if (!bounds.valid())
 					continue;
+				const eos::math::Vec3f boundsCenter = (bounds.min + bounds.max) * 0.5f;
+				const eos::math::Vec3f boundsHalf = (bounds.max - bounds.min) * 0.5f;
+				const float sideRadius = eos::math::dot(boundsHalf, absSide);
+				const float upRadius = eos::math::dot(boundsHalf, absUp);
+				const float side = eos::math::dot(boundsCenter, lightSide);
+				const float up = eos::math::dot(boundsCenter, lightTrueUp);
+				if (side + sideRadius < centerSide - radius || side - sideRadius > centerSide + radius ||
+					up + upRadius < centerUp - radius || up - upRadius > centerUp + radius) {
+					continue;
+				}
 				float minAlong = 3.402823466e+38f;
 				for (int corner = 0; corner < 8; ++corner) {
 					const eos::math::Vec3f point{
