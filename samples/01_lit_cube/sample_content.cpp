@@ -749,7 +749,8 @@ void configureEyebrowScene(
 	uint32_t quadMesh,
 	uint32_t hairMaterial,
 	uint32_t eyebrowMaterial,
-	uint32_t secondOccluderMaterial) {
+	uint32_t secondOccluderMaterial,
+	bool deepSameReference) {
 	scene.clear();
 	scene.camera.position = {0.0f, 0.0f, 3.4f};
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
@@ -776,6 +777,15 @@ void configureEyebrowScene(
 	scene.transforms().setLocal(
 		occluder, eos::math::translationMatrix({0.38f, -0.22f, 0.02f}) * eos::math::scaleMatrix({0.55f, 0.42f, 1.0f}));
 	scene.renderables().add(occluder, {.mesh = quadMesh, .material = secondOccluderMaterial, .stencilReference = 3});
+
+	if (deepSameReference) {
+		// A deep occluder that shares the eyebrow's stencil reference. Stencil
+		// alone would let the eyebrow through, so the depth test must block it.
+		const eos::render::Entity deep = scene.create();
+		scene.transforms().setLocal(
+			deep, eos::math::translationMatrix({-0.05f, -0.20f, 0.18f}) * eos::math::scaleMatrix({0.45f, 0.28f, 1.0f}));
+		scene.renderables().add(deep, {.mesh = quadMesh, .material = secondOccluderMaterial, .stencilReference = 2});
+	}
 }
 
 } // namespace eos::samples

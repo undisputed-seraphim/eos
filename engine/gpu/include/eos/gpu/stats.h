@@ -22,6 +22,10 @@ struct FrameStats {
 	uint32_t pipelineBinds = 0;
 	uint32_t bufferWrites = 0;
 	uint64_t bytesUploaded = 0;
+	// CPU-side preparation work for the frame. Requirements are unique
+	// (material, pass, variant) entries, not one per render item.
+	uint32_t preparedItems = 0;
+	uint32_t preparedRequirements = 0;
 
 	void reset() noexcept {
 		passes = 0;
@@ -37,13 +41,15 @@ struct FrameStats {
 		pipelineBinds = 0;
 		bufferWrites = 0;
 		bytesUploaded = 0;
+		preparedItems = 0;
+		preparedRequirements = 0;
 	}
 
 	void log(const char* logger) const {
 		EOS_LOG_INFO(
 			logger,
 			"frame {}: passes={} draws={} instances={} prepass={}/{} forward={}/{} shadow={}/{} "
-			"bindGroups={} pipelineBinds={} bufferWrites={} bytes={}",
+			"bindGroups={} pipelineBinds={} bufferWrites={} bytes={} prepared={}/{}",
 			eos::log::frame(),
 			passes,
 			draws,
@@ -57,7 +63,9 @@ struct FrameStats {
 			bindGroups,
 			pipelineBinds,
 			bufferWrites,
-			bytesUploaded);
+			bytesUploaded,
+			preparedRequirements,
+			preparedItems);
 	}
 };
 

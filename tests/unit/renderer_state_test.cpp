@@ -1,5 +1,10 @@
 #include <boost/test/unit_test.hpp>
 
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "eos/render/renderable.h"
 #include "eos/render/renderer.h"
 
 namespace {
@@ -71,6 +76,53 @@ BOOST_AUTO_TEST_CASE(joints_and_weights_are_a_pair) {
 	BOOST_CHECK(eos::render::validateMeshDeformationAttributes(true, true));
 	BOOST_CHECK(!eos::render::validateMeshDeformationAttributes(true, false));
 	BOOST_CHECK(!eos::render::validateMeshDeformationAttributes(false, true));
+}
+
+BOOST_AUTO_TEST_CASE(stale_edge_group_handles_resolve_to_no_edges) {
+	const std::vector<uint32_t> generations = {3, 1, 1};
+	const eos::render::EdgeGroupHandle stale{1, 1};
+	const eos::render::EdgeGroupHandle live{1, 3};
+	const eos::render::EdgeGroupHandle destroyed{2, 2};
+	const eos::render::EdgeGroupHandle none{};
+	const eos::render::EdgeGroupHandle outOfRange{4, 1};
+	BOOST_CHECK_EQUAL(eos::render::edgeGroupIndex(stale, generations), 0u);
+	BOOST_CHECK_EQUAL(eos::render::edgeGroupIndex(live, generations), 1u);
+	BOOST_CHECK_EQUAL(eos::render::edgeGroupIndex(destroyed, generations), 0u);
+	BOOST_CHECK_EQUAL(eos::render::edgeGroupIndex(none, generations), 0u);
+	BOOST_CHECK_EQUAL(eos::render::edgeGroupIndex(outOfRange, generations), 0u);
+}
+
+BOOST_AUTO_TEST_CASE(material_specializations_follow_the_resolved_parameter_block) {
+	eos::material::MaterialDesc description;
+	eos::material::ParameterDesc alphaCutoff;
+	alphaCutoff.name = "alphaCutoff";
+	alphaCutoff.offset = 0;
+	alphaCutoff.size = 4;
+	alphaCutoff.type = eos::material::ParameterType::Float;
+	eos::material::ParameterDesc receiveShadow;
+	receiveShadow.name = "receiveShadow";
+	receiveShadow.offset = 4;
+	receiveShadow.size = 4;
+	receiveShadow.type = eos::material::ParameterType::Float;
+	description.parameters = {alphaCutoff, receiveShadow};
+
+	std::vector<std::byte> bytes(8, std::byte{0});
+	const auto set = [&](uint32_t offset, float value) { std::memcpy(bytes.data() + offset, &value, sizeof(value)); };
+	set(0, 0.5f);
+	set(4, 0.0f);
+	const uint32_t alpha = eos::material::featureBit(eos::material::Feature::AlphaMask);
+	const uint32_t shadow = eos::material::featureBit(eos::material::Feature::ShadowReceive);
+	BOOST_CHECK_EQUAL(eos::render::resolveMaterialSpecializations(bytes, description, false), alpha);
+	set(4, 1.0f);
+	BOOST_CHECK_EQUAL(eos::render::resolveMaterialSpecializations(bytes, description, false), alpha | shadow);
+	set(0, 0.0f);
+	BOOST_CHECK_EQUAL(eos::render::resolveMaterialSpecializations(bytes, description, false), shadow);
+
+	// Missing parameters fall back to the instance shadow flag, not a cached
+	// alpha-cutoff duplicate.
+	eos::material::MaterialDesc empty;
+	BOOST_CHECK_EQUAL(eos::render::resolveMaterialSpecializations({}, empty, true), shadow);
+	BOOST_CHECK_EQUAL(eos::render::resolveMaterialSpecializations({}, empty, false), 0u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

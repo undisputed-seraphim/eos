@@ -263,6 +263,19 @@ if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
     TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")
 
+  add_test(NAME outline_screen_wide_native
+    COMMAND eos_lit_cube_headless
+      --outline-screen
+      --tonemap 0
+      --width 512
+      --height 288
+      --output "${CMAKE_BINARY_DIR}/tests/outline_screen_wide_native.png"
+      --measure-outline)
+  set_tests_properties(outline_screen_wide_native PROPERTIES
+    LABELS "native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info;VK_ICD_FILENAMES=${EOS_TEST_ICD};VK_DRIVER_FILES=${EOS_TEST_ICD}")
+
   add_test(NAME outline_lit_native
     COMMAND ${CMAKE_COMMAND}
       -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
@@ -291,6 +304,22 @@ if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
       "-DEXTRA=--eyebrow --tonemap 0"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
   set_tests_properties(eyebrow_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME eyebrow_deep_occluder_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/eyebrow_deep_occluder_${EOS_GOLDEN_BACKEND}_256.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/eyebrow_deep_occluder_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -DHEIGHT=256
+      "-DEXTRA=--eyebrow --eyebrow-deep-occluder --tonemap 0"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(eyebrow_deep_occluder_native PROPERTIES
     LABELS "image;native"
     TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")
@@ -381,8 +410,14 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos-imgdiff)
 endif()
 
 # Native-only synthetic scale scene: manager path plus instanced draw stats.
-if(TARGET eos_lit_cube_renderer AND TARGET eos-imgdiff)
+if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
   add_subdirectory(scale_scene)
+endif()
+
+# Native-only feature-variant integration test: per-draw skinning selection,
+# unsupported-material diagnostics and transactional reload rejection.
+if(TARGET eos_lit_cube_content)
+  add_subdirectory(feature_variants)
 endif()
 
 option(EOS_ENABLE_WEB_TESTS "Register the Playwright/Chrome tests against the wasm build" ON)

@@ -13,6 +13,20 @@
 namespace eos::material {
 namespace {
 
+[[nodiscard]] std::string formatFeatureMaskHex(uint32_t mask) {
+	constexpr char kHex[] = "0123456789ABCDEF";
+	std::string text = "0x";
+	bool started = false;
+	for (int shift = 28; shift >= 0; shift -= 4) {
+		const uint32_t digit = (mask >> shift) & 0xF;
+		if (!started && digit == 0 && shift != 0)
+			continue;
+		started = true;
+		text += kHex[digit];
+	}
+	return text;
+}
+
 [[nodiscard]] std::string getString(const boost::json::object& object, std::string_view key) {
 	const boost::json::value* value = object.if_contains(key);
 	if (value == nullptr || !value->is_string())
@@ -386,8 +400,8 @@ Result<Library> Library::fromJson(std::string_view json) {
 						variant.key = static_cast<uint32_t>(getInt(variantObject, "key", 0));
 						if ((variant.key & ~material.declaredFeatureMask) != 0) {
 							return makeError(
-								"material '" + material.name + "' pass '" + pass.name + "' variant 0x" +
-									std::to_string(variant.key) + " uses undeclared feature bits",
+								"material '" + material.name + "' pass '" + pass.name + "' variant " +
+									formatFeatureMaskHex(variant.key) + " uses undeclared feature bits",
 								"eos.material");
 						}
 						if (std::any_of(pass.variants.begin(), pass.variants.end(), [&](const VariantDesc& existing) {
@@ -560,6 +574,27 @@ Result<Library> Library::fromJson(std::string_view json) {
 					override.variant = static_cast<uint32_t>(variantValue->as_int64());
 				}
 				material.overrides.push_back(std::move(override));
+			}
+		}
+
+		for (const PassDesc& pass : material.passes) {
+			if (pass.enableParameter.empty())
+				continue;
+			const auto parameter = std::find_if(
+				material.parameters.begin(), material.parameters.end(), [&](const ParameterDesc& candidate) {
+					return candidate.name == pass.enableParameter;
+				});
+			if (parameter == material.parameters.end()) {
+				return makeError(
+					"material '" + material.name + "' pass '" + pass.name + "' enable parameter '" +
+						pass.enableParameter + "' does not exist",
+					"eos.material");
+			}
+			if (parameter->type != ParameterType::Float || parameter->size < sizeof(float)) {
+				return makeError(
+					"material '" + material.name + "' pass '" + pass.name + "' enable parameter '" +
+						pass.enableParameter + "' must be a float",
+					"eos.material");
 			}
 		}
 

@@ -138,6 +138,14 @@ struct PipelineRef {
 // Human-readable bit names for feature-resolution errors.
 [[nodiscard]] std::string featureMaskLabel(uint32_t mask);
 
+// Derives the optional specialization bits from the final resolved parameter
+// block. This is the single authoritative source used by per-draw resolution;
+// generic parameter setters and convenience setters therefore agree.
+[[nodiscard]] uint32_t resolveMaterialSpecializations(
+	std::span<const std::byte> parameters,
+	const eos::material::MaterialDesc& material,
+	bool receiveShadowFallback) noexcept;
+
 // Joints and weights are a paired contract. Kept pure so addMesh validation is
 // testable without a GPU device.
 [[nodiscard]] Result<void> validateMeshDeformationAttributes(bool hasJoints, bool hasWeights);
@@ -399,7 +407,6 @@ private:
 		FlatMap<PassVariantKey, PipelineRef> passes;
 		std::vector<std::byte> parameters;
 		eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
-		float alphaCutoff = 0.0f;
 		float outlineWidth = 0.0f;
 		std::string outlineEnableParameter;
 		bool hasOutline = false;
@@ -477,7 +484,23 @@ private:
 		MaterialInstance& material,
 		eos::material::PassKind kind,
 		uint32_t featureMask,
-		std::string_view meshLabel = {});
+		const Mesh* mesh = nullptr,
+		uint32_t meshIndex = UINT32_MAX);
+	Result<void> validatePassRequirement(
+		const MaterialDefinition& definition,
+		eos::material::PassKind kind,
+		uint32_t featureMask,
+		const Mesh* mesh,
+		uint32_t meshIndex) const;
+	[[nodiscard]] Result<uint32_t> resolveDrawFeatureMask(
+		const MaterialDefinition& definition,
+		const MaterialInstance& material,
+		uint32_t required,
+		const Mesh* mesh,
+		uint32_t meshIndex) const;
+	[[nodiscard]] std::vector<eos::material::PassKind>
+	requiredPasses(const MaterialDefinition& definition, const MaterialInstance& material) const;
+	[[nodiscard]] static std::string meshDiagnostic(const Mesh* mesh, uint32_t meshIndex);
 	Result<void> prepareScene(Scene& scene, wgpu::TextureFormat format);
 	Result<void> resolvePreparedItems(Scene& scene);
 	Result<void> requestPreparedPipelines();

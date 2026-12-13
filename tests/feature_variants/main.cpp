@@ -1,0 +1,366 @@
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+#include <boost/json.hpp>
+#include <stb_image.h>
+#include <webgpu/webgpu_cpp.h>
+
+#include "capture.h"
+#include "eos/core/log.h"
+#include "eos/gpu/context.h"
+#include "eos/render/renderer.h"
+#include "feature_variants_material.h"
+#include "sample_content.h"
+
+namespace {
+
+constexpr const char* kLogger = "eos.tests.feature_variants";
+constexpr uint32_t kWidth = 256;
+constexpr uint32_t kHeight = 256;
+constexpr wgpu::TextureFormat kColorFormat = wgpu::TextureFormat::RGBA8Unorm;
+
+struct Pixel {
+	uint8_t r = 0;
+	uint8_t g = 0;
+	uint8_t b = 0;
+	uint8_t a = 0;
+};
+
+Pixel sample(const std::vector<uint8_t>& pixels, uint32_t width, uint32_t height, uint32_t x, uint32_t y) {
+	if (pixels.empty() || x >= width || y >= height)
+		return {};
+	const size_t offset = (static_cast<size_t>(y) * width + x) * 4;
+	return {pixels[offset], pixels[offset + 1], pixels[offset + 2], pixels[offset + 3]};
+}
+
+bool waitUntilReady(eos::gpu::Context& context, eos::render::Renderer& renderer) {
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while (!renderer.ready(kColorFormat) && std::chrono::steady_clock::now() < deadline) {
+		context.poll();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return renderer.ready(kColorFormat);
+}
+
+bool capture(eos::gpu::Context& context, const wgpu::Texture& target, std::vector<uint8_t>& png) {
+	bool done = false;
+	eos::samples::captureToPng(
+		context.device(), context.queue(), target, kWidth, kHeight, [&](std::vector<uint8_t> bytes) {
+			png = std::move(bytes);
+			done = true;
+		});
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while (!done && std::chrono::steady_clock::now() < deadline) {
+		context.poll();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return done && !png.empty();
+}
+
+bool decode(const std::vector<uint8_t>& png, std::vector<uint8_t>& pixels) {
+	int width = 0;
+	int height = 0;
+	int channels = 0;
+	unsigned char* data =
+		stbi_load_from_memory(png.data(), static_cast<int>(png.size()), &width, &height, &channels, STBI_rgb_alpha);
+	if (data == nullptr || width != static_cast<int>(kWidth) || height != static_cast<int>(kHeight))
+		return false;
+	pixels.assign(data, data + static_cast<size_t>(width) * height * 4);
+	stbi_image_free(data);
+	return true;
+}
+
+eos::Result<eos::render::MeshHandle>
+makeSkinnedQuad(eos::render::Renderer& renderer, const eos::samples::MeshData& quad) {
+	std::vector<eos::math::Vec3f> positions;
+	std::vector<eos::math::Vec3f> normals;
+	std::vector<eos::math::Vec4f> tangents;
+	std::vector<eos::math::Vec2f> uvs;
+	std::vector<std::array<uint16_t, 4>> joints;
+	std::vector<std::array<uint16_t, 4>> weights;
+	positions.reserve(quad.vertices.size());
+	normals.reserve(quad.vertices.size());
+	tangents.reserve(quad.vertices.size());
+	uvs.reserve(quad.vertices.size());
+	joints.reserve(quad.vertices.size());
+	weights.reserve(quad.vertices.size());
+	for (const eos::render::Vertex& vertex : quad.vertices) {
+		positions.push_back(vertex.position);
+		normals.push_back(vertex.normal);
+		tangents.push_back(vertex.tangent);
+		uvs.push_back(vertex.uv);
+		joints.push_back({0, 0, 0, 0});
+		weights.push_back({65535, 0, 0, 0});
+	}
+	eos::render::MeshDesc desc;
+	desc.positions = positions;
+	desc.normals = normals;
+	desc.tangents = tangents;
+	desc.uvs = uvs;
+	desc.joints = joints;
+	desc.weights = weights;
+	desc.indices = quad.indices;
+	desc.name = "skinned_quad";
+	return renderer.addMesh(desc);
+}
+
+void buildScene(eos::render::Scene& scene, uint32_t staticMesh, uint32_t skinnedMesh, uint32_t material) {
+	scene.clear();
+	scene.camera.position = {0.0f, 0.0f, 3.0f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.camera.fovYRadians = eos::math::radians(45.0f);
+	scene.camera.ev100 = 14.0f;
+	scene.lights.keyLight().direction = {0.0f, 0.0f, -1.0f};
+	scene.lights.keyLight().color = {1.0f, 1.0f, 1.0f};
+	scene.lights.keyLight().illuminance = 100000.0f;
+
+	const auto add = [&](uint32_t mesh, float x) {
+		const eos::render::Entity entity = scene.create();
+		scene.transforms().setLocal(entity, eos::math::translationMatrix({x, 0.0f, 0.0f}));
+		scene.renderables().add(entity, {.mesh = mesh, .material = material});
+	};
+	add(staticMesh, -0.7f);
+	add(skinnedMesh, 0.7f);
+}
+
+std::string withUnconditionalOutline() {
+	boost::json::value document = boost::json::parse(eos::generated::kFeatureVariantsMaterialJson());
+	boost::json::object& material = document.as_object()["materials"].as_array()[0].as_object();
+	boost::json::array& passes = material["passes"].as_array();
+	const boost::json::object& forward = passes[0].as_object();
+	boost::json::object outline;
+	outline["name"] = "outline";
+	outline["kind"] = "outline";
+	outline["renderState"] = forward.at("renderState");
+	boost::json::array variants;
+	variants.push_back(forward.at("variants").as_array()[0]);
+	outline["variants"] = std::move(variants);
+	passes.push_back(std::move(outline));
+	return boost::json::serialize(document);
+}
+
+std::string withoutSkinningVariants() {
+	boost::json::value document = boost::json::parse(eos::generated::kFeatureVariantsMaterialJson());
+	boost::json::object& material = document.as_object()["materials"].as_array()[0].as_object();
+	material["declaredFeatureMask"] = 0;
+	for (boost::json::value& passValue : material["passes"].as_array()) {
+		boost::json::object& pass = passValue.as_object();
+		boost::json::array filtered;
+		for (const boost::json::value& variant : pass["variants"].as_array()) {
+			if (variant.as_object().at("key").as_int64() != 0)
+				continue;
+			filtered.push_back(variant);
+		}
+		pass["variants"] = std::move(filtered);
+	}
+	return boost::json::serialize(document);
+}
+
+} // namespace
+
+int main() {
+	eos::log::initFromEnvironment();
+
+	wgpu::Instance instance = eos::gpu::Context::createInstance("eos-feature-variants");
+	eos::gpu::Context context;
+	context.begin(instance);
+	context.wait();
+	if (!context.ready()) {
+		std::fprintf(
+			stderr, "gpu context failed: %s\n", context.error() ? context.error()->message.c_str() : "unknown error");
+		return 1;
+	}
+
+	wgpu::TextureDescriptor targetDescriptor{};
+	targetDescriptor.label = "feature variant target";
+	targetDescriptor.size = {kWidth, kHeight, 1};
+	targetDescriptor.format = kColorFormat;
+	targetDescriptor.usage = static_cast<wgpu::TextureUsage>(
+		static_cast<uint64_t>(wgpu::TextureUsage::RenderAttachment) |
+		static_cast<uint64_t>(wgpu::TextureUsage::CopySrc));
+	wgpu::Texture target = context.device().CreateTexture(&targetDescriptor);
+	wgpu::TextureView view = target.CreateView();
+
+	const eos::samples::MaterialAssets assets = eos::samples::materialAssets();
+	eos::render::RendererConfig config;
+	for (const eos::samples::MaterialPack& pack : assets.materialPacks)
+		config.materialPacks.push_back({std::string(pack.name), pack.json});
+	config.materialPacks.push_back({"feature_variants", eos::generated::kFeatureVariantsMaterialJson()});
+	config.outputJson = assets.outputJson;
+	config.prepassJson = assets.prepassJson;
+	config.shadowJson = assets.shadowJson;
+
+	eos::render::Renderer renderer;
+	if (auto result = renderer.initialize(context, config); !result) {
+		std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+
+	const eos::samples::MeshData quad = eos::samples::makeQuadMesh();
+	auto staticMesh = eos::samples::addSampleMesh(renderer, quad);
+	if (!staticMesh) {
+		std::fprintf(stderr, "static mesh failed: %s\n", staticMesh.error().message.c_str());
+		return 1;
+	}
+	auto skinnedMesh = makeSkinnedQuad(renderer, quad);
+	if (!skinnedMesh) {
+		std::fprintf(stderr, "skinned mesh failed: %s\n", skinnedMesh.error().message.c_str());
+		return 1;
+	}
+
+	eos::render::MaterialDesc material;
+	material.definition = "feature_variants";
+	auto materialHandle = renderer.addMaterial(material);
+	if (!materialHandle) {
+		std::fprintf(stderr, "material setup failed: %s\n", materialHandle.error().message.c_str());
+		return 1;
+	}
+	const uint32_t materialIndex = materialHandle->index;
+
+	eos::render::Scene scene;
+	buildScene(scene, staticMesh->index, skinnedMesh->index, materialIndex);
+	eos::render::View renderView;
+	renderView.outputTransform = 0;
+
+	if (auto result = renderer.prepare(scene, kColorFormat); !result) {
+		std::fprintf(stderr, "prepare failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	if (!waitUntilReady(context, renderer)) {
+		std::fprintf(stderr, "pipelines did not become ready\n");
+		return 1;
+	}
+	if (auto result = renderer.render(scene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+		std::fprintf(stderr, "render failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	renderer.stats().log(kLogger);
+
+	std::vector<uint8_t> png;
+	if (!capture(context, target, png)) {
+		std::fprintf(stderr, "readback failed\n");
+		return 1;
+	}
+	std::vector<uint8_t> pixels;
+	if (!decode(png, pixels)) {
+		std::fprintf(stderr, "png decode failed\n");
+		return 1;
+	}
+	const Pixel left = sample(pixels, kWidth, kHeight, 56, 128);
+	const Pixel right = sample(pixels, kWidth, kHeight, 200, 128);
+	if (left.b < 150 || left.r > 100 || right.r < 150 || right.b > 100) {
+		std::fprintf(
+			stderr,
+			"variant selection mismatch: left=(%u,%u,%u) right=(%u,%u,%u)\n",
+			left.r,
+			left.g,
+			left.b,
+			right.r,
+			right.g,
+			right.b);
+		return 1;
+	}
+
+	// A joint-bearing mesh must be rejected when the material does not declare
+	// skinning, and the error must identify both the material and the mesh.
+	eos::render::MaterialDesc unsupportedDescription;
+	unsupportedDescription.definition = "lit_unlit";
+	auto unsupportedMaterial = renderer.addMaterial(unsupportedDescription);
+	if (!unsupportedMaterial) {
+		std::fprintf(stderr, "unsupported material setup failed: %s\n", unsupportedMaterial.error().message.c_str());
+		return 1;
+	}
+	eos::render::Scene unsupportedScene;
+	unsupportedScene.camera = scene.camera;
+	unsupportedScene.lights = scene.lights;
+	const eos::render::Entity only = unsupportedScene.create();
+	unsupportedScene.transforms().setLocal(only, eos::math::translationMatrix({0.0f, 0.0f, 0.0f}));
+	unsupportedScene.renderables().add(only, {.mesh = skinnedMesh->index, .material = unsupportedMaterial->index});
+	const auto unsupported = renderer.prepare(unsupportedScene, kColorFormat);
+	const bool mentionsMaterial =
+		!unsupported && (unsupported.error().message.find("lit_unlit") != std::string::npos ||
+						 unsupported.error().message.find("FeatureVariantMaterial") != std::string::npos);
+	if (unsupported || unsupported.error().message.find("skinning") == std::string::npos || !mentionsMaterial ||
+		unsupported.error().message.find("skinned_quad") == std::string::npos) {
+		std::fprintf(
+			stderr,
+			"unsupported skinning mesh was not rejected with material and mesh context: %s\n",
+			unsupported ? "no error" : unsupported.error().message.c_str());
+		return 1;
+	}
+
+	// Restore the drawable scene before testing reload rejection.
+	if (auto result = renderer.prepare(scene, kColorFormat); !result) {
+		std::fprintf(stderr, "scene restore failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	if (!waitUntilReady(context, renderer)) {
+		std::fprintf(stderr, "restored scene did not become ready\n");
+		return 1;
+	}
+
+	// A declared outline pass that lacks the active skinning variant must fail
+	// before the reload commits.
+	{
+		const auto outlineOnly = renderer.reloadMaterialPack(withUnconditionalOutline());
+		const bool mentionsOutline = !outlineOnly && outlineOnly.error().message.find("outline") != std::string::npos;
+		if (outlineOnly || !mentionsOutline ||
+			outlineOnly.error().message.find("missing variant") == std::string::npos) {
+			std::fprintf(
+				stderr,
+				"missing outline variant was not rejected explicitly: %s\n",
+				outlineOnly ? "no error" : outlineOnly.error().message.c_str());
+			return 1;
+		}
+	}
+	if (!renderer.ready(kColorFormat)) {
+		std::fprintf(stderr, "outline reload rejection invalidated the prepared scene\n");
+		return 1;
+	}
+
+	const std::string modified = withoutSkinningVariants();
+	if (auto result = renderer.reloadMaterialPack(modified); result) {
+		std::fprintf(stderr, "reload removing an active skinning variant was accepted\n");
+		return 1;
+	}
+	if (!renderer.ready(kColorFormat)) {
+		std::fprintf(stderr, "reload rejection invalidated the previous prepared scene\n");
+		return 1;
+	}
+	if (auto result = renderer.render(scene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+		std::fprintf(stderr, "render after rejected reload failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	if (!capture(context, target, png) || !decode(png, pixels)) {
+		std::fprintf(stderr, "post-reload readback failed\n");
+		return 1;
+	}
+	const Pixel afterLeft = sample(pixels, kWidth, kHeight, 56, 128);
+	const Pixel afterRight = sample(pixels, kWidth, kHeight, 200, 128);
+	if (afterLeft.b < 150 || afterRight.r < 150) {
+		std::fprintf(
+			stderr,
+			"previous scene did not remain drawable after rejected reload: left=(%u,%u,%u) right=(%u,%u,%u)\n",
+			afterLeft.r,
+			afterLeft.g,
+			afterLeft.b,
+			afterRight.r,
+			afterRight.g,
+			afterRight.b);
+		return 1;
+	}
+
+	if (context.errorCount() != 0) {
+		std::fprintf(stderr, "WebGPU reported %u error(s)\n", context.errorCount());
+		return 1;
+	}
+	std::printf("feature variant integration checks passed\n");
+	return 0;
+}

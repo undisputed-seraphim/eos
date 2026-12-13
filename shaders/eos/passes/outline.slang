@@ -47,7 +47,10 @@
         const float lengthSquared = dot(pixelDirection, pixelDirection);
         if (lengthSquared > 1.0e-8) {
             const float2 direction = pixelDirection * rsqrt(lengthSquared);
-            out.position.xy += direction * width * pass.outline.y * out.position.w;
+            // The direction is unit length in pixel space. Convert it back to
+            // NDC so a screen-space width stays equal in pixels on both axes.
+            const float2 ndcScale = float2(pass.viewport.y * pass.viewport.z, 1.0);
+            out.position.xy += direction * ndcScale * width * pass.outline.y * out.position.w;
         }
     } else {
         // World-space metres. Extrude after the model transform so a scaled

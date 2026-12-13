@@ -32,7 +32,7 @@ static_assert(kEngineGroup3Bindings[0].minBindingSize == sizeof(ObjectData));
 static_assert(sizeof(OutputParams) == 16);
 
 [[nodiscard]] float materialFloatParameter(
-	const std::vector<std::byte>& bytes,
+	std::span<const std::byte> bytes,
 	const eos::material::MaterialDesc& material,
 	std::string_view name,
 	float fallback) noexcept {
@@ -46,6 +46,22 @@ static_assert(sizeof(OutputParams) == 16);
 		return value;
 	}
 	return fallback;
+}
+
+// Specialization-driving parameters have one authoritative source: the final
+// resolved parameter block. The convenience fields on MaterialInstance are only
+// fallbacks for definitions that do not expose the parameter.
+[[nodiscard]] uint32_t materialSpecializations(
+	std::span<const std::byte> bytes,
+	const eos::material::MaterialDesc& material,
+	bool receiveShadowFallback) noexcept {
+	uint32_t mask = 0;
+	if (materialFloatParameter(bytes, material, "alphaCutoff", 0.0f) > 0.0f)
+		mask |= eos::material::featureBit(eos::material::Feature::AlphaMask);
+	const float receive = materialFloatParameter(bytes, material, "receiveShadow", receiveShadowFallback ? 1.0f : 0.0f);
+	if (receive > 0.5f)
+		mask |= eos::material::featureBit(eos::material::Feature::ShadowReceive);
+	return mask;
 }
 
 [[nodiscard]] uint64_t materialUniformSize(const eos::material::MaterialDesc& material) noexcept {
@@ -342,6 +358,13 @@ validatePrepassResources(const eos::material::MaterialDesc& material, const eos:
 
 } // namespace
 
+uint32_t resolveMaterialSpecializations(
+	std::span<const std::byte> bytes,
+	const eos::material::MaterialDesc& material,
+	bool receiveShadowFallback) noexcept {
+	return materialSpecializations(bytes, material, receiveShadowFallback);
+}
+
 ShadowFlags resolveShadowFlags(const eos::material::MaterialDesc& pack, const MaterialDesc& instance) noexcept {
 	return {
 		instance.castShadow.value_or(pack.shadow.cast),
@@ -380,6 +403,20 @@ std::string featureMaskLabel(uint32_t mask) {
 		text = "0x";
 		for (int shift = 28; shift >= 0; shift -= 4)
 			text += kHex[(mask >> shift) & 0xF];
+	}
+	return text;
+}
+
+[[nodiscard]] static std::string featureMaskHex(uint32_t mask) {
+	constexpr char kHex[] = "0123456789ABCDEF";
+	std::string text = "0x";
+	bool started = false;
+	for (int shift = 28; shift >= 0; shift -= 4) {
+		const uint32_t digit = (mask >> shift) & 0xF;
+		if (!started && digit == 0 && shift != 0)
+			continue;
+		started = true;
+		text += kHex[digit];
 	}
 	return text;
 }
@@ -1510,7 +1547,6 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 	material.overrideBlend = desc.overrideBlend;
 	material.blend = desc.overrideBlend ? desc.blend : eos::material::BlendMode::Opaque;
 	material.baseColor = desc.baseColor;
-	material.alphaCutoff = desc.alphaCutoff;
 	material = resolveInstanceState(definition, std::move(material));
 
 	material.uniformSize = materialUniformSize(*definition.desc);
@@ -1540,8 +1576,13 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 		material.hasOutline = outlinePass != nullptr;
 		if (outlinePass != nullptr) {
 			material.outlineEnableParameter = outlinePass->enableParameter;
+			// An omitted enable attribute is an unconditional pass, so treat it
+			// as enabled without inventing a material parameter.
 			material.outlineWidth =
-				materialFloatParameter(material.parameters, *definition.desc, material.outlineEnableParameter, 0.0f);
+				material.outlineEnableParameter.empty()
+					? 1.0f
+					: materialFloatParameter(
+						  material.parameters, *definition.desc, material.outlineEnableParameter, 0.0f);
 		}
 	}
 
@@ -1926,10 +1967,7 @@ Result<void> Renderer::setMaterialBaseColor(MaterialHandle handle, const eos::ma
 }
 
 Result<void> Renderer::setMaterialAlphaCutoff(MaterialHandle handle, float cutoff) {
-	if (auto result = setMaterialParameter(handle, "alphaCutoff", cutoff); !result)
-		return result;
-	materials_[handle.index].alphaCutoff = cutoff;
-	return {};
+	return setMaterialParameter(handle, "alphaCutoff", cutoff);
 }
 
 Result<void> Renderer::setOverride(std::string_view name, double value) {
@@ -2117,27 +2155,122 @@ Result<void> Renderer::requestEdgePipeline(wgpu::TextureFormat format, PipelineR
 	return {};
 }
 
-Result<PipelineRef> Renderer::requestPassPipeline(
-	MaterialInstance& material,
+std::string Renderer::meshDiagnostic(const Mesh* mesh, uint32_t meshIndex) {
+	if (mesh == nullptr || meshIndex == UINT32_MAX)
+		return {};
+	if (!mesh->name.empty())
+		return "'" + mesh->name + "' (#" + std::to_string(meshIndex) + ")";
+	return "#" + std::to_string(meshIndex);
+}
+
+Result<void> Renderer::validatePassRequirement(
+	const MaterialDefinition& definition,
 	eos::material::PassKind kind,
 	uint32_t featureMask,
-	std::string_view meshLabel) {
-	if (material.definition >= definitions_.size())
-		return makeError("material instance has no definition", "eos.render");
-	MaterialDefinition& definition = definitions_[material.definition];
+	const Mesh* mesh,
+	uint32_t meshIndex) const {
 	const uint32_t index = passIndex(definition, kind);
 	const bool declared = index != UINT32_MAX;
 	const bool fallbackPrepass = kind == eos::material::PassKind::Prepass && !declared;
 	const bool fallbackShadow = kind == eos::material::PassKind::Shadow && !declared;
+
+	const std::string meshText = meshDiagnostic(mesh, meshIndex);
+	const std::string prefix = "material '" + definition.name + "'" + (meshText.empty() ? "" : ", mesh " + meshText);
 	if (!declared && !fallbackPrepass && !fallbackShadow)
-		return makeError("material definition has no requested pass", "eos.render");
+		return makeError(prefix + ": material definition has no requested pass", "eos.render");
 	if ((fallbackPrepass || fallbackShadow) && featureMask != 0) {
 		return makeError(
-			"material '" + definition.name + "'" + (meshLabel.empty() ? "" : ", mesh " + std::string(meshLabel)) +
-				", pass '" + (fallbackPrepass ? "prepass" : "shadow") + "': missing variant 0x" +
-				std::to_string(featureMask) + " (" + featureMaskLabel(featureMask) + ")",
+			prefix + ", pass '" + (fallbackPrepass ? "prepass" : "shadow") + "': missing variant " +
+				featureMaskHex(featureMask) + " (" + featureMaskLabel(featureMask) + ")",
 			"eos.render");
 	}
+	if (!declared)
+		return {};
+
+	const eos::material::PassDesc* passDesc = definition.passes[index].desc;
+	if (passDesc == nullptr)
+		return makeError(prefix + ": material pass is missing its description", "eos.render");
+	if (definition.passes[index].find(featureMask) == nullptr) {
+		return makeError(
+			prefix + ", pass '" + passDesc->name + "': missing variant " + featureMaskHex(featureMask) + " (" +
+				featureMaskLabel(featureMask) + ")",
+			"eos.render");
+	}
+	const eos::material::VariantDesc* variant = passDesc->findVariant(featureMask);
+	if (variant == nullptr || variant->vertexEntry.empty() || variant->fragmentEntry.empty())
+		return makeError(prefix + ", pass '" + passDesc->name + "': variant has no entry point names", "eos.render");
+	return {};
+}
+
+Result<uint32_t> Renderer::resolveDrawFeatureMask(
+	const MaterialDefinition& definition,
+	const MaterialInstance& material,
+	uint32_t required,
+	const Mesh* mesh,
+	uint32_t meshIndex) const {
+	const uint32_t declared = definition.desc->declaredFeatureMask;
+	const uint32_t unsupported = required & ~declared;
+	if (unsupported != 0) {
+		const std::string meshText = meshDiagnostic(mesh, meshIndex);
+		return makeError(
+			"material '" + definition.name + "' does not support " + featureMaskLabel(unsupported) +
+				" required by mesh " + (meshText.empty() ? "an unregistered mesh" : meshText) +
+				": required=" + featureMaskHex(required) + ", declared=" + featureMaskHex(declared),
+			"eos.render");
+	}
+	const uint32_t specializations =
+		materialSpecializations(material.parameters, *definition.desc, material.receiveShadow);
+	return resolveFeatureMask(required, declared, specializations);
+}
+
+std::vector<eos::material::PassKind>
+Renderer::requiredPasses(const MaterialDefinition& definition, const MaterialInstance& material) const {
+	std::vector<eos::material::PassKind> passes;
+	passes.push_back(eos::material::PassKind::Forward);
+	if (prepassEligible(material))
+		passes.push_back(eos::material::PassKind::Prepass);
+	if (material.castShadow)
+		passes.push_back(eos::material::PassKind::Shadow);
+	if (material.hasOutline && material.outlineWidth > 0.0f)
+		passes.push_back(eos::material::PassKind::Outline);
+	if (passIndex(definition, eos::material::PassKind::Overlay) != UINT32_MAX)
+		passes.push_back(eos::material::PassKind::Overlay);
+	if (passIndex(definition, eos::material::PassKind::Eyebrow) != UINT32_MAX)
+		passes.push_back(eos::material::PassKind::Eyebrow);
+	return passes;
+}
+
+Result<PipelineRef> Renderer::requestPassPipeline(
+	MaterialInstance& material,
+	eos::material::PassKind kind,
+	uint32_t featureMask,
+	const Mesh* mesh,
+	uint32_t meshIndex) {
+	if (material.definition >= definitions_.size())
+		return makeError("material instance has no definition", "eos.render");
+	MaterialDefinition& definition = definitions_[material.definition];
+
+	// The material instance is the write-through cache. Validate the cached
+	// generation and cache status before rebuilding layouts, bindings and the
+	// canonical pipeline descriptor for every render item.
+	const PassVariantKey key{kind, featureMask};
+	const auto cached = material.passes.find(key);
+	if (cached != material.passes.end() && cached->second) {
+		const PipelineRef ref = cached->second;
+		if (pipelineRegistry_.generation(ref.pipelineId) == ref.generation) {
+			if (pipelines_.get(ref.pipelineId) || pipelines_.pending(ref.pipelineId))
+				return ref;
+			if (pipelines_.failed(ref.pipelineId))
+				return makeError("material pipeline failed to compile", "eos.render");
+		}
+	}
+
+	if (auto result = validatePassRequirement(definition, kind, featureMask, mesh, meshIndex); !result)
+		return makeError(result.error().message, result.error().code);
+
+	const uint32_t index = passIndex(definition, kind);
+	const bool declared = index != UINT32_MAX;
+	const bool fallbackPrepass = kind == eos::material::PassKind::Prepass && !declared;
 
 	const eos::material::PassDesc* passDesc = nullptr;
 	const eos::material::VariantDesc* variant = nullptr;
@@ -2151,13 +2284,6 @@ Result<PipelineRef> Renderer::requestPassPipeline(
 	if (declared) {
 		passDesc = definition.passes[index].desc;
 		compiled = definition.passes[index].find(featureMask);
-		if (compiled == nullptr) {
-			return makeError(
-				"material '" + definition.name + "'" + (meshLabel.empty() ? "" : ", mesh " + std::string(meshLabel)) +
-					", pass '" + passDesc->name + "': missing variant 0x" + std::to_string(featureMask) + " (" +
-					featureMaskLabel(featureMask) + ")",
-				"eos.render");
-		}
 		variant = passDesc->findVariant(featureMask);
 		vertexModule = compiled->vertex;
 		fragmentModule = compiled->fragment;
@@ -2358,64 +2484,42 @@ Result<PipelineRef> Renderer::requestPassPipeline(
 Result<void> Renderer::resolvePreparedItems(Scene& scene) {
 	const std::span<const RenderItem> items = scene.buildRenderItems();
 	preparedItems_.assign(items.begin(), items.end());
+	// Unique requirements per material and pass variant. Every additional render
+	// item that shares a variant only needs the cached reference and a draw.
+	FlatMap<uint32_t, FlatMap<PassVariantKey, PipelineRef>> resolved;
 	for (RenderItem& item : preparedItems_) {
 		if (item.mesh >= meshes_.size() || item.material >= materials_.size())
 			continue;
 		const Mesh& mesh = meshes_[item.mesh];
 		MaterialInstance& material = materials_[item.material];
 		const MaterialDefinition& definition = definitions_[material.definition];
-		const uint32_t required = mesh.featureMask;
-		const uint32_t declared = definition.desc->declaredFeatureMask;
-		const uint32_t unsupported = required & ~declared;
-		std::string meshLabel;
-		if (!mesh.name.empty())
-			meshLabel = "'" + mesh.name + "' (#" + std::to_string(item.mesh) + ")";
-		else
-			meshLabel = "#" + std::to_string(item.mesh);
-		if (unsupported != 0) {
-			return makeError(
-				"material '" + definition.name + "' does not support " + featureMaskLabel(unsupported) +
-					" required by mesh " + meshLabel + ": required=0x" + std::to_string(required) + ", declared=0x" +
-					std::to_string(declared),
-				"eos.render");
-		}
-		uint32_t specializations = 0;
-		if (material.alphaCutoff > 0.0f)
-			specializations |= eos::material::featureBit(eos::material::Feature::AlphaMask);
-		if (material.receiveShadow)
-			specializations |= eos::material::featureBit(eos::material::Feature::ShadowReceive);
-		item.featureMask = resolveFeatureMask(required, declared, specializations);
+		auto featureMask = resolveDrawFeatureMask(definition, material, mesh.featureMask, &mesh, item.mesh);
+		if (!featureMask)
+			return makeError(featureMask.error().message, featureMask.error().code);
+		item.featureMask = *featureMask;
 
+		auto& materialRefs = resolved[item.material];
 		const auto request = [&](eos::material::PassKind kind) -> Result<void> {
-			auto ref = requestPassPipeline(material, kind, item.featureMask, meshLabel);
-			if (!ref)
-				return makeError(ref.error().message, ref.error().code);
-			preparedRequirements_.push_back({item.material, {kind, item.featureMask}});
+			const PassVariantKey key{kind, item.featureMask};
+			PipelineRef ref;
+			const auto found = materialRefs.find(key);
+			if (found != materialRefs.end()) {
+				ref = found->second;
+			} else {
+				auto requested = requestPassPipeline(material, kind, item.featureMask, &mesh, item.mesh);
+				if (!requested)
+					return makeError(requested.error().message, requested.error().code);
+				ref = *requested;
+				materialRefs.emplace(key, ref);
+				preparedRequirements_.push_back({item.material, key});
+			}
 			if (kind == eos::material::PassKind::Forward)
-				item.forwardPipeline = ref->pipelineId;
+				item.forwardPipeline = ref.pipelineId;
 			return {};
 		};
 
-		if (auto result = request(eos::material::PassKind::Forward); !result)
-			return result;
-		if (prepassEligible(material)) {
-			if (auto result = request(eos::material::PassKind::Prepass); !result)
-				return result;
-		}
-		if (material.castShadow) {
-			if (auto result = request(eos::material::PassKind::Shadow); !result)
-				return result;
-		}
-		if (material.hasOutline && material.outlineWidth > 0.0f) {
-			if (auto result = request(eos::material::PassKind::Outline); !result)
-				return result;
-		}
-		if (passIndex(definition, eos::material::PassKind::Overlay) != UINT32_MAX) {
-			if (auto result = request(eos::material::PassKind::Overlay); !result)
-				return result;
-		}
-		if (passIndex(definition, eos::material::PassKind::Eyebrow) != UINT32_MAX) {
-			if (auto result = request(eos::material::PassKind::Eyebrow); !result)
+		for (const eos::material::PassKind kind : requiredPasses(definition, material)) {
+			if (auto result = request(kind); !result)
 				return result;
 		}
 	}
@@ -2446,7 +2550,11 @@ Result<void> Renderer::prepareScene(Scene& scene, wgpu::TextureFormat format) {
 		if (auto result = requestEdgePipeline(wgpu::TextureFormat::RGBA16Float, preparedEdge_); !result)
 			return result;
 	}
-	return resolvePreparedItems(scene);
+	if (auto result = resolvePreparedItems(scene); !result)
+		return result;
+	stats_.preparedItems = static_cast<uint32_t>(preparedItems_.size());
+	stats_.preparedRequirements = static_cast<uint32_t>(preparedRequirements_.size());
+	return {};
 }
 
 Result<void> Renderer::prepare(Scene& scene, wgpu::TextureFormat targetFormat) {
@@ -2726,7 +2834,7 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 		object.model = item.transform;
 		object.normalMatrix = eos::math::normalMatrix4(item.transform);
 		object.id = item.objectId;
-		object.edgeGroup = item.edgeGroup.index;
+		object.edgeGroup = edgeGroupIndex(item.edgeGroup, edgeGroupGenerations_);
 		object.characterIndex = 0;
 		object.skinOffset = 0;
 	}
@@ -3278,14 +3386,14 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 	struct PendingMaterial {
 		size_t index = 0;
 		ShadowFlags shadow;
-		eos::material::RenderState renderState;
-		eos::material::RenderState prepassState;
-		eos::material::RenderState shadowState;
+		MaterialInstance instance;
 		wgpu::BindGroup bindGroup;
 		wgpu::BindGroup prepassBindGroup;
 		wgpu::BindGroup shadowBindGroup;
 	};
 	std::vector<PendingMaterial> pendingMaterials;
+	pendingMaterials.reserve(materials_.size());
+	std::vector<PendingMaterial*> pendingByMaterial(materials_.size(), nullptr);
 	for (size_t materialIndex = 0; materialIndex < materials_.size(); ++materialIndex) {
 		const MaterialInstance& material = materials_[materialIndex];
 		if (material.definition >= definitions_.size())
@@ -3296,32 +3404,6 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 		const eos::material::PassDesc* forward = forwardPass(definition);
 		if (forward == nullptr)
 			return makeError("reloaded material has no forward pass", "eos.render");
-		for (const PreparedRequirement& requirement : preparedRequirements_) {
-			if (requirement.material != materialIndex)
-				continue;
-			const uint32_t index = passIndex(definition, requirement.key.kind);
-			const bool declared = index != UINT32_MAX;
-			if (!declared) {
-				if (requirement.key.kind == eos::material::PassKind::Prepass ||
-					requirement.key.kind == eos::material::PassKind::Shadow) {
-					if (requirement.key.featureMask != 0) {
-						return makeError(
-							"reloaded material '" + definition.name + "' cannot use the shared " +
-								(requirement.key.kind == eos::material::PassKind::Prepass ? "prepass" : "shadow") +
-								" fallback for variant 0x" + std::to_string(requirement.key.featureMask),
-							"eos.render");
-					}
-					continue;
-				}
-				return makeError("reloaded material is missing a prepared pass", "eos.render");
-			}
-			if (definition.passes[index].desc->findVariant(requirement.key.featureMask) == nullptr) {
-				return makeError(
-					"reloaded material '" + definition.name + "' pass '" + definition.passes[index].desc->name +
-						"' is missing variant 0x" + std::to_string(requirement.key.featureMask),
-					"eos.render");
-			}
-		}
 
 		MaterialDesc instanceOverrides;
 		instanceOverrides.castShadow = material.castShadowOverride;
@@ -3340,65 +3422,104 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 		if (!isDefaultStencil(candidate.prepassState.stencil))
 			return makeError("stencil state is forward-only and cannot be used on the prepass", "eos.render");
 
-		PendingMaterial entry;
-		entry.index = materialIndex;
-		entry.shadow = shadowFlags;
-		entry.renderState = candidate.renderState;
-		entry.prepassState = candidate.prepassState;
-		entry.shadowState = candidate.shadowState;
-		if (auto result = buildMaterialBindGroups(
-				definition, candidate, entry.bindGroup, entry.prepassBindGroup, entry.shadowBindGroup);
-			!result) {
-			return makeError(result.error().message, result.error().code);
-		}
-		pendingMaterials.push_back(entry);
-	}
-
-	// All replacement bind groups and states are ready; only now commit the
-	// definition swap so a mid-reload failure leaves the old set intact.
-	for (size_t index : affected)
-		eraseDefinitionPipelines(static_cast<uint32_t>(index));
-	materialLibraries_[libraryIndex] = std::move(newLibrary);
-	for (PendingDefinition& entry : pending)
-		definitions_[entry.index] = std::move(entry.definition);
-
-	for (const PendingMaterial& entry : pendingMaterials) {
-		MaterialInstance& material = materials_[entry.index];
-		material.castShadow = entry.shadow.cast;
-		material.receiveShadow = entry.shadow.receive;
-		material.selfShadow = entry.shadow.self;
-		material.renderState = entry.renderState;
-		material.prepassState = entry.prepassState;
-		material.shadowState = entry.shadowState;
-		material.bindGroup = entry.bindGroup;
-		material.prepassBindGroup = entry.prepassBindGroup;
-		material.shadowBindGroup = entry.shadowBindGroup;
-		material.passes.clear();
-
-		const eos::material::MaterialDesc& description = *definitions_[material.definition].desc;
+		const eos::material::MaterialDesc& description = *definition.desc;
 		const auto writeFlag = [&](std::string_view name, bool value) {
 			const auto found =
 				std::find_if(description.parameters.begin(), description.parameters.end(), [&](const auto& parameter) {
 					return parameter.name == name;
 				});
 			if (found == description.parameters.end() || found->size < sizeof(float) ||
-				static_cast<size_t>(found->offset) + sizeof(float) > material.parameters.size()) {
+				static_cast<size_t>(found->offset) + sizeof(float) > candidate.parameters.size()) {
 				return;
 			}
 			const float floatValue = value ? 1.0f : 0.0f;
-			std::memcpy(material.parameters.data() + found->offset, &floatValue, sizeof(floatValue));
+			std::memcpy(candidate.parameters.data() + found->offset, &floatValue, sizeof(floatValue));
 		};
-		writeFlag("receiveShadow", material.receiveShadow);
-		writeFlag("selfShadow", material.selfShadow);
+		writeFlag("receiveShadow", candidate.receiveShadow);
+		writeFlag("selfShadow", candidate.selfShadow);
 		const eos::material::PassDesc* outlinePass = description.findPass(eos::material::PassKind::Outline);
-		material.hasOutline = outlinePass != nullptr;
-		material.outlineEnableParameter = outlinePass != nullptr ? outlinePass->enableParameter : std::string{};
-		material.outlineWidth =
-			materialFloatParameter(material.parameters, description, material.outlineEnableParameter, 0.0f);
+		candidate.hasOutline = outlinePass != nullptr;
+		candidate.outlineEnableParameter = outlinePass != nullptr ? outlinePass->enableParameter : std::string{};
+		candidate.outlineWidth =
+			candidate.outlineEnableParameter.empty()
+				? (outlinePass != nullptr ? 1.0f : 0.0f)
+				: materialFloatParameter(candidate.parameters, description, candidate.outlineEnableParameter, 0.0f);
+
+		PendingMaterial entry;
+		entry.index = materialIndex;
+		entry.shadow = shadowFlags;
+		entry.instance = std::move(candidate);
+		if (auto result = buildMaterialBindGroups(
+				definition, entry.instance, entry.bindGroup, entry.prepassBindGroup, entry.shadowBindGroup);
+			!result) {
+			return makeError(result.error().message, result.error().code);
+		}
+		pendingMaterials.push_back(std::move(entry));
+		pendingByMaterial[materialIndex] = &pendingMaterials.back();
+	}
+
+	// Resolve the replacement against the same render items and feature rules as
+	// normal preparation. The old prepared set is only a fallback for materials
+	// outside this pack; it must never decide which variants a reload requests.
+	std::vector<PreparedRequirement> nextRequirements;
+	FlatMap<uint32_t, FlatSet<PassVariantKey>> requirementKeys;
+	for (const RenderItem& item : preparedItems_) {
+		if (item.mesh >= meshes_.size() || item.material >= materials_.size())
+			continue;
+		const MaterialInstance& instance = pendingByMaterial[item.material] != nullptr
+											   ? pendingByMaterial[item.material]->instance
+											   : materials_[item.material];
+		if (instance.definition >= definitions_.size())
+			continue;
+		const MaterialDefinition& definition = pendingByIndex[instance.definition] != nullptr
+												   ? *pendingByIndex[instance.definition]
+												   : definitions_[instance.definition];
+		const Mesh& mesh = meshes_[item.mesh];
+		auto featureMask = resolveDrawFeatureMask(definition, instance, mesh.featureMask, &mesh, item.mesh);
+		if (!featureMask)
+			return makeError(featureMask.error().message, featureMask.error().code);
+		for (const eos::material::PassKind kind : requiredPasses(definition, instance)) {
+			if (auto result = validatePassRequirement(definition, kind, *featureMask, &mesh, item.mesh); !result)
+				return makeError(result.error().message, result.error().code);
+			const PassVariantKey key{kind, *featureMask};
+			if (requirementKeys[item.material].insert(key).second)
+				nextRequirements.push_back({item.material, key});
+		}
+	}
+
+	// All replacement bind groups, states and requirements are ready; only now
+	// commit the definition swap so a mid-reload failure leaves the old set
+	// intact.
+	for (size_t index : affected)
+		eraseDefinitionPipelines(static_cast<uint32_t>(index));
+	materialLibraries_[libraryIndex] = std::move(newLibrary);
+	for (PendingDefinition& entry : pending)
+		definitions_[entry.index] = std::move(entry.definition);
+
+	for (PendingMaterial& entry : pendingMaterials) {
+		MaterialInstance& material = materials_[entry.index];
+		material.castShadow = entry.shadow.cast;
+		material.receiveShadow = entry.shadow.receive;
+		material.selfShadow = entry.shadow.self;
+		material.renderState = entry.instance.renderState;
+		material.prepassState = entry.instance.prepassState;
+		material.shadowState = entry.instance.shadowState;
+		material.outlineState = entry.instance.outlineState;
+		material.overlayState = entry.instance.overlayState;
+		material.eyebrowState = entry.instance.eyebrowState;
+		material.hasOutline = entry.instance.hasOutline;
+		material.outlineEnableParameter = std::move(entry.instance.outlineEnableParameter);
+		material.outlineWidth = entry.instance.outlineWidth;
+		material.parameters = std::move(entry.instance.parameters);
+		material.bindGroup = entry.bindGroup;
+		material.prepassBindGroup = entry.prepassBindGroup;
+		material.shadowBindGroup = entry.shadowBindGroup;
+		material.passes.clear();
 
 		if (auto result = uploadMaterialUniform(material); !result)
 			return result;
 	}
+	preparedRequirements_ = std::move(nextRequirements);
 	return requestPreparedPipelines();
 }
 

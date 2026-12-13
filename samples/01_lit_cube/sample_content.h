@@ -134,6 +134,7 @@ void configureEyebrowScene(
 	uint32_t quadMesh,
 	uint32_t hairMaterial,
 	uint32_t eyebrowMaterial,
-	uint32_t secondOccluderMaterial);
+	uint32_t secondOccluderMaterial,
+	bool deepSameReference = false);
 
 } // namespace eos::samples

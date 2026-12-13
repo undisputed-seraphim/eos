@@ -56,11 +56,16 @@ float4 forwardShade<T : IMaterial>(StandardVaryings input, bool isFrontFace) {
     [[vk::location(4)]] float2 uv1 : TEXCOORD1,
     uint instance : SV_InstanceID) {
     StandardVaryings out = transformVertex(position, normal, tangent, uv0, uv1, instance);
-    const float push = max(T.eyebrowDepthPush(), 0.0);
+    // A bounded, depth-only nudge. Keeping the shading position unmodified
+    // avoids changing view-dependent shading, and the cap prevents an authored
+    // value from pushing the eyebrow through the skull or past the camera.
+    const float kMaxEyebrowDepthPush = 0.1;
+    const float push = clamp(T.eyebrowDepthPush(), 0.0, kMaxEyebrowDepthPush);
     const float3 toCamera = view.cameraPosExposure.xyz - out.worldPosition;
     if (push > 0.0 && dot(toCamera, toCamera) > 1.0e-8) {
-        out.worldPosition += normalize(toCamera) * push;
-        out.position = mul(pass.passViewProj, float4(out.worldPosition, 1.0));
+        const float4 pushed = mul(pass.passViewProj, float4(out.worldPosition + normalize(toCamera) * push, 1.0));
+        if (pushed.w > 1.0e-8)
+            out.position.z = pushed.z / pushed.w * out.position.w;
     }
     return out;
 }

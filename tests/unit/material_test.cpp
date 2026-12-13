@@ -830,6 +830,52 @@ BOOST_AUTO_TEST_CASE(requires_skinned_prepass_and_shadow_passes) {
 	BOOST_CHECK(!eos::material::Library::fromJson(undeclaredVariant));
 }
 
+BOOST_AUTO_TEST_CASE(pass_enable_parameter_must_exist_and_be_float) {
+	constexpr std::string_view unknown = R"json({
+  "materials": [{
+    "name": "enable",
+    "passes": [{
+      "name": "outline",
+      "kind": "outline",
+      "enableParameter": "outlineWidth",
+      "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]
+    }]
+  }]
+})json";
+	constexpr std::string_view wrongType = R"json({
+  "materials": [{
+    "name": "enable",
+    "parameters": [{"name": "outlineWidth", "offset": 0, "size": 4, "type": "int"}],
+    "passes": [{
+      "name": "outline",
+      "kind": "outline",
+      "enableParameter": "outlineWidth",
+      "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]
+    }]
+  }]
+})json";
+	constexpr std::string_view valid = R"json({
+  "materials": [{
+    "name": "enable",
+    "parameters": [{"name": "outlineWidth", "offset": 0, "size": 4, "type": "float"}],
+    "passes": [{
+      "name": "outline",
+      "kind": "outline",
+      "enableParameter": "outlineWidth",
+      "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]
+    }, {
+      "name": "main",
+      "kind": "forward",
+      "variants": [{"key": 0, "vertexEntry": "vs", "fragmentEntry": "fs", "vertexWgsl": "", "fragmentWgsl": ""}]
+    }]
+  }]
+})json";
+
+	BOOST_CHECK(!eos::material::Library::fromJson(unknown));
+	BOOST_CHECK(!eos::material::Library::fromJson(wrongType));
+	BOOST_CHECK(eos::material::Library::fromJson(valid));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 } // namespace

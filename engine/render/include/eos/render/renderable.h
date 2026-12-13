@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include "eos/core/handle.h"
@@ -18,6 +19,15 @@ struct EdgeGroupHandle {
 	[[nodiscard]] constexpr explicit operator bool() const noexcept { return index != 0; }
 	[[nodiscard]] friend constexpr bool operator==(const EdgeGroupHandle&, const EdgeGroupHandle&) noexcept = default;
 };
+
+// Resolves a handle to the GPU group index at the point of consumption. A
+// destroyed or stale handle resolves to 0 ("no edges") so a recycled slot can
+// never silently attach another character's edge configuration.
+[[nodiscard]] inline uint32_t edgeGroupIndex(EdgeGroupHandle handle, std::span<const uint32_t> generations) noexcept {
+	if (!handle || handle.index > generations.size())
+		return 0;
+	return handle.generation == generations[handle.index - 1] ? handle.index : 0;
+}
 
 // A renderable may override the material's queue/priority. UINT32_MAX means
 // "use the material value"; any other value is an explicit override.

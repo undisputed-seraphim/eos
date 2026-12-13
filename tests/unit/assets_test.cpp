@@ -59,6 +59,31 @@ BOOST_AUTO_TEST_CASE(smoothed_normals_weld_across_quantization_cells) {
 	BOOST_CHECK(normals[0].z > 0.1f);
 }
 
+BOOST_AUTO_TEST_CASE(smoothed_normals_weld_transitively_independent_of_order) {
+	// A-B and B-C are within the bounds-relative epsilon while A-C is not. The
+	// old first-match search made the equivalence classes depend on vertex
+	// order; the union-find pass must close the chain.
+	const float epsilon = 1.41421356f * 1.0e-5f;
+	const float b = epsilon * 0.75f;
+	const float c = epsilon * 1.5f;
+	const std::vector<eos::math::Vec3f> positions = {
+		{0.0f, 0.0f, 0.0f},
+		{1.0f, 0.0f, 0.0f},
+		{0.0f, 1.0f, 0.0f},
+		{b, 0.0f, 0.0f},
+		{1.0f, 0.0f, 0.0f},
+		{0.0f, 0.0f, 1.0f},
+		{c, 0.0f, 0.0f},
+		{1.0f, 0.0f, 0.0f},
+		{0.0f, 0.0f, 1.0f},
+	};
+	const std::vector<uint32_t> indices = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+	const std::vector<eos::math::Vec3f> normals = eos::assets::computeSmoothedNormals(positions, indices);
+	BOOST_REQUIRE_EQUAL(normals.size(), positions.size());
+	BOOST_CHECK((normals[0] == normals[3]));
+	BOOST_CHECK((normals[0] == normals[6]));
+}
+
 BOOST_AUTO_TEST_CASE(load_damaged_helmet) {
 	const std::string path = std::string(EOS_ASSET_DIR) + "/DamagedHelmet/DamagedHelmet.gltf";
 	std::ifstream file(path, std::ios::binary);

@@ -464,7 +464,10 @@ def pass_enable_parameters(attributes: list[dict]) -> dict[str, str]:
     for arguments in attributes_named(attributes, "eosPassEnable"):
         if len(arguments) < 2:
             raise MatcError("eosPassEnable requires a pass name and a parameter name")
-        result[str(arguments[0])] = str(arguments[1])
+        pass_name = str(arguments[0])
+        if pass_name in result:
+            raise MatcError(f"duplicate eosPassEnable declaration for pass '{pass_name}'")
+        result[pass_name] = str(arguments[1])
     return result
 
 
@@ -853,10 +856,14 @@ def compile_pack(args: argparse.Namespace) -> None:
     if not discovered_specs and not args.legacy_pass_spec:
         raise MatcError("material pack has no eosPass attributes; use --legacy-pass-spec for engine packs")
     specs = discovered_specs if discovered_specs else pass_specs(args)
+    enable_parameters = pass_enable_parameters(block_user_attributes)
+    pass_names = {name for (name, _, _, _) in specs}
+    for pass_name in enable_parameters:
+        if pass_name not in pass_names:
+            raise MatcError(f"eosPassEnable refers to unknown pass '{pass_name}'")
     axes = declared_axes_from_attributes(block_user_attributes)
     declared_feature_mask = sum(1 << VARIANT_BITS[axis] for axis in axes)
     state_overrides = pass_state_overrides(block_user_attributes)
-    enable_parameters = pass_enable_parameters(block_user_attributes)
     shadow_state = shadow_flags_from_attributes(block_user_attributes)
 
     forward_name = next((name for (name, kind, _, _) in specs if kind == "forward"), None)
@@ -949,6 +956,18 @@ def compile_pack(args: argparse.Namespace) -> None:
         if pass_name in enable_parameters:
             pass_entry["enableParameter"] = enable_parameters[pass_name]
         passes.append(pass_entry)
+
+    for pass_name, parameter_name in enable_parameters.items():
+        parameter = next((item for item in parameters if item["name"] == parameter_name), None)
+        if parameter is None:
+            raise MatcError(
+                f"eosPassEnable for pass '{pass_name}' refers to unknown parameter '{parameter_name}'"
+            )
+        if parameter.get("type") != "float" or int(parameter.get("size", 0)) < 4:
+            raise MatcError(
+                f"eosPassEnable for pass '{pass_name}' requires a float parameter, '{parameter_name}' is "
+                f"{parameter.get('type', 'unknown')}"
+            )
 
     if declared_feature_mask & ((1 << VARIANT_BITS["skinning"]) | (1 << VARIANT_BITS["morph"])):
         kinds = {kind for (_, kind, _, _) in specs}

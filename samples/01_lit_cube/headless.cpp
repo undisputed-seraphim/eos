@@ -1,5 +1,7 @@
+#include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -9,6 +11,7 @@
 #include <thread>
 #include <vector>
 
+#include <stb_image.h>
 #include <webgpu/webgpu_cpp.h>
 
 #include "capture.h"
@@ -40,6 +43,8 @@ struct Options {
 	bool outlineLit = false;
 	bool edges = false;
 	bool eyebrow = false;
+	bool eyebrowDeepOccluder = false;
+	bool measureOutline = false;
 	float illuminance = 100000.0f;
 	float ambientFraction = 0.05f;
 	std::string reloadMaterialPath;
@@ -101,6 +106,10 @@ bool parseArgs(int argc, char** argv, Options& options) {
 			options.edges = true;
 		} else if (arg == "--eyebrow") {
 			options.eyebrow = true;
+		} else if (arg == "--eyebrow-deep-occluder") {
+			options.eyebrowDeepOccluder = true;
+		} else if (arg == "--measure-outline") {
+			options.measureOutline = true;
 		} else if (arg == "--illuminance" && i + 1 < argc) {
 			double value = 0.0;
 			if (!parseF64(argv[++i], value) || value < 0.0)
@@ -121,6 +130,85 @@ bool parseArgs(int argc, char** argv, Options& options) {
 	return options.width > 0 && options.height > 0;
 }
 
+[[nodiscard]] bool isOutlinePixel(const uint8_t* pixel) {
+	const int r = pixel[0];
+	const int g = pixel[1];
+	const int b = pixel[2];
+	return r >= 28 && r <= 70 && std::abs(r - g) <= 5 && b <= r + 2;
+}
+
+[[nodiscard]] std::vector<int>
+outlineRunLengths(const uint8_t* pixels, uint32_t width, uint32_t height, int dx, int dy) {
+	std::vector<int> lengths;
+	int run = 0;
+	int x = static_cast<int>(width) / 2;
+	int y = static_cast<int>(height) / 2;
+	// Walk both directions from the centre so the two silhouette crossings are
+	// measured without assuming the object is perfectly centred.
+	const auto walk = [&](int sign) {
+		run = 0;
+		for (int step = 1; step < static_cast<int>(std::max(width, height)); ++step) {
+			const int sx = x + sign * dx * step;
+			const int sy = y + sign * dy * step;
+			if (sx < 0 || sy < 0 || sx >= static_cast<int>(width) || sy >= static_cast<int>(height))
+				break;
+			const size_t offset = (static_cast<size_t>(sy) * width + static_cast<uint32_t>(sx)) * 4;
+			if (isOutlinePixel(pixels + offset)) {
+				++run;
+			} else if (run > 0) {
+				lengths.push_back(run);
+				run = 0;
+			}
+		}
+		if (run > 0)
+			lengths.push_back(run);
+	};
+	walk(1);
+	walk(-1);
+	return lengths;
+}
+
+[[nodiscard]] float averageRun(const std::vector<int>& lengths) {
+	if (lengths.empty())
+		return 0.0f;
+	int sum = 0;
+	for (const int length : lengths)
+		sum += length;
+	return static_cast<float>(sum) / static_cast<float>(lengths.size());
+}
+
+[[nodiscard]] bool checkOutlineMetrics(const std::vector<uint8_t>& png, uint32_t width, uint32_t height) {
+	int decodedWidth = 0;
+	int decodedHeight = 0;
+	int channels = 0;
+	unsigned char* pixels =
+		stbi_load_from_memory(png.data(), static_cast<int>(png.size()), &decodedWidth, &decodedHeight, &channels, 4);
+	if (pixels == nullptr || decodedWidth != static_cast<int>(width) || decodedHeight != static_cast<int>(height)) {
+		std::fprintf(stderr, "outline metrics: PNG decode failed\n");
+		if (pixels != nullptr)
+			stbi_image_free(pixels);
+		return false;
+	}
+
+	const float expected = 0.018f * static_cast<float>(height) * 0.5f;
+	const float horizontal = averageRun(outlineRunLengths(pixels, width, height, 1, 0));
+	const float vertical = averageRun(outlineRunLengths(pixels, width, height, 0, 1));
+	// Unit-step diagonal samples are sqrt(2) pixels apart.
+	const float diagonal = averageRun(outlineRunLengths(pixels, width, height, 1, 1)) * 1.41421356f;
+	stbi_image_free(pixels);
+
+	const bool ok = std::abs(horizontal - expected) <= 2.0f && std::abs(vertical - expected) <= 2.0f &&
+					std::abs(diagonal - expected) <= 2.0f && std::abs(horizontal - vertical) <= 1.5f;
+	std::printf(
+		"outline metrics: horizontal=%.2f vertical=%.2f diagonal=%.2f expected=%.2f%s\n",
+		horizontal,
+		vertical,
+		diagonal,
+		expected,
+		ok ? "" : " (mismatch)");
+	return ok;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -132,6 +220,7 @@ int main(int argc, char** argv) {
 			"[--variant N] [--tonemap N] [--gain F] [--multi-material] "
 			"[--multi-definition] [--mtoon-cards] [--mtoon-normalized] [--shadows] "
 			"[--shadows-low] [--outline-world] [--outline-screen] [--outline-lit] [--edges] [--eyebrow] "
+			"[--eyebrow-deep-occluder] [--measure-outline] "
 			"[--illuminance F] [--ambient-fraction F] [--reload-material-path FILE]\n");
 		return 2;
 	}
@@ -393,7 +482,12 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 		eos::samples::configureEyebrowScene(
-			scene, quadMesh->index, hairMaterial->index, eyebrowMaterial->index, occluderMaterial->index);
+			scene,
+			quadMesh->index,
+			hairMaterial->index,
+			eyebrowMaterial->index,
+			occluderMaterial->index,
+			options.eyebrowDeepOccluder);
 	} else if (options.mtoonCards) {
 		auto sphere = eos::samples::makeSphereMesh();
 		auto sphereMesh = renderer.addMesh(sphere.vertices, sphere.indices);
@@ -627,5 +721,7 @@ int main(int argc, char** argv) {
 		options.output.data(),
 		options.width,
 		options.height);
+	if (options.measureOutline && !checkOutlineMetrics(png, options.width, options.height))
+		return 1;
 	return 0;
 }

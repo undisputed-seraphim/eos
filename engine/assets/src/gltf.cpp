@@ -195,26 +195,24 @@ computeSmoothedNormals(std::span<const eos::math::Vec3f> positions, std::span<co
 	std::map<std::array<int64_t, 3>, std::vector<uint32_t>> cells;
 	for (uint32_t index = 0; index < positions.size(); ++index) {
 		const auto cell = cellFor(positions[index]);
-		bool welded = false;
-		for (int64_t z = -1; z <= 1 && !welded; ++z) {
-			for (int64_t y = -1; y <= 1 && !welded; ++y) {
-				for (int64_t x = -1; x <= 1 && !welded; ++x) {
+		// Insert every vertex and union all nearby candidates. Stopping at the
+		// first match would make the equivalence classes depend on vertex order:
+		// A-B and B-C can be within epsilon while A-C is not.
+		for (int64_t z = -1; z <= 1; ++z) {
+			for (int64_t y = -1; y <= 1; ++y) {
+				for (int64_t x = -1; x <= 1; ++x) {
 					const auto found = cells.find({cell[0] + x, cell[1] + y, cell[2] + z});
 					if (found == cells.end())
 						continue;
 					for (const uint32_t candidate : found->second) {
 						const eos::math::Vec3f delta = positions[index] - positions[candidate];
-						if (eos::math::dot(delta, delta) <= epsilonSquared) {
+						if (eos::math::dot(delta, delta) <= epsilonSquared)
 							unite(index, candidate);
-							welded = true;
-							break;
-						}
 					}
 				}
 			}
 		}
-		if (!welded)
-			cells[cell].push_back(index);
+		cells[cell].push_back(index);
 	}
 
 	const auto cornerAngle = [](const eos::math::Vec3f& a, const eos::math::Vec3f& b) {

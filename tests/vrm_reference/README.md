@@ -37,8 +37,9 @@ Checked against the pinned `@pixiv/three-vrm-materials-mtoon` 3.6.1 source:
 - Screen-coordinate outlines offset along the regular vertex normal in object
   space by `width * worldNormalLength / projection[1][1] * -viewZ`. The resulting
   NDC offset magnitude is `width`; eos uses the same NDC width unit.
-- eos normalizes the clipped direction in pixel space so diagonal normals keep
-  the same width on non-square viewports.
+- eos normalizes the clipped direction in pixel space and converts it back to
+  NDC so horizontal, vertical and diagonal widths match on non-square
+  viewports. The 16:9 `outline_screen_wide_native` test measures all three.
 - three-vrm extrudes along the regular vertex normal. eos defaults to the
   CPU-welded smoothed outline normal and exposes `outlineNormalSource = 1` for
   VRM conformance.

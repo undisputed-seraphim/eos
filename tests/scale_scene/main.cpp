@@ -89,14 +89,18 @@ bool checkStats(const eos::gpu::FrameStats& stats, uint32_t itemCount) {
 	const uint32_t expectedInstances = itemCount * 2; // prepass and forward
 	// The whole grid shares one mesh and one material, so each pass must
 	// collapse to a single instanced draw rather than fragmenting per item.
+	// Preparation must collapse to a handful of unique requirements. The old
+	// per-item preparation path would store one requirement per render item.
 	const bool ok = stats.passes == 3 && stats.draws == 3 && stats.instances == expectedInstances &&
 					stats.prepassDraws == 1 && stats.forwardDraws == 1 && stats.prepassInstances == itemCount &&
-					stats.forwardInstances == itemCount && stats.bindGroups == 8 && stats.pipelineBinds == 3;
+					stats.forwardInstances == itemCount && stats.shadowDraws == 4 &&
+					stats.shadowInstances == itemCount * 4 && stats.bindGroups == 20 && stats.pipelineBinds == 7 &&
+					stats.preparedItems == itemCount && stats.preparedRequirements <= 8;
 	if (!ok) {
 		std::fprintf(
 			stderr,
 			"scale stats mismatch: passes=%u draws=%u instances=%u (expected %u) prepass=%u/%u "
-			"forward=%u/%u bindGroups=%u pipelineBinds=%u\n",
+			"forward=%u/%u shadow=%u/%u bindGroups=%u pipelineBinds=%u prepared=%u/%u\n",
 			stats.passes,
 			stats.draws,
 			stats.instances,
@@ -105,8 +109,12 @@ bool checkStats(const eos::gpu::FrameStats& stats, uint32_t itemCount) {
 			stats.prepassInstances,
 			stats.forwardDraws,
 			stats.forwardInstances,
+			stats.shadowDraws,
+			stats.shadowInstances,
 			stats.bindGroups,
-			stats.pipelineBinds);
+			stats.pipelineBinds,
+			stats.preparedRequirements,
+			stats.preparedItems);
 	}
 	return ok;
 }
