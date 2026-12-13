@@ -411,13 +411,13 @@ public:
 					return SDL_APP_FAILURE;
 				}
 				if (auto result = renderer_.configureEdgeGroup(
-						*first, {.color = {0.95f, 0.20f, 0.12f, 1.0f}, .width = 1.0f, .threshold = 0.015f});
+						*first, {.color = {0.95f, 0.20f, 0.12f, 1.0f}, .width = 0.0078125f, .threshold = 0.015f});
 					!result) {
 					std::fprintf(stderr, "edge group setup failed: %s\n", result.error().message.c_str());
 					return SDL_APP_FAILURE;
 				}
 				if (auto result = renderer_.configureEdgeGroup(
-						*second, {.color = {0.10f, 0.75f, 0.95f, 1.0f}, .width = 1.0f, .threshold = 0.015f});
+						*second, {.color = {0.10f, 0.75f, 0.95f, 1.0f}, .width = 0.0078125f, .threshold = 0.015f});
 					!result) {
 					std::fprintf(stderr, "edge group setup failed: %s\n", result.error().message.c_str());
 					return SDL_APP_FAILURE;

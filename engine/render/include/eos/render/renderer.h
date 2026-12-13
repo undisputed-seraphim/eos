@@ -21,6 +21,7 @@
 #include "eos/gpu/stats.h"
 #include "eos/gpu/upload_ring.h"
 #include "eos/material/package.h"
+#include "eos/render/frame_data.h"
 #include "eos/render/frame_graph.h"
 #include "eos/render/pipeline_desc.h"
 #include "eos/render/scene.h"
@@ -88,10 +89,12 @@ struct MaterialHandle {
 };
 
 // Per-character screen-space edge styling. The edge pass reads these values
-// from its own bind group; group 0 is the reserved "no edges" handle.
+// from its own storage buffer; group 0 is the reserved "no edges" handle.
 struct EdgeGroupDesc {
 	eos::math::Vec4f color{0.0f, 0.0f, 0.0f, 1.0f};
-	float width = 1.0f;
+	// Width in NDC units, matching screen-space outlines. One NDC unit spans
+	// half the viewport height, so the edge stays resolution-relative.
+	float width = 0.01f;
 	float threshold = 0.02f;
 	bool enabled = true;
 };
@@ -558,6 +561,7 @@ private:
 	void renderOutput(PassContext& context, TextureHandle target, const wgpu::RenderPipeline& pipeline);
 	Result<void>
 	ensureEdgeBindGroup(const wgpu::TextureView& depth, const wgpu::TextureView& normal, const wgpu::TextureView& id);
+	Result<void> ensureEdgeGroupBuffer(uint32_t count);
 
 	wgpu::Device device_;
 	wgpu::Queue queue_;
@@ -611,6 +615,9 @@ private:
 	wgpu::Buffer objectBuffer_;
 	wgpu::Buffer outputBuffer_;
 	wgpu::Buffer edgeParamsBuffer_;
+	wgpu::Buffer edgeGroupBuffer_;
+	uint32_t edgeGroupCapacity_ = 0;
+	std::vector<EdgeGroupParams> edgeGroupData_;
 	wgpu::Buffer passParamsBuffer_;
 	wgpu::BindGroup passParamsBindGroup_;
 	uint32_t passParamsStride_ = 0;

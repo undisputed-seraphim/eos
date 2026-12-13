@@ -196,6 +196,7 @@ int main() {
 	config.outputJson = assets.outputJson;
 	config.prepassJson = assets.prepassJson;
 	config.shadowJson = assets.shadowJson;
+	config.edgeJson = assets.edgeJson;
 
 	eos::render::Renderer renderer;
 	if (auto result = renderer.initialize(context, config); !result) {
@@ -354,6 +355,46 @@ int main() {
 			afterRight.r,
 			afterRight.g,
 			afterRight.b);
+		return 1;
+	}
+
+	// More than 64 groups exercise the growable storage table rather than a
+	// fixed uniform array. Only the last group is used by the two quads.
+	std::vector<eos::render::EdgeGroupHandle> edgeGroups;
+	for (uint32_t index = 0; index < 80; ++index) {
+		auto group = renderer.createEdgeGroup();
+		if (!group) {
+			std::fprintf(stderr, "edge group %u allocation failed: %s\n", index, group.error().message.c_str());
+			return 1;
+		}
+		edgeGroups.push_back(*group);
+	}
+	if (auto result = renderer.configureEdgeGroup(
+			edgeGroups.back(), {.color = {0.95f, 0.20f, 0.12f, 1.0f}, .width = 0.0078125f, .threshold = 0.015f});
+		!result) {
+		std::fprintf(stderr, "edge group configuration failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	eos::render::Scene edgeScene;
+	edgeScene.camera = scene.camera;
+	edgeScene.lights = scene.lights;
+	const auto addEdgeQuad = [&](uint32_t mesh, float x) {
+		const eos::render::Entity entity = edgeScene.create();
+		edgeScene.transforms().setLocal(entity, eos::math::translationMatrix({x, 0.0f, 0.0f}));
+		edgeScene.renderables().add(entity, {.mesh = mesh, .material = materialIndex, .edgeGroup = edgeGroups.back()});
+	};
+	addEdgeQuad(staticMesh->index, -0.7f);
+	addEdgeQuad(skinnedMesh->index, 0.7f);
+	if (auto result = renderer.prepare(edgeScene, kColorFormat); !result) {
+		std::fprintf(stderr, "edge scene prepare failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	if (!waitUntilReady(context, renderer)) {
+		std::fprintf(stderr, "edge scene did not become ready\n");
+		return 1;
+	}
+	if (auto result = renderer.render(edgeScene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+		std::fprintf(stderr, "edge scene render failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
 

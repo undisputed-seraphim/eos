@@ -7,7 +7,8 @@
 // HDR image. The edge group table lives in this pass' own bind group.
 struct EdgeGroupParams {
     float4 color;
-    // x: enabled, y: width in pixels, z: depth/normal threshold, w: unused.
+    // x: enabled, y: width in NDC units (same scale as screen outlines),
+    // z: depth/normal threshold, w: unused.
     float4 settings;
 };
 
@@ -16,13 +17,14 @@ struct EdgeParams {
     float4 viewport;
     uint groupCount;
     uint3 pad;
-    EdgeGroupParams groups[64];
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<EdgeParams> edgeParams;
 [[vk::binding(1, 0)]] [eosDepthTexture] DepthTexture2D depthTex;
 [[vk::binding(2, 0)]] Texture2D<float4> normalTex;
 [[vk::binding(3, 0)]] Texture2D<uint> idTex;
+// Growable group table; group 0 is reserved for "no edges".
+[[vk::binding(4, 0)]] StructuredBuffer<EdgeGroupParams> edgeGroups;
 
 struct VSOut {
     float4 position : SV_Position;
@@ -89,11 +91,10 @@ float normalSobel(int2 center) {
     return sqrt(dot(gx, gx) + dot(gy, gy));
 }
 
-float edgeThreshold(int2 center) {
-    const uint id = idAt(center);
+float edgeThreshold(uint group) {
     float threshold = 0.02;
-    if (id > 0 && id <= edgeParams.groupCount)
-        threshold = edgeParams.groups[id - 1].settings.z;
+    if (group > 0 && group <= edgeParams.groupCount)
+        threshold = edgeGroups[group - 1].settings.z;
     return max(threshold, 1.0e-4);
 }
 
@@ -128,33 +129,45 @@ float4 fsMain(VSOut input) : SV_Target {
         return float4(0.0, 0.0, 0.0, 0.0);
     }
 
+    // Disabled groups are usually entire characters. Skip their interior before
+    // paying for the Sobel taps; a different neighbouring group still falls
+    // through so the nearest-side rule can decide the boundary.
+    if (centerId > 0 && centerId <= edgeParams.groupCount && edgeGroups[centerId - 1].settings.x < 0.5) {
+        const uint right = idAt(center + int2(1, 0));
+        const uint left = idAt(center + int2(-1, 0));
+        const uint top = idAt(center + int2(0, 1));
+        const uint bottom = idAt(center + int2(0, -1));
+        const bool unchanged = (right == centerId || right == 0) && (left == centerId || left == 0) &&
+                               (top == centerId || top == 0) && (bottom == centerId || bottom == 0);
+        if (unchanged)
+            return float4(0.0, 0.0, 0.0, 0.0);
+    }
+
     const bool idBoundary = centerId != idAt(center + int2(1, 0)) || centerId != idAt(center + int2(-1, 0)) ||
                             centerId != idAt(center + int2(0, 1)) || centerId != idAt(center + int2(0, -1));
-    const float threshold = edgeThreshold(center);
-    const float strength = max(depthSobel(center), normalSobel(center));
-    bool edge = idBoundary || strength > threshold;
     const uint group = nearerGroup(center, 1);
-    const uint widthGroup = group > 0 && group <= edgeParams.groupCount ? group - 1 : 0;
-
-    // Widen the detectable band up to the requested pixel width. Sampling the
-    // four cardinal neighbours at each radius grows the edge outward from the
-    // nearer side instead of relying on a blur.
-    const int width = clamp(int(edgeParams.groups[widthGroup].settings.y + 0.5), 1, 4);
-    [unroll]
-    for (int radius = 2; radius <= 4; ++radius) {
-        if (radius > width)
-            break;
-        edge = edge || idAt(center + int2(radius, 0)) != centerId ||
-               idAt(center + int2(-radius, 0)) != centerId || idAt(center + int2(0, radius)) != centerId ||
-               idAt(center + int2(0, -radius)) != centerId;
-    }
-    if (!edge)
-        return float4(0.0, 0.0, 0.0, 0.0);
-
     if (group == 0 || group > edgeParams.groupCount)
         return float4(0.0, 0.0, 0.0, 0.0);
-    const EdgeGroupParams params = edgeParams.groups[group - 1];
+    const EdgeGroupParams params = edgeGroups[group - 1];
     if (params.settings.x < 0.5)
+        return float4(0.0, 0.0, 0.0, 0.0);
+
+    const float threshold = edgeThreshold(group);
+    bool edge = idBoundary || max(depthSobel(center), normalSobel(center)) > threshold;
+
+    // Width is a screen-height fraction in NDC units, like screen outlines. The
+    // same dilation applies to silhouettes (id boundaries) and creases
+    // (depth/normal discontinuities).
+    const int width = clamp(int(edgeParams.viewport.y * 0.5 * params.settings.y + 0.5), 1, 16);
+    for (int radius = 2; radius <= width && !edge; ++radius) {
+        const int2 offsets[4] = {int2(radius, 0), int2(-radius, 0), int2(0, radius), int2(0, -radius)};
+        [unroll]
+        for (int index = 0; index < 4; ++index) {
+            const int2 sample = center + offsets[index];
+            edge = edge || idAt(sample) != centerId || max(depthSobel(sample), normalSobel(sample)) > threshold;
+        }
+    }
+    if (!edge)
         return float4(0.0, 0.0, 0.0, 0.0);
 
     return float4(params.color.rgb, saturate(params.color.a));

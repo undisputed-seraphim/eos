@@ -829,6 +829,13 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		if (!edgeParams)
 			return makeError(edgeParams.error().message, edgeParams.error().code);
 		edgeParamsBuffer_ = *edgeParams;
+
+		auto edgeGroups = createBuffer(
+			device_, sizeof(EdgeGroupParams), wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst, "edge groups");
+		if (!edgeGroups)
+			return makeError(edgeGroups.error().message, edgeGroups.error().code);
+		edgeGroupBuffer_ = *edgeGroups;
+		edgeGroupCapacity_ = 1;
 	}
 
 	if (auto result = ensureObjectBuffer(1); !result)
@@ -2024,8 +2031,6 @@ Result<EdgeGroupHandle> Renderer::createEdgeGroup() {
 		++edgeGroupGenerations_[index];
 		edgeGroups_[index] = {};
 	} else {
-		if (edgeGroups_.size() >= kMaxEdgeGroups)
-			return makeError("too many edge groups", "eos.render");
 		index = static_cast<uint32_t>(edgeGroups_.size());
 		edgeGroups_.push_back({});
 		edgeGroupGenerations_.push_back(1);
@@ -2858,14 +2863,22 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 			1.0f / static_cast<float>(width),
 			1.0f / static_cast<float>(height)};
 		edges.groupCount = static_cast<uint32_t>(edgeGroups_.size());
+		if (auto result = upload_.write(edgeParamsBuffer_, 0, &edges, sizeof(edges)); !result)
+			return result;
+
+		if (auto result = ensureEdgeGroupBuffer(edges.groupCount); !result)
+			return result;
+		edgeGroupData_.resize(edgeGroups_.size());
 		for (size_t index = 0; index < edgeGroups_.size(); ++index) {
 			const EdgeGroupDesc& group = edgeGroups_[index];
-			EdgeGroupParams& packed = edges.groups[index];
+			EdgeGroupParams& packed = edgeGroupData_[index];
 			packed.color = group.color;
 			packed.settings = {
-				group.enabled ? 1.0f : 0.0f, std::max(group.width, 1.0f), std::max(group.threshold, 1.0e-4f), 0.0f};
+				group.enabled ? 1.0f : 0.0f, std::max(group.width, 0.0f), std::max(group.threshold, 1.0e-4f), 0.0f};
 		}
-		if (auto result = upload_.write(edgeParamsBuffer_, 0, &edges, sizeof(edges)); !result)
+		if (auto result = upload_.write(
+				edgeGroupBuffer_, 0, edgeGroupData_.data(), edgeGroupData_.size() * sizeof(EdgeGroupParams));
+			!result)
 			return result;
 	}
 	return {};
@@ -3210,6 +3223,25 @@ void Renderer::renderEdges(eos::render::PassContext& context, eos::render::Textu
 	++stats_.pipelineBinds;
 }
 
+Result<void> Renderer::ensureEdgeGroupBuffer(uint32_t count) {
+	const uint32_t required = std::max(1u, count);
+	if (edgeGroupBuffer_ && required <= edgeGroupCapacity_)
+		return {};
+	const uint32_t capacity = std::max(required, edgeGroupCapacity_ * 2);
+	auto buffer = createBuffer(
+		device_,
+		static_cast<uint64_t>(capacity) * sizeof(EdgeGroupParams),
+		wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst,
+		"edge groups");
+	if (!buffer)
+		return makeError(buffer.error().message, buffer.error().code);
+	edgeGroupBuffer_ = *buffer;
+	edgeGroupCapacity_ = capacity;
+	// The bind group holds the old buffer handle.
+	edgeBindGroup_ = {};
+	return {};
+}
+
 Result<void> Renderer::ensureEdgeBindGroup(
 	const wgpu::TextureView& depth,
 	const wgpu::TextureView& normal,
@@ -3225,7 +3257,7 @@ Result<void> Renderer::ensureEdgeBindGroup(
 	edgeNormalView_ = normal;
 	edgeIdView_ = id;
 
-	wgpu::BindGroupEntry entries[4]{};
+	wgpu::BindGroupEntry entries[5]{};
 	entries[0].binding = 0;
 	entries[0].buffer = edgeParamsBuffer_;
 	entries[0].size = sizeof(EdgeParams);
@@ -3235,11 +3267,14 @@ Result<void> Renderer::ensureEdgeBindGroup(
 	entries[2].textureView = edgeNormalView_;
 	entries[3].binding = 3;
 	entries[3].textureView = edgeIdView_;
+	entries[4].binding = 4;
+	entries[4].buffer = edgeGroupBuffer_;
+	entries[4].size = wgpu::kWholeSize;
 
 	wgpu::BindGroupDescriptor descriptor{};
 	descriptor.label = "edge bind group";
 	descriptor.layout = edgeGroupLayout_;
-	descriptor.entryCount = 4;
+	descriptor.entryCount = 5;
 	descriptor.entries = entries;
 	edgeBindGroup_ = device_.CreateBindGroup(&descriptor);
 	if (!edgeBindGroup_)
@@ -3591,6 +3626,9 @@ void Renderer::shutdown() {
 	shadowBatches_.clear();
 	edgeGroups_.clear();
 	edgeParamsBuffer_ = {};
+	edgeGroupBuffer_ = {};
+	edgeGroupCapacity_ = 0;
+	edgeGroupData_.clear();
 	edgeBindGroup_ = {};
 	edgeGroupLayout_ = {};
 	edgePipelineLayout_ = {};
