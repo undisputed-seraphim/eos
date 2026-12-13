@@ -14,7 +14,9 @@ if(NOT EOS_SLANG_ROOT)
   set(EOS_SLANG_ROOT "${EOS_PREBUILT_ROOT}/${EOS_SLANG_REL}")
 endif()
 
-if(WIN32)
+# slangc is a host tool: when cross-compiling (e.g. WASM from Windows) WIN32
+# describes the target, so use the host system to pick the executable suffix.
+if(CMAKE_HOST_WIN32)
   set(_eos_slangc_default "${EOS_SLANG_ROOT}/bin/slangc.exe")
 else()
   set(_eos_slangc_default "${EOS_SLANG_ROOT}/bin/slangc")

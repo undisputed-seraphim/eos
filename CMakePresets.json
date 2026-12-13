@@ -64,25 +64,32 @@
       }
     },
     {
-      "name": "wasm-debug",
-      "displayName": "WASM Debug (emdawnwebgpu)",
+      "name": "wasm",
+      "hidden": true,
       "inherits": "base",
+      "environment": {
+        "PATH": "$penv{PATH}"
+      },
       "toolchainFile": "$env{HOME}/emsdk/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
         "EOS_BUILD_TESTS": "OFF",
         "EOS_BUILD_TOOLS": "OFF"
       }
     },
     {
+      "name": "wasm-debug",
+      "displayName": "WASM Debug (emdawnwebgpu)",
+      "inherits": "wasm",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
       "name": "wasm-release",
       "displayName": "WASM Release (emdawnwebgpu)",
-      "inherits": "base",
-      "toolchainFile": "$env{HOME}/emsdk/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
+      "inherits": "wasm",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "EOS_BUILD_TESTS": "OFF",
-        "EOS_BUILD_TOOLS": "OFF",
         "EOS_LOG_COMPILE_LEVEL": "3"
       }
     }

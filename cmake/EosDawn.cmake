@@ -16,7 +16,9 @@ if(NOT EOS_DAWN_ROOT)
 endif()
 
 if(NOT EOS_TINT_EXECUTABLE)
-  if(WIN32)
+  # Host tool: when cross-compiling (e.g. WASM from Windows) WIN32 describes the
+  # target, so use the host system to pick the executable suffix.
+  if(CMAKE_HOST_WIN32)
     set(_eos_tint_default "${EOS_DAWN_ROOT}/bin/tint.exe")
   else()
     set(_eos_tint_default "${EOS_DAWN_ROOT}/bin/tint")
