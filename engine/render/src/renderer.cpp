@@ -1086,7 +1086,7 @@ Result<void> Renderer::createEngineLayouts() {
 		entries[4].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
 		entries[4].buffer.minBindingSize = sizeof(uint32_t);
 		entries[5].binding = 5;
-		entries[5].visibility = wgpu::ShaderStage::Vertex;
+		entries[5].visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
 		entries[5].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
 		entries[5].buffer.minBindingSize = sizeof(CharacterData);
 		wgpu::BindGroupLayoutDescriptor descriptor{};
@@ -1536,8 +1536,6 @@ Result<MeshHandle> Renderer::addMesh(const MeshDesc& desc) {
 		return makeError(result.error().message, result.error().code);
 	if (auto result = validateMeshDeformationAttributes(!desc.joints.empty(), !desc.weights.empty()); !result)
 		return makeError(result.error().message, result.error().code);
-	if (desc.morphTargets.size() > 64)
-		return makeError("mesh has too many morph targets (limit 64)", "eos.render");
 	for (const MorphTargetDesc& target : desc.morphTargets) {
 		if (target.positions.size() != vertexCount)
 			return makeError("morph target position count does not match positions", "eos.render");
@@ -1653,6 +1651,8 @@ Result<MeshHandle> Renderer::addMesh(const MeshDesc& desc) {
 		if (requiredBytes > capabilities_.maxStorageBufferBindingSize)
 			return makeError("mesh morph deltas exceed the storage buffer binding limit", "eos.render");
 		const size_t previousSize = morphData_.size();
+		const uint32_t previousMorphCapacity = morphCapacity_;
+		const bool hadMorphBuffer = static_cast<bool>(morphBuffer_);
 		morphData_.resize(previousSize + added);
 		for (size_t target = 0; target < desc.morphTargets.size(); ++target) {
 			const MorphTargetDesc& source = desc.morphTargets[target];
@@ -1666,11 +1666,20 @@ Result<MeshHandle> Renderer::addMesh(const MeshDesc& desc) {
 					delta.tangent = {source.tangents[vertex], 0.0f};
 			}
 		}
-		if (auto result = ensureMorphBuffer(static_cast<uint32_t>(morphData_.size())); !result)
+		if (auto result = ensureMorphBuffer(static_cast<uint32_t>(morphData_.size())); !result) {
+			morphData_.resize(previousSize);
 			return makeError(result.error().message, result.error().code);
-		if (auto result =
-				upload_.write(morphBuffer_, 0, morphData_.data(), morphData_.size() * sizeof(MorphDeltaVertex));
+		}
+		const bool fullUpload = !hadMorphBuffer || morphCapacity_ != previousMorphCapacity;
+		const size_t uploadOffset = fullUpload ? 0 : previousSize * sizeof(MorphDeltaVertex);
+		const size_t uploadCount = fullUpload ? morphData_.size() : added;
+		if (auto result = upload_.write(
+				morphBuffer_,
+				uploadOffset,
+				morphData_.data() + (fullUpload ? 0 : previousSize),
+				uploadCount * sizeof(MorphDeltaVertex));
 			!result) {
+			morphData_.resize(previousSize);
 			return makeError(result.error().message, result.error().code);
 		}
 	}
@@ -2209,6 +2218,7 @@ Renderer::setMaterialParameter(MaterialHandle handle, std::string_view name, con
 		material.outlineWidth = width;
 	}
 	material.specializations = materialSpecializations(material.parameters, description, material.receiveShadow);
+	reportedInvalidPairs_.clear();
 	return uploadMaterialUniform(material);
 }
 
@@ -2256,6 +2266,7 @@ Result<void> Renderer::setOverride(std::string_view name, double value) {
 		if (std::find(affected.begin(), affected.end(), material.definition) != affected.end())
 			material.passes.clear();
 	}
+	reportedInvalidPairs_.clear();
 	return requestPreparedPipelines();
 }
 
@@ -3026,6 +3037,21 @@ bool Renderer::ready(wgpu::TextureFormat targetFormat) const {
 	return true;
 }
 
+eos::math::AABB Renderer::worldBoundsFor(const RenderItem& item) const noexcept {
+	if (item.mesh >= meshes_.size())
+		return eos::math::AABB::empty();
+	const Mesh& mesh = meshes_[item.mesh];
+	const uint32_t skin = skinIndex(item.skin, skinGenerations_);
+	const bool skinned =
+		skin != 0 && !skins_[skin - 1].palette.empty() && mesh.maxJointIndex < skins_[skin - 1].palette.size();
+	if (!skinned)
+		return eos::math::transformed(mesh.bounds, item.transform);
+	eos::math::AABB bounds = eos::math::AABB::empty();
+	for (const eos::math::Mat4f& joint : skins_[skin - 1].palette)
+		bounds = bounds.merged(eos::math::transformed(mesh.bounds, joint));
+	return bounds;
+}
+
 void Renderer::sortRenderItems(std::span<const RenderItem> items, const Camera& camera) {
 	struct Sortable {
 		size_t index = 0;
@@ -3041,8 +3067,7 @@ void Renderer::sortRenderItems(std::span<const RenderItem> items, const Camera& 
 		if (!item.drawable || item.material >= materials_.size() || item.mesh >= meshes_.size())
 			continue;
 		const MaterialInstance& material = materials_[item.material];
-		const Mesh& mesh = meshes_[item.mesh];
-		const float depth = sortDepth(mesh.bounds, item.transform, camera.position);
+		const float depth = sortDepth(worldBoundsFor(item), eos::math::Mat4f::identity(), camera.position);
 		const SortKey key{
 			item.queue != UINT32_MAX ? item.queue : material.renderState.queue,
 			item.priority != UINT32_MAX ? item.priority : material.renderState.priority,
@@ -3198,12 +3223,15 @@ void Renderer::buildBatches(const Camera& camera) {
 			ForwardDraw draw;
 			draw.batch = {item.mesh, item.material, static_cast<uint32_t>(index), 1, mask, stencilReference};
 			draw.kind = kind;
+			uint32_t passOrder = kind == eos::material::PassKind::Outline ? 1u : 0u;
+			if (transparentDraw && !material.renderState.depthWrite)
+				passOrder = kind == eos::material::PassKind::Forward ? 1u : 0u;
 			draw.key = {
 				queue,
 				priority,
-				sortDepth(meshes_[item.mesh].bounds, item.transform, camera.position),
+				sortDepth(worldBoundsFor(item), eos::math::Mat4f::identity(), camera.position),
 				static_cast<uint32_t>(index),
-				kind == eos::material::PassKind::Outline ? 1u : 0u,
+				passOrder,
 				transparentDraw,
 			};
 			forwardDraws_.push_back(draw);
@@ -3257,7 +3285,7 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 		const Mesh& mesh = meshes_[item.mesh];
 		if (!mesh.bounds.valid())
 			continue;
-		casterBounds.push_back(eos::math::transformed(mesh.bounds, item.transform));
+		casterBounds.push_back(worldBoundsFor(item));
 	}
 
 	const ShadowCascades cascades =
@@ -3328,6 +3356,7 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 	// Palette 0 is always the identity matrix. A missing or stale skin handle
 	// points here, so a skinned draw can never read an unrelated character.
 	skinData_.assign(1, eos::math::Mat4f::identity());
+	FlatMap<uint32_t, uint32_t> skinOffsets;
 	morphWeightData_.assign(1, 0.0f);
 	for (size_t index = 0; index < renderItems_.size(); ++index) {
 		const RenderItem& item = renderItems_[index];
@@ -3368,9 +3397,16 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 		object.edgeGroup = edgeGroupIndex(item.edgeGroup, edgeGroupGenerations_);
 		object.characterIndex = characterIndex(item.character, characterGenerations_);
 		if (skinned) {
-			object.skinOffset = static_cast<uint32_t>(skinData_.size());
-			const std::span<const eos::math::Mat4f> palette = skins_[skin - 1].palette;
-			skinData_.insert(skinData_.end(), palette.begin(), palette.end());
+			const auto existing = skinOffsets.find(skin);
+			if (existing != skinOffsets.end()) {
+				object.skinOffset = existing->second;
+			} else {
+				const uint32_t offset = static_cast<uint32_t>(skinData_.size());
+				skinOffsets.emplace(skin, offset);
+				object.skinOffset = offset;
+				const std::span<const eos::math::Mat4f> palette = skins_[skin - 1].palette;
+				skinData_.insert(skinData_.end(), palette.begin(), palette.end());
+			}
 		} else {
 			object.skinOffset = 0;
 		}
@@ -3924,7 +3960,7 @@ Result<void> Renderer::ensureEdgeMaskBindGroup(
 	edgeNormalView_ = normal;
 	edgeIdView_ = id;
 
-	wgpu::BindGroupEntry entries[6]{};
+	wgpu::BindGroupEntry entries[5]{};
 	entries[0].binding = 0;
 	entries[0].buffer = edgeParamsBuffer_;
 	entries[0].size = sizeof(EdgeParams);
@@ -4167,7 +4203,7 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 	std::vector<PreparedRequirement> nextRequirements;
 	FlatMap<uint32_t, FlatSet<PassVariantKey>> requirementKeys;
 	for (const RenderItem& item : preparedItems_) {
-		if (item.mesh >= meshes_.size() || item.material >= materials_.size())
+		if (!item.drawable || item.mesh >= meshes_.size() || item.material >= materials_.size())
 			continue;
 		const MaterialInstance& instance = pendingByMaterial[item.material] != nullptr
 											   ? pendingByMaterial[item.material]->instance
@@ -4226,6 +4262,7 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 			return result;
 	}
 	preparedRequirements_ = std::move(nextRequirements);
+	reportedInvalidPairs_.clear();
 	return requestPreparedPipelines();
 }
 

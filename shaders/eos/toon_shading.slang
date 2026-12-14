@@ -25,9 +25,6 @@ float sampleToonRamp(float value, float mode, float steps) {
 struct PBCel : IShadingModel {
     typealias Surface = SurfaceData;
 
-    float4 lightDirectionIntensity(SurfaceData surface) { return surface.lightDirIntensity; }
-    float4 lightColor(SurfaceData surface) { return surface.lightColor; }
-
     float3 directLight(SurfaceData surface, LightSample light) {
         // The toon ramp selects the shade colour. Shading shift biases the
         // geometric term and toony blends the stepped ramp back toward smooth
@@ -90,12 +87,26 @@ struct PBCel : IShadingModel {
                surface.occlusion;
     }
 
-    float3 finish(SurfaceData surface, float3 accum) {
-        const bool normalized = surface.nonPhysical > 0.5 || surface.keyLightNormalization > 0.5;
+    float3 receivedLighting(SurfaceData surface, LightSample light, AmbientSample ambient) {
+        const float biased = saturate(light.ndl * light.shadow + surface.shadingShift);
+        const float stepped = sampleToonRamp(biased, surface.rampMode, surface.rampSteps);
+        const float ramp = lerp(biased, stepped, saturate(surface.toony));
+        const bool normalized =
+            surface.nonPhysical > 0.5 || surface.keyLightNormalization > 0.5;
         const float3 lightFactor = normalized
-            ? surface.lightColor.rgb
-            : surface.lightColor.rgb * (surface.lightDirIntensity.w / 3.141592653589793) *
+            ? light.color
+            : light.color * (light.illuminance * light.attenuation / 3.141592653589793) *
                   view.cameraPosExposure.w;
+        float3 indirect = float3(0.0);
+        if (surface.nonPhysical <= 0.5) {
+            indirect = surface.keyLightNormalization > 0.5
+                ? ambient.irradiance / max(ambient.illuminance, 1.0e-6)
+                : ambient.irradiance * view.cameraPosExposure.w / 3.141592653589793;
+        }
+        return ramp * lightFactor + indirect;
+    }
+
+    float3 finish(SurfaceData surface, float3 accum, float3 lighting) {
         const float3 N = normalize(surface.normal);
         const float3 V = normalize(surface.viewDir);
         const float fresnel = pow(1.0 - saturate(dot(N, V)), max(surface.rimFresnelPower, 0.001));
@@ -104,6 +115,6 @@ struct PBCel : IShadingModel {
         // Emissive and matcap are unlit artist inputs; the output transform
         // still applies, but exposure does not.
         return accum + surface.emissive + surface.matcapColor * surface.matcapIntensity +
-               surface.rimColor * rim * lightFactor;
+               surface.rimColor * rim * lighting;
     }
 };

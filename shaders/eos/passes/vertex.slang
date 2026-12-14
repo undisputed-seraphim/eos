@@ -41,6 +41,9 @@ void applyMorphs(
         normal += delta.normal.xyz * weight;
         tangent += delta.tangent.xyz * weight;
     }
+    const float normalLength = length(normal);
+    if (normalLength > 1.0e-8)
+        normal /= normalLength;
 }
 #endif
 
@@ -101,7 +104,7 @@ DeformedVertex deformVertex(
         weights /= weightSum;
     const uint offset = objectForInstance(instance).skinOffset;
     DeformedVertex out;
-    if (offset == 0) {
+    if (offset == 0 || weightSum <= 1.0e-8) {
         // No usable palette: morphs already ran, so keep the bind pose rather
         // than reading another character's matrices.
         out.position = position;
@@ -145,7 +148,7 @@ ProjectedVertex projectVertex(DeformedVertex deformed, uint instance) {
     out.position = mul(pass.passViewProj, world);
     out.worldPosition = world.xyz;
     out.normal = normalize(mul(object.normalMatrix, float4(deformed.normal, 0.0)).xyz);
-    out.tangent = deformed.tangent;
+    out.tangent = float4(mul(object.model, float4(deformed.tangent.xyz, 0.0)).xyz, deformed.tangent.w);
     out.uv0 = deformed.uv0;
     out.uv1 = deformed.uv1;
     return out;
@@ -168,9 +171,9 @@ StandardVaryings transformVertex(
     out.tangent = projected.tangent;
     out.uv0 = projected.uv0;
     out.uv1 = projected.uv1;
-    const CharacterData character = characterForInstance(instance);
-    out.spare0 = character.lightDirIntensity;
-    out.spare1 = float4(character.lightColor.xyz, character.settings.x);
+    out.spare0 = float4(0.0, 0.0, 0.0, 0.0);
+    out.spare1 = float4(0.0, 0.0, 0.0, 0.0);
+    out.characterIndex = objectForInstance(instance).characterIndex;
     return out;
 }
 
@@ -195,9 +198,9 @@ StandardVaryings transformVertex(
     out.tangent = projected.tangent;
     out.uv0 = projected.uv0;
     out.uv1 = projected.uv1;
-    const CharacterData character = characterForInstance(instance);
-    out.spare0 = character.lightDirIntensity;
-    out.spare1 = float4(character.lightColor.xyz, character.settings.x);
+    out.spare0 = float4(0.0, 0.0, 0.0, 0.0);
+    out.spare1 = float4(0.0, 0.0, 0.0, 0.0);
+    out.characterIndex = objectForInstance(instance).characterIndex;
     return out;
 }
 #endif

@@ -45,8 +45,7 @@ ObjectData objectForInstance(uint instance) {
     return objects[instanceObjects[instance]];
 }
 
-CharacterData characterForInstance(uint instance) {
-    const uint index = objectForInstance(instance).characterIndex;
+CharacterData characterForIndex(uint index) {
     CharacterData data;
     if (index == 0) {
         data.lightDirIntensity = view.lightDirIntensity;
@@ -55,4 +54,8 @@ CharacterData characterForInstance(uint instance) {
         return data;
     }
     return characters[index - 1];
+}
+
+CharacterData characterForInstance(uint instance) {
+    return characterForIndex(objectForInstance(instance).characterIndex);
 }

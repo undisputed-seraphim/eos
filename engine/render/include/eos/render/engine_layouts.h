@@ -91,7 +91,7 @@ inline constexpr std::array<eos::material::LayoutBinding, 6> kEngineGroup3Bindin
 	{
 		.binding = 5,
 		.kind = eos::material::BindingKind::StorageBuffer,
-		.visibility = static_cast<uint32_t>(wgpu::ShaderStage::Vertex),
+		.visibility = kVertexFragmentStage,
 		.readOnly = true,
 		.minBindingSize = 48,
 	},

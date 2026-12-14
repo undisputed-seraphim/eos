@@ -163,6 +163,30 @@ BOOST_AUTO_TEST_CASE(animation_triggers_skeleton_dirty_updates) {
 	BOOST_CHECK_CLOSE(updates[0].palette[0](3, 0), 2.5f, 0.001f);
 }
 
+BOOST_AUTO_TEST_CASE(truncated_samplers_do_not_read_past_the_buffer) {
+	eos::render::AnimationClip clip;
+	eos::render::AnimationSampler vector;
+	vector.times = {0.0f, 1.0f};
+	vector.values = {0.0f, 1.0f};
+	vector.components = 2;
+	clip.samplers.push_back(std::move(vector));
+	clip.channels.push_back({0, 0, eos::render::AnimationPath::Translation});
+	eos::render::AnimationSampler weights;
+	weights.times = {0.0f, 1.0f};
+	weights.values = {0.5f};
+	weights.components = 1;
+	weights.weightCount = 2;
+	clip.samplers.push_back(std::move(weights));
+	clip.channels.push_back({1, 1, eos::render::AnimationPath::Weights});
+	clip.duration = 1.0f;
+
+	eos::render::AnimationPlayer player;
+	player.setClip(std::move(clip));
+	player.setTime(0.5f);
+	BOOST_CHECK(player.sample().empty());
+	BOOST_CHECK(player.weights().empty());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 } // namespace

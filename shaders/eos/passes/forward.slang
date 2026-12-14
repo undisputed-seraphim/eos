@@ -11,6 +11,7 @@ float4 forwardShade<T : IMaterial>(StandardVaryings input, bool isFrontFace) {
 
     T.Model model = {};
     const float3 geometricNormal = normalize(input.normal) * (isFrontFace ? 1.0 : -1.0);
+    const CharacterData character = characterForIndex(input.characterIndex);
     return float4(
         T.finish(
             surface,
@@ -20,7 +21,9 @@ float4 forwardShade<T : IMaterial>(StandardVaryings input, bool isFrontFace) {
                 T.shadingNormal(surface),
                 input.worldPosition,
                 geometricNormal,
-                T.receiveShadow(surface))),
+                T.receiveShadow(surface),
+                character.lightDirIntensity,
+                character.lightColor)),
         alpha);
 }
 

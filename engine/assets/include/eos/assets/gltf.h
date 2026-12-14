@@ -101,6 +101,11 @@ computeSmoothedNormals(std::span<const eos::math::Vec3f> positions, std::span<co
 struct FaceNormalInput {
 	std::span<const eos::math::Vec3f> positions;
 	std::span<const uint32_t> indices;
+	uint32_t meshIndex = 0;
+	uint32_t primitiveIndex = 0;
+	uint32_t materialIndex = UINT32_MAX;
+	std::string_view meshName;
+	std::string_view materialName;
 };
 
 using FaceNormalProvider = eos::Result<std::vector<eos::math::Vec3f>> (*)(void* context, const FaceNormalInput& input);

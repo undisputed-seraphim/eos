@@ -17,6 +17,7 @@ struct StandardVaryings {
     [[vk::location(4)]] float2 uv1 : UV1;
     [[vk::location(5)]] float4 spare0 : SPARE0;
     [[vk::location(6)]] float4 spare1 : SPARE1;
+    [[vk::location(7)]] uint characterIndex : CHARACTER;
 };
 
 // Static material interface. A material supplies its shading model, a surface

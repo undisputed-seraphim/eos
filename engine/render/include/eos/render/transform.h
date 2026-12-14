@@ -32,6 +32,7 @@ public:
 	// Bumps once whenever update() recomputes at least one world matrix. Bone
 	// palettes use this to skip rebuilding when no joint moved.
 	[[nodiscard]] uint64_t revision() const noexcept { return revision_; }
+	[[nodiscard]] uint64_t worldRevision(Entity entity) const noexcept;
 
 private:
 	struct Node {
@@ -43,6 +44,7 @@ private:
 		bool alive = false;
 		bool dirty = true;
 		bool updated = false;
+		uint64_t revision = 0;
 	};
 
 	[[nodiscard]] Node* find(Entity entity) noexcept;

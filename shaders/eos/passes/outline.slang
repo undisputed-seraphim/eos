@@ -25,8 +25,9 @@
     out.uv0 = projected.uv0;
     out.uv1 = projected.uv1;
     const CharacterData character = characterForInstance(instance);
-    out.spare0 = character.lightDirIntensity;
-    out.spare1 = float4(character.lightColor.xyz, character.settings.x);
+    out.spare0 = float4(0.0, 0.0, 0.0, 0.0);
+    out.spare1 = float4(0.0, 0.0, 0.0, 0.0);
+    out.characterIndex = objectForInstance(instance).characterIndex;
     const float width = max(T.outlineWidth(out), 0.0) * max(character.settings.z, 0.0);
     if (width <= 0.0)
         return out;
@@ -85,6 +86,7 @@
 
     T.Model model = {};
     const float3 geometricNormal = normalize(input.normal) * (isFrontFace ? 1.0 : -1.0);
+    const CharacterData character = characterForIndex(input.characterIndex);
     const float3 lit = T.finish(
         surface,
         shade(
@@ -93,7 +95,9 @@
             T.shadingNormal(surface),
             input.worldPosition,
             geometricNormal,
-            T.receiveShadow(surface)));
+            T.receiveShadow(surface),
+            character.lightDirIntensity,
+            character.lightColor));
     return float4(outline * lerp(float3(1.0, 1.0, 1.0), lit, mix), alpha);
 }
 #endif

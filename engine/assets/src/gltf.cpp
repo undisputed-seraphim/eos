@@ -505,18 +505,6 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 					sampler.values.size()) {
 				return makeError("failed to read animation sampler values", "eos.assets");
 			}
-			if (sampler.interpolation == AnimationInterpolation::CubicSpline) {
-				const size_t keys = sampler.times.size();
-				if (keys == 0 || sampler.values.size() != keys * 3 * sampler.components)
-					return makeError("glTF cubic animation sampler has an invalid value count", "eos.assets");
-				std::vector<float> values(keys * sampler.components);
-				for (size_t key = 0; key < keys; ++key)
-					for (uint32_t component = 0; component < sampler.components; ++component)
-						values[key * sampler.components + component] =
-							sampler.values[(key * 3 + 1) * sampler.components + component];
-				sampler.values = std::move(values);
-				sampler.interpolation = AnimationInterpolation::Linear;
-			}
 			if (!sampler.times.empty())
 				animation.duration = std::max(animation.duration, sampler.times.back());
 		}
@@ -544,10 +532,26 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 				continue;
 			}
 			AnimationSampler& sampler = animation.samplers[channel.sampler];
-			if (channel.path == AnimationPath::Weights && !sampler.times.empty())
-				sampler.weightCount =
-					static_cast<uint32_t>((sampler.values.size() / sampler.components) / sampler.times.size());
+			if (channel.path == AnimationPath::Weights && !sampler.times.empty()) {
+				const uint64_t records =
+					sampler.times.size() * (sampler.interpolation == AnimationInterpolation::CubicSpline ? 3u : 1u);
+				sampler.weightCount = static_cast<uint32_t>((sampler.values.size() / sampler.components) / records);
+			}
 			animation.channels.push_back(channel);
+		}
+		for (AnimationSampler& sampler : animation.samplers) {
+			if (sampler.interpolation != AnimationInterpolation::CubicSpline)
+				continue;
+			const size_t keys = sampler.times.size();
+			const uint32_t stride = sampler.weightCount != 0 ? sampler.weightCount : sampler.components;
+			if (keys == 0 || stride == 0 || sampler.values.size() != keys * 3 * stride)
+				return makeError("glTF cubic animation sampler has an invalid value count", "eos.assets");
+			std::vector<float> values(keys * stride);
+			for (size_t key = 0; key < keys; ++key)
+				for (uint32_t component = 0; component < stride; ++component)
+					values[key * stride + component] = sampler.values[(key * 3 + 1) * stride + component];
+			sampler.values = std::move(values);
+			sampler.interpolation = AnimationInterpolation::Linear;
 		}
 		asset.animations.push_back(std::move(animation));
 	}
@@ -754,9 +758,27 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 			}
 			mesh.morphWeights = meshWeights[static_cast<size_t>(meshIndex)];
 
+			uint32_t materialIndex = UINT32_MAX;
+			std::string_view materialName;
+			if (primitive.material != nullptr) {
+				const size_t index = static_cast<size_t>(primitive.material - data.materials);
+				if (index < asset.materials.size())
+					materialIndex = static_cast<uint32_t>(index);
+				if (primitive.material->name != nullptr)
+					materialName = primitive.material->name;
+			}
+
 			if (faceNormals == nullptr && loadOptions.faceNormalProvider != nullptr) {
-				auto provided =
-					loadOptions.faceNormalProvider(loadOptions.faceNormalContext, {mesh.positions, mesh.indices});
+				const std::string_view meshName = sourceMesh.name != nullptr ? sourceMesh.name : "";
+				auto provided = loadOptions.faceNormalProvider(
+					loadOptions.faceNormalContext,
+					{mesh.positions,
+					 mesh.indices,
+					 static_cast<uint32_t>(meshIndex),
+					 static_cast<uint32_t>(primitiveIndex),
+					 materialIndex,
+					 meshName,
+					 materialName});
 				if (!provided)
 					return makeError(provided.error().message, provided.error().code);
 				if (!provided->empty()) {
@@ -765,13 +787,6 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 					for (size_t vertexIndex = 0; vertexIndex < provided->size(); ++vertexIndex)
 						setFaceNormal(mesh, vertexIndex, (*provided)[vertexIndex]);
 				}
-			}
-
-			uint32_t materialIndex = UINT32_MAX;
-			if (primitive.material != nullptr) {
-				const size_t index = static_cast<size_t>(primitive.material - data.materials);
-				if (index < asset.materials.size())
-					materialIndex = static_cast<uint32_t>(index);
 			}
 			meshPrimitives[static_cast<size_t>(meshIndex)].push_back(static_cast<uint32_t>(asset.meshes.size()));
 			primitiveMaterials.push_back(materialIndex);

@@ -71,7 +71,7 @@ void mtoonTangentBasis(
     const float2 duv2 = ddy(input.uv0);
 
     if (dot(input.tangent.xyz, input.tangent.xyz) > 1.0e-8) {
-        tangent = normalize(input.tangent.xyz);
+        tangent = normalize(input.tangent.xyz - normal * dot(input.tangent.xyz, normal));
         bitangent = normalize(cross(normal, tangent) * input.tangent.w);
         return;
     }
@@ -117,7 +117,8 @@ MToonSurface mtoonSurface(StandardVaryings input, bool isFrontFace, out float al
     surface.geometricNormal = geometricNormal;
     surface.baseColor = texel.rgb * params.baseColor.rgb;
     surface.shadeColor = params.shadeColor.rgb * shadeMultiplyTex.Sample(shadeMultiplySampler, input.uv0).rgb;
-    surface.rimColor = params.rimColor.rgb * rimMultiplyTex.Sample(rimMultiplySampler, input.uv0).rgb;
+    surface.rimColor = params.rimColor.rgb;
+    surface.rimMultiply = rimMultiplyTex.Sample(rimMultiplySampler, input.uv0).rgb;
     surface.rimFresnelPower = params.rimFresnelPower;
     surface.rimLift = params.rimLift;
     surface.rimLightingMix = params.rimLightingMix;
@@ -138,13 +139,11 @@ MToonSurface mtoonSurface(StandardVaryings input, bool isFrontFace, out float al
     surface.matcapIntensity = params.matcapIntensity;
     surface.emissive = params.emissive.rgb * emissiveTex.Sample(emissiveSampler, input.uv0).rgb;
     surface.nonPhysical = params.nonPhysical;
-    surface.keyLightNormalization = max(params.keyLightNormalization, input.spare1.w);
+    surface.keyLightNormalization = params.keyLightNormalization;
     surface.receiveShadow = params.receiveShadow;
     surface.selfShadow = params.selfShadow;
     surface.outlineWidth = params.outlineWidth *
                            outlineWidthMultiplyTex.Sample(outlineWidthMultiplySampler, input.uv0).g;
-    surface.lightDirIntensity = input.spare0;
-    surface.lightColor = input.spare1;
     return surface;
 }
 

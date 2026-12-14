@@ -95,6 +95,8 @@ private:
 	std::vector<AnimationSample> samples_;
 	std::vector<float> weights_;
 	std::vector<AnimationBasePose> basePose_;
+	std::vector<AnimationBasePose> scratchPoses_;
+	std::vector<uint8_t> scratchTouched_;
 	bool bound_ = false;
 };
 

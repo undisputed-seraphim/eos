@@ -120,13 +120,15 @@ void AnimationPlayer::bind(Scene& scene, std::span<const Entity> nodes) {
 void AnimationPlayer::apply(Scene& scene, std::span<const Entity> nodes) {
 	if (!bound_ || basePose_.size() != nodes.size())
 		bind(scene, nodes);
-	std::vector<AnimationBasePose> values = basePose_;
-	std::vector<bool> touched(nodes.size(), false);
+	scratchPoses_ = basePose_;
+	scratchTouched_.assign(nodes.size(), 0);
+	auto& values = scratchPoses_;
+	auto& touched = scratchTouched_;
 	for (const AnimationSample& sampleValue : sample()) {
 		if (sampleValue.node >= values.size() || sampleValue.path == AnimationPath::Weights)
 			continue;
 		AnimationBasePose& value = values[sampleValue.node];
-		touched[sampleValue.node] = true;
+		touched[sampleValue.node] = 1;
 		switch (sampleValue.path) {
 		case AnimationPath::Translation:
 			value.translation = {sampleValue.value.x, sampleValue.value.y, sampleValue.value.z};
@@ -162,9 +164,14 @@ std::span<const AnimationSample> AnimationPlayer::sample() {
 		const AnimationSampler& sampler = clip_.samplers[channel.sampler];
 		const size_t key = findKey(sampler.times, time);
 		const float factor = keyFactor(sampler.times, key, time);
+		if (sampler.times.empty())
+			continue;
+		const size_t nextKey = std::min(key + 1, sampler.times.size() - 1);
 		if (channel.path == AnimationPath::Weights) {
-			if (sampler.weightCount == 0 || sampler.times.empty())
+			if (sampler.weightCount == 0 ||
+				(nextKey + 1) * static_cast<size_t>(sampler.weightCount) > sampler.values.size()) {
 				continue;
+			}
 			const uint32_t offset = static_cast<uint32_t>(weights_.size());
 			for (uint32_t weight = 0; weight < sampler.weightCount; ++weight) {
 				const size_t index = key * sampler.weightCount + weight;
@@ -179,8 +186,11 @@ std::span<const AnimationSample> AnimationPlayer::sample() {
 			samples_.push_back({channel.node, channel.path, {}, offset, sampler.weightCount});
 			continue;
 		}
-		if (sampler.times.empty() || sampler.components == 0 || (key + 1) * sampler.components > sampler.values.size())
+		const uint32_t minimumComponents = channel.path == AnimationPath::Rotation ? 4u : 3u;
+		if (sampler.components < minimumComponents ||
+			(nextKey + 1) * static_cast<size_t>(sampler.components) > sampler.values.size()) {
 			continue;
+		}
 		samples_.push_back({channel.node, channel.path, sampleVector(sampler, key, factor, channel.path), 0, 0});
 	}
 	return samples_;

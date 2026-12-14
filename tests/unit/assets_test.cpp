@@ -260,6 +260,9 @@ BOOST_AUTO_TEST_CASE(loads_skins_joints_and_inverse_bind_matrices) {
 		66.0f};
 	const size_t animationCubicOffset = append(cubicTranslations, sizeof(cubicTranslations));
 	align4();
+	const float cubicWeights[12] = {9.0f, 9.0f, 0.0f, 0.0f, 8.0f, 8.0f, 7.0f, 7.0f, 1.0f, 1.0f, 6.0f, 6.0f};
+	const size_t animationCubicWeightsOffset = append(cubicWeights, sizeof(cubicWeights));
+	align4();
 
 	{
 		std::ofstream file(binPath, std::ios::binary);
@@ -290,7 +293,9 @@ BOOST_AUTO_TEST_CASE(loads_skins_joints_and_inverse_bind_matrices) {
     {"buffer": 0, "byteOffset": )json" +
 								 std::to_string(animationTranslationOffset) + R"json(, "byteLength": 24},
     {"buffer": 0, "byteOffset": )json" +
-								 std::to_string(animationCubicOffset) + R"json(, "byteLength": 72}
+								 std::to_string(animationCubicOffset) + R"json(, "byteLength": 72},
+    {"buffer": 0, "byteOffset": )json" +
+								 std::to_string(animationCubicWeightsOffset) + R"json(, "byteLength": 48}
   ],
   "accessors": [
     {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
@@ -302,7 +307,8 @@ BOOST_AUTO_TEST_CASE(loads_skins_joints_and_inverse_bind_matrices) {
     {"bufferView": 6, "componentType": 5126, "count": 1, "type": "MAT4"},
     {"bufferView": 7, "componentType": 5126, "count": 2, "type": "SCALAR"},
     {"bufferView": 8, "componentType": 5126, "count": 2, "type": "VEC3"},
-    {"bufferView": 9, "componentType": 5126, "count": 6, "type": "VEC3"}
+    {"bufferView": 9, "componentType": 5126, "count": 6, "type": "VEC3"},
+    {"bufferView": 10, "componentType": 5126, "count": 12, "type": "SCALAR"}
   ],
   "animations": [{
     "name": "move",
@@ -312,10 +318,15 @@ BOOST_AUTO_TEST_CASE(loads_skins_joints_and_inverse_bind_matrices) {
     "name": "cubic",
     "samplers": [{"input": 7, "output": 9, "interpolation": "CUBICSPLINE"}],
     "channels": [{"sampler": 0, "target": {"node": 1, "path": "translation"}}]
+  }, {
+    "name": "cubicWeights",
+    "samplers": [{"input": 7, "output": 10, "interpolation": "CUBICSPLINE"}],
+    "channels": [{"sampler": 0, "target": {"node": 1, "path": "weights"}}]
   }],
   "meshes": [{"primitives": [{
     "attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "JOINTS_0": 3, "WEIGHTS_0": 4},
-    "indices": 5
+    "indices": 5,
+    "targets": [{"POSITION": 0}, {"POSITION": 0}]
   }]}],
   "skins": [{"joints": [0], "inverseBindMatrices": 6}],
   "nodes": [
@@ -351,7 +362,7 @@ BOOST_AUTO_TEST_CASE(loads_skins_joints_and_inverse_bind_matrices) {
 	BOOST_CHECK_EQUAL(mesh.weights[0][0], 65535u);
 	BOOST_CHECK_EQUAL(mesh.weights[0][1], 0u);
 
-	BOOST_REQUIRE_EQUAL(asset->animations.size(), 2u);
+	BOOST_REQUIRE_EQUAL(asset->animations.size(), 3u);
 	BOOST_REQUIRE_EQUAL(asset->animations[0].samplers.size(), 1u);
 	BOOST_CHECK_CLOSE(asset->animations[0].samplers[0].times[1], 1.0f, 0.001f);
 	BOOST_REQUIRE_EQUAL(asset->animations[0].channels.size(), 1u);
@@ -361,6 +372,10 @@ BOOST_AUTO_TEST_CASE(loads_skins_joints_and_inverse_bind_matrices) {
 	BOOST_CHECK(asset->animations[1].samplers[0].interpolation == eos::assets::AnimationInterpolation::Linear);
 	BOOST_CHECK_CLOSE(asset->animations[1].samplers[0].values[1], 1.0f, 0.001f);
 	BOOST_CHECK_CLOSE(asset->animations[1].samplers[0].values[4], 2.0f, 0.001f);
+	BOOST_CHECK_EQUAL(asset->animations[2].samplers[0].weightCount, 2u);
+	BOOST_CHECK_EQUAL(asset->animations[2].samplers[0].values.size(), 4u);
+	BOOST_CHECK_CLOSE(asset->animations[2].samplers[0].values[1], 0.0f, 0.001f);
+	BOOST_CHECK_CLOSE(asset->animations[2].samplers[0].values[3], 1.0f, 0.001f);
 
 	BOOST_REQUIRE_EQUAL(asset->nodes.size(), 1u);
 	BOOST_CHECK_EQUAL(asset->nodes[0].skin, 0u);

@@ -599,6 +599,7 @@ private:
 	variantMaskFor(const MaterialDefinition& definition, eos::material::PassKind kind) const noexcept;
 	[[nodiscard]] static std::string meshDiagnostic(const Mesh* mesh, uint32_t meshIndex);
 	[[nodiscard]] uint32_t resolvedStencilReference(const RenderItem& item) const noexcept;
+	[[nodiscard]] eos::math::AABB worldBoundsFor(const RenderItem& item) const noexcept;
 	Result<void> prepareScene(Scene& scene, wgpu::TextureFormat format, bool failFast = true);
 	Result<void> resolvePreparedItems(Scene& scene, bool failFast);
 	Result<void> requestPreparedPipelines();

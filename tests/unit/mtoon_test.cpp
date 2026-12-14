@@ -85,6 +85,20 @@ BOOST_AUTO_TEST_CASE(rim_uses_lift_inside_the_power) {
 	BOOST_CHECK_CLOSE(mtoonParametricRim(1.0f, 0.0f, 2.0f), 0.0f, 0.001f);
 }
 
+BOOST_AUTO_TEST_CASE(rim_multiply_and_shadowed_lighting_mix) {
+	const Vec3f rimColor{1.0f, 0.0f, 0.0f};
+	const Vec3f matcap{0.0f, 0.45f, 0.0f};
+	const Vec3f multiply{0.5f, 0.5f, 0.5f};
+	const Vec3f lit = eos::render::mtoonRim(rimColor, matcap, multiply, 1.0f, Vec3f{1.0f, 1.0f, 1.0f}, 0.0f);
+	BOOST_CHECK_CLOSE(lit.x, 0.5f, 0.001f);
+	// rimMultiply applies to matcap as well as parametric rim.
+	BOOST_CHECK_CLOSE(lit.y, 0.225f, 0.001f);
+	// A shadowed surface with rimLightingMix=1 receives no rim light.
+	const Vec3f shadowed = eos::render::mtoonRim(rimColor, matcap, multiply, 1.0f, Vec3f{}, 1.0f);
+	BOOST_CHECK_SMALL(shadowed.x, 1.0e-6f);
+	BOOST_CHECK_SMALL(shadowed.y, 1.0e-6f);
+}
+
 BOOST_AUTO_TEST_CASE(linearstep_handles_zero_width) {
 	BOOST_CHECK_CLOSE(mtoonLinearStep(0.0f, 0.0f, 0.1f), 1.0f, 0.001f);
 	BOOST_CHECK_CLOSE(mtoonLinearStep(0.0f, 0.0f, -0.1f), 0.0f, 0.001f);

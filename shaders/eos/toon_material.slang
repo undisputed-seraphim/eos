@@ -87,7 +87,7 @@ void toonTangentBasis(
     const float2 duv2 = ddy(input.uv0);
 
     if (dot(input.tangent.xyz, input.tangent.xyz) > 1.0e-8) {
-        tangent = normalize(input.tangent.xyz);
+        tangent = normalize(input.tangent.xyz - normal * dot(input.tangent.xyz, normal));
         bitangent = normalize(cross(normal, tangent) * input.tangent.w);
         return;
     }
@@ -157,9 +157,7 @@ SurfaceData toonSurface(StandardVaryings input, bool isFrontFace, out float alph
     surface.selfShadow = params.selfShadow;
     surface.rampMode = params.rampMode;
     surface.rampSteps = params.rampSteps;
-    surface.keyLightNormalization = max(params.keyLightNormalization, input.spare1.w);
-    surface.lightDirIntensity = input.spare0;
-    surface.lightColor = input.spare1;
+    surface.keyLightNormalization = params.keyLightNormalization;
     return surface;
 }
 

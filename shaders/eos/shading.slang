@@ -61,9 +61,6 @@ struct SurfaceData {
     float selfShadow;
     float rampMode;
     float rampSteps;
-    // Per-character key light copied from the vertex stage.
-    float4 lightDirIntensity;
-    float4 lightColor;
 };
 
 // Samples the CSM array for a lit mask. The comparison sampler returns 1 when
@@ -131,16 +128,13 @@ interface IShadingModel {
 
     float3 directLight(Surface surface, LightSample light);
     float3 indirect(Surface surface, AmbientSample ambient);
-    float3 finish(Surface surface, float3 accum);
-    float4 lightDirectionIntensity(Surface surface);
-    float4 lightColor(Surface surface);
+    // Received lighting before albedo: direct shading plus indirect GI.
+    float3 receivedLighting(Surface surface, LightSample light, AmbientSample ambient);
+    float3 finish(Surface surface, float3 accum, float3 lighting);
 };
 
 struct Unlit : IShadingModel {
     typealias Surface = SurfaceData;
-
-    float4 lightDirectionIntensity(SurfaceData surface) { return surface.lightDirIntensity; }
-    float4 lightColor(SurfaceData surface) { return surface.lightColor; }
 
     // Unlit is display-referred: the value reaches the output transform without
     // an exposure multiply, so it does not turn black at photographic EV100.
@@ -152,7 +146,11 @@ struct Unlit : IShadingModel {
         return float3(0.0);
     }
 
-    float3 finish(SurfaceData, float3 accum) {
+    float3 receivedLighting(SurfaceData, LightSample, AmbientSample) {
+        return float3(1.0);
+    }
+
+    float3 finish(SurfaceData, float3 accum, float3) {
         return accum;
     }
 };
@@ -164,15 +162,15 @@ float3 shade<T : IShadingModel>(
     float3 normal,
     float3 worldPosition,
     float3 geometricNormal,
-    float receiveShadow) {
+    float receiveShadow,
+    float4 lightDirIntensity,
+    float4 lightColor) {
     const float shadow = sampleShadow(worldPosition, geometricNormal, receiveShadow);
     LightSample light;
-    const float4 lightDirectionIntensity = model.lightDirectionIntensity(surface);
-    const float4 lightColor = model.lightColor(surface);
-    light.direction = normalize(lightDirectionIntensity.xyz);
+    light.direction = normalize(lightDirIntensity.xyz);
     light.color = lightColor.rgb;
     light.ndl = saturate(dot(normalize(normal), light.direction));
-    light.illuminance = lightDirectionIntensity.w;
+    light.illuminance = lightDirIntensity.w;
     light.shadow = shadow;
     light.attenuation = 1.0;
 
@@ -180,5 +178,8 @@ float3 shade<T : IShadingModel>(
     ambient.irradiance = view.ambient.rgb;
     ambient.illuminance = view.lightDirIntensity.w;
 
-    return model.finish(surface, model.directLight(surface, light) + model.indirect(surface, ambient));
+    const float3 direct = model.directLight(surface, light);
+    const float3 indirect = model.indirect(surface, ambient);
+    const float3 lighting = model.receivedLighting(surface, light, ambient);
+    return model.finish(surface, direct + indirect, lighting);
 }

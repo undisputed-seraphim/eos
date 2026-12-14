@@ -48,7 +48,7 @@ private:
 		SkinHandle skin{};
 		std::vector<SkinJoint> joints;
 		std::vector<eos::math::Mat4f> palette;
-		uint64_t revision = UINT64_MAX;
+		std::vector<uint64_t> jointRevisions;
 	};
 
 	[[nodiscard]] Slot* find(Entity owner) noexcept;
