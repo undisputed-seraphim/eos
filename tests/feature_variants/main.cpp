@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -18,9 +19,10 @@
 #include "eos/core/log.h"
 #include "eos/gpu/context.h"
 #include "eos/render/renderer.h"
-#include "eos/scene/gltf_scene.h"
+#include "eos/asset_runtime/instance.h"
 #include "feature_variants_material.h"
 #include "sample_content.h"
+#include "scene_helpers.h"
 
 namespace {
 
@@ -151,7 +153,7 @@ makeMorphQuad(eos::render::Renderer& renderer, const eos::samples::MeshData& qua
 }
 
 void buildScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle staticMesh,
 	eos::render::MeshHandle skinnedMesh,
 	eos::render::MaterialHandle material) {
@@ -165,7 +167,7 @@ void buildScene(
 	scene.lights.keyLight().illuminance = 100000.0f;
 
 	const auto add = [&](eos::render::MeshHandle mesh, float x) {
-		const eos::render::Entity entity = scene.create();
+		const eos::world::Entity entity = scene.create();
 		scene.transforms().setLocal(entity, eos::math::translationMatrix({x, 0.0f, 0.0f}));
 		scene.renderables().add(entity, {.mesh = mesh, .material = material});
 	};
@@ -257,17 +259,9 @@ int main() {
 	wgpu::Texture target = context.device().CreateTexture(&targetDescriptor);
 	wgpu::TextureView view = target.CreateView();
 
-	const eos::samples::MaterialAssets assets = eos::samples::materialAssets();
 	eos::render::RendererConfig config;
-	for (const eos::samples::MaterialPack& pack : assets.materialPacks)
-		config.materialPacks.push_back({std::string(pack.name), pack.json});
 	config.materialPacks.push_back({"feature_variants", eos::generated::kFeatureVariantsMaterialJson()});
 	config.materialPacks.push_back({"alpha_only", eos::generated::kAlphaOnlyMaterialJson()});
-	config.outputJson = assets.outputJson;
-	config.prepassJson = assets.prepassJson;
-	config.shadowJson = assets.shadowJson;
-	config.edgeJson = assets.edgeJson;
-	config.edgeMaskJson = assets.edgeMaskJson;
 
 	eos::render::Renderer renderer;
 	if (auto result = renderer.initialize(context, config); !result) {
@@ -296,7 +290,7 @@ int main() {
 	}
 	const eos::render::MaterialHandle materialValue = *materialHandle;
 
-	eos::render::Scene scene;
+	eos::world::Scene scene;
 	buildScene(scene, *staticMesh, *skinnedMesh, materialValue);
 	eos::render::View renderView;
 	renderView.outputTransform = 0;
@@ -349,7 +343,7 @@ int main() {
 		std::fprintf(stderr, "unsupported material setup failed: %s\n", unsupportedMaterial.error().message.c_str());
 		return 1;
 	}
-	const eos::render::RenderableDesc unsupportedDesc{.mesh = *skinnedMesh, .material = *unsupportedMaterial};
+	const eos::world::RenderableDesc unsupportedDesc{.mesh = *skinnedMesh, .material = *unsupportedMaterial};
 	// The same rejection is available at add time instead of waiting for
 	// prepare/pipeline construction.
 	const auto addTime = renderer.validateRenderable(unsupportedDesc);
@@ -360,10 +354,10 @@ int main() {
 			addTime ? "no error" : addTime.error().message.c_str());
 		return 1;
 	}
-	eos::render::Scene unsupportedScene;
+	eos::world::Scene unsupportedScene;
 	unsupportedScene.camera = scene.camera;
 	unsupportedScene.lights = scene.lights;
-	const eos::render::Entity only = unsupportedScene.create();
+	const eos::world::Entity only = unsupportedScene.create();
 	unsupportedScene.transforms().setLocal(only, eos::math::translationMatrix({0.0f, 0.0f, 0.0f}));
 	unsupportedScene.renderables().add(only, unsupportedDesc);
 	const auto unsupported = renderer.prepare(unsupportedScene, kColorFormat);
@@ -453,10 +447,10 @@ int main() {
 		std::fprintf(stderr, "alpha-only material setup failed: %s\n", alphaMaterial.error().message.c_str());
 		return 1;
 	}
-	eos::render::Scene alphaScene;
+	eos::world::Scene alphaScene;
 	alphaScene.camera = scene.camera;
 	alphaScene.lights = scene.lights;
-	const eos::render::Entity alphaEntity = alphaScene.create();
+	const eos::world::Entity alphaEntity = alphaScene.create();
 	alphaScene.transforms().setLocal(alphaEntity, eos::math::translationMatrix({0.0f, 0.0f, 0.0f}));
 	alphaScene.renderables().add(alphaEntity, {.mesh = *staticMesh, .material = *alphaMaterial});
 	if (auto result = renderer.prepare(alphaScene, kColorFormat); !result) {
@@ -481,13 +475,13 @@ int main() {
 	}
 
 	// render() skips one unsupported pair and still draws the valid item.
-	eos::render::Scene mixedScene;
+	eos::world::Scene mixedScene;
 	mixedScene.camera = scene.camera;
 	mixedScene.lights = scene.lights;
-	const eos::render::Entity validEntity = mixedScene.create();
+	const eos::world::Entity validEntity = mixedScene.create();
 	mixedScene.transforms().setLocal(validEntity, eos::math::translationMatrix({-0.7f, 0.0f, 0.0f}));
 	mixedScene.renderables().add(validEntity, {.mesh = *staticMesh, .material = materialValue});
-	const eos::render::Entity invalidEntity = mixedScene.create();
+	const eos::world::Entity invalidEntity = mixedScene.create();
 	mixedScene.transforms().setLocal(invalidEntity, eos::math::translationMatrix({0.7f, 0.0f, 0.0f}));
 	mixedScene.renderables().add(invalidEntity, {.mesh = *skinnedMesh, .material = *unsupportedMaterial});
 	if (auto result = renderer.render(mixedScene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
@@ -514,10 +508,10 @@ int main() {
 			return 1;
 		}
 		const std::array<float, 1> weights = {1.0f};
-		eos::render::Scene morphScene;
+		eos::world::Scene morphScene;
 		morphScene.camera = scene.camera;
 		morphScene.lights = scene.lights;
-		const eos::render::Entity entity = morphScene.create();
+		const eos::world::Entity entity = morphScene.create();
 		morphScene.renderables().add(entity, {.mesh = *morphMesh, .material = materialValue, .morphWeights = weights});
 		if (auto result = renderer.prepare(morphScene, kColorFormat); !result) {
 			std::fprintf(stderr, "morph scene prepare failed: %s\n", result.error().message.c_str());
@@ -577,10 +571,10 @@ int main() {
 			std::fprintf(stderr, "character configure failed: %s\n", result.error().message.c_str());
 			return 1;
 		}
-		eos::render::Scene characterScene;
+		eos::world::Scene characterScene;
 		characterScene.camera = scene.camera;
 		characterScene.lights = scene.lights;
-		const eos::render::Entity entity = characterScene.create();
+		const eos::world::Entity entity = characterScene.create();
 		characterScene.renderables().add(
 			entity, {.mesh = *staticMesh, .material = *litMaterial, .character = *character});
 		if (auto result = renderer.prepare(characterScene, kColorFormat); !result) {
@@ -621,10 +615,10 @@ int main() {
 			std::fprintf(stderr, "skin palette setup failed: %s\n", result.error().message.c_str());
 			return 1;
 		}
-		eos::render::Scene skinScene;
+		eos::world::Scene skinScene;
 		skinScene.camera = scene.camera;
 		skinScene.lights = scene.lights;
-		const eos::render::Entity entity = skinScene.create();
+		const eos::world::Entity entity = skinScene.create();
 		skinScene.renderables().add(entity, {.mesh = *skinnedMesh, .material = materialValue, .skin = *skin});
 		if (auto result = renderer.prepare(skinScene, kColorFormat); !result) {
 			std::fprintf(stderr, "skin scene prepare failed: %s\n", result.error().message.c_str());
@@ -680,10 +674,10 @@ int main() {
 			return 1;
 		}
 		const std::array<float, 1> weights = {1.0f};
-		eos::render::Scene deformScene;
+		eos::world::Scene deformScene;
 		deformScene.camera = scene.camera;
 		deformScene.lights = scene.lights;
-		const eos::render::Entity entity = deformScene.create();
+		const eos::world::Entity entity = deformScene.create();
 		deformScene.renderables().add(
 			entity, {.mesh = *deformMesh, .material = materialValue, .skin = *deformSkin, .morphWeights = weights});
 		if (auto result = renderer.prepare(deformScene, kColorFormat); !result) {
@@ -748,11 +742,11 @@ int main() {
 			std::fprintf(stderr, "skin destroy failed: %s\n", result.error().message.c_str());
 			return 1;
 		}
-		eos::render::Scene paletteScene;
+		eos::world::Scene paletteScene;
 		paletteScene.camera = scene.camera;
 		paletteScene.lights = scene.lights;
-		const auto addPaletteQuad = [&](eos::render::MeshHandle mesh, eos::render::SkinHandle skin) {
-			const eos::render::Entity entity = paletteScene.create();
+		const auto addPaletteQuad = [&](eos::render::MeshHandle mesh, eos::world::SkinHandle skin) {
+			const eos::world::Entity entity = paletteScene.create();
 			paletteScene.renderables().add(entity, {.mesh = mesh, .material = materialValue, .skin = skin});
 		};
 		addPaletteQuad(*skinnedMesh, *liveSkin);
@@ -807,11 +801,11 @@ int main() {
 		std::fprintf(stderr, "edge group configuration failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
-	eos::render::Scene edgeScene;
+	eos::world::Scene edgeScene;
 	edgeScene.camera = scene.camera;
 	edgeScene.lights = scene.lights;
 	const auto addEdgeQuad = [&](eos::render::MeshHandle mesh, float x) {
-		const eos::render::Entity entity = edgeScene.create();
+		const eos::world::Entity entity = edgeScene.create();
 		edgeScene.transforms().setLocal(entity, eos::math::translationMatrix({x, 0.0f, 0.0f}));
 		edgeScene.renderables().add(entity, {.mesh = mesh, .material = materialValue, .edgeGroup = edgeGroups.back()});
 	};
@@ -830,37 +824,88 @@ int main() {
 		return 1;
 	}
 
-	// VRM scene instantiation maps humanoid bones, exposes head axes, assigns
-	// one edge group per character only when edges are enabled, and applies
-	// skinned+morph animation clips through the engine scene module.
+	// VRM asset upload and instantiation maps humanoid bones, exposes head
+	// axes, assigns one edge group per character only when edges are enabled,
+	// and applies skinned+morph animation clips through InstancePose.
 	{
 		auto asset = eos::assets::loadGltf(std::string(EOS_FIXTURE_DIR) + "/VrmDeform.vrm");
 		if (!asset) {
 			std::fprintf(stderr, "VRM fixture load failed: %s\n", asset.error().message.c_str());
 			return 1;
 		}
-		eos::scene::GltfInstantiateOptions noEdges;
-		auto plain = eos::scene::instantiateGltf(renderer, *asset, noEdges);
+		auto uploaded = eos::asset_runtime::upload(renderer, *asset);
+		if (!uploaded) {
+			std::fprintf(stderr, "VRM fixture upload failed: %s\n", uploaded.error().message.c_str());
+			return 1;
+		}
+		std::shared_ptr<eos::asset_runtime::AssetResources> resources =
+			std::make_shared<eos::asset_runtime::AssetResources>(std::move(*uploaded));
+		eos::world::Scene plainScene;
+		eos::asset_runtime::InstanceOptions noEdges;
+		auto plain = eos::asset_runtime::instantiate(plainScene, *resources, noEdges);
 		if (!plain) {
 			std::fprintf(stderr, "VRM fixture instantiate failed: %s\n", plain.error().message.c_str());
 			return 1;
 		}
-		if (!plain->vrm || plain->edgeGroup) {
+		if (!resources->vrm() || plain->edgeGroup) {
 			std::fprintf(stderr, "VRM fixture flags were wrong\n");
 			return 1;
 		}
-		const eos::render::Entity headBone = plain->humanoidBone("head");
+		const eos::world::Entity headBone = plain->humanoidBone("head");
 		if (!headBone || plain->humanoidBone("hips") != plain->nodeEntities[1]) {
 			std::fprintf(stderr, "VRM humanoid role mapping failed\n");
 			return 1;
 		}
-		const eos::math::Vec3f headForwardVec = plain->headForward();
-		const eos::math::Vec3f headRightVec = plain->headRight();
+		const eos::math::Vec3f headForwardVec = plain->headForward(plainScene);
+		const eos::math::Vec3f headRightVec = plain->headRight(plainScene);
 		if (headForwardVec.z < 0.99f || headRightVec.x > -0.99f ||
 			std::abs(eos::math::dot(headForwardVec, headRightVec)) > 0.01f) {
 			std::fprintf(stderr, "VRM head axes were wrong\n");
 			return 1;
 		}
+		plainScene.renderables().forEach([&](eos::world::Entity, const eos::world::Renderable& renderable) {
+			if (renderable.edgeGroup) {
+				std::fprintf(stderr, "edges disabled still assigned a group\n");
+			}
+		});
+		if (auto applied = plain->applyAnimation(plainScene, 0, 0.5f); !applied) {
+			std::fprintf(stderr, "VRM animation apply failed: %s\n", applied.error().message.c_str());
+			return 1;
+		}
+		bool sawMorphAnimation = false;
+		plainScene.renderables().forEach([&](eos::world::Entity, const eos::world::Renderable& renderable) {
+			if (!renderable.morphWeights.empty()) {
+				sawMorphAnimation = true;
+				if (renderable.morphWeights[0] < 0.45f || renderable.morphWeights[0] > 0.55f) {
+					std::fprintf(stderr, "VRM morph weight animation was wrong\n");
+				}
+			}
+		});
+		if (!sawMorphAnimation) {
+			std::fprintf(stderr, "VRM morph animation never reached the renderable\n");
+			return 1;
+		}
+
+		eos::asset_runtime::InstanceOptions withEdges;
+		withEdges.edges = true;
+		eos::world::Scene vrmEdgeScene;
+		auto edged = eos::asset_runtime::instantiate(vrmEdgeScene, *resources, withEdges);
+		if (!edged || !edged->edgeGroup) {
+			std::fprintf(stderr, "VRM edge group was not allocated when enabled\n");
+			return 1;
+		}
+		bool assigned = true;
+		vrmEdgeScene.renderables().forEach([&](eos::world::Entity, const eos::world::Renderable& renderable) {
+			assigned = assigned && (renderable.edgeGroup == edged->edgeGroup);
+		});
+		if (!assigned) {
+			std::fprintf(stderr, "VRM primitives did not share one character edge group\n");
+			return 1;
+		}
+		eos::asset_runtime::destroyInstance(plainScene, renderer, *plain);
+		eos::asset_runtime::destroyInstance(vrmEdgeScene, renderer, *edged);
+		resources.reset();
+
 		// Rest head rotations are captured and cancelled: a rotated rest head
 		// still reports the canonical +Z/-X axes, then follows a pose delta.
 		{
@@ -868,24 +913,31 @@ int main() {
 			const eos::math::Mat4f restHead = rotatedAsset.nodeHierarchy[2].local;
 			rotatedAsset.nodeHierarchy[2].local =
 				restHead * eos::math::rotationMatrix(eos::math::fromEuler(0.7f, 0.2f, 0.1f));
-			auto rotated = eos::scene::instantiateGltf(renderer, rotatedAsset, noEdges);
+			auto rotatedUploaded = eos::asset_runtime::upload(renderer, rotatedAsset);
+			if (!rotatedUploaded) {
+				std::fprintf(stderr, "rotated-head VRM upload failed: %s\n", rotatedUploaded.error().message.c_str());
+				return 1;
+			}
+			eos::asset_runtime::AssetResources rotatedResources = std::move(*rotatedUploaded);
+			eos::world::Scene rotatedScene;
+			auto rotated = eos::asset_runtime::instantiate(rotatedScene, rotatedResources, noEdges);
 			if (!rotated) {
 				std::fprintf(stderr, "rotated-head VRM instantiate failed: %s\n", rotated.error().message.c_str());
 				return 1;
 			}
-			const eos::math::Vec3f restForward = rotated->headForward();
-			const eos::math::Vec3f restRight = rotated->headRight();
+			const eos::math::Vec3f restForward = rotated->headForward(rotatedScene);
+			const eos::math::Vec3f restRight = rotated->headRight(rotatedScene);
 			if (restForward.z < 0.99f || restRight.x > -0.99f) {
 				std::fprintf(stderr, "rotated rest head did not cancel in head axes\n");
 				return 1;
 			}
-			const eos::render::Entity rotatedHead = rotated->humanoidBone("head");
+			const eos::world::Entity rotatedHead = rotated->humanoidBone("head");
 			const eos::math::Mat4f restLocal = rotatedAsset.nodeHierarchy[2].local;
 			const eos::math::Mat4f posedLocal =
 				restLocal * eos::math::rotationMatrix(eos::math::fromAxisAngle({0.0f, 1.0f, 0.0f}, 1.57079632679f));
-			rotated->scene.transforms().setLocal(rotatedHead, posedLocal);
-			rotated->scene.transforms().update();
-			const eos::math::Vec3f posedForward = rotated->headForward();
+			rotatedScene.transforms().setLocal(rotatedHead, posedLocal);
+			rotatedScene.transforms().update();
+			const eos::math::Vec3f posedForward = rotated->headForward(rotatedScene);
 			const eos::math::Vec3f expected = eos::math::normalize(
 				eos::math::transformVector(posedLocal * eos::math::inverse(restLocal), {0.0f, 0.0f, 1.0f}));
 			if (eos::math::dot(posedForward, expected) < 0.999f) {
@@ -900,6 +952,7 @@ int main() {
 					expected.z);
 				return 1;
 			}
+			eos::asset_runtime::destroyInstance(rotatedScene, renderer, *rotated);
 		}
 
 		// A primitive without a material lazily creates the default material
@@ -908,49 +961,141 @@ int main() {
 			eos::assets::GltfAsset materialless = *asset;
 			for (eos::assets::RenderNode& node : materialless.nodes)
 				node.material = UINT32_MAX;
-			auto fallback = eos::scene::instantiateGltf(renderer, materialless, noEdges);
-			if (!fallback || fallback->scene.renderables().size() != 1u) {
+			auto uploadedMaterialless = eos::asset_runtime::upload(renderer, materialless);
+			if (!uploadedMaterialless) {
+				std::fprintf(stderr, "material-less VRM upload failed: %s\n", uploadedMaterialless.error().message.c_str());
+				return 1;
+			}
+			eos::asset_runtime::AssetResources materiallessResources = std::move(*uploadedMaterialless);
+			eos::world::Scene fallbackScene;
+			auto fallback = eos::asset_runtime::instantiate(fallbackScene, materiallessResources, noEdges);
+			if (!fallback || fallbackScene.renderables().size() != 1u) {
 				std::fprintf(stderr, "material-less primitive was not instantiated with the default material\n");
 				return 1;
 			}
+			eos::asset_runtime::destroyInstance(fallbackScene, renderer, *fallback);
 		}
-		plain->scene.renderables().forEach([&](eos::render::Entity, const eos::render::Renderable& renderable) {
-			if (renderable.edgeGroup) {
-				std::fprintf(stderr, "edges disabled still assigned a group\n");
+	}
+	// Two Seed-san instances share one upload in a single world scene, each
+	// with its own edge group and character override; destroying one instance
+	// releases only its per-instance state.
+	{
+		std::ifstream seedProbe(std::string(EOS_ASSET_DIR) + "/Seed-san/vrm/Seed-san.vrm", std::ios::binary);
+		if (seedProbe) {
+			seedProbe.close();
+			auto seed = eos::assets::loadGltf(std::string(EOS_ASSET_DIR) + "/Seed-san/vrm/Seed-san.vrm");
+			if (!seed) {
+				std::fprintf(stderr, "Seed-san load failed: %s\n", seed.error().message.c_str());
+				return 1;
 			}
-		});
-		if (auto applied = plain->applyAnimation(0, 0.5f); !applied) {
-			std::fprintf(stderr, "VRM animation apply failed: %s\n", applied.error().message.c_str());
-			return 1;
-		}
-		bool sawMorphAnimation = false;
-		plain->scene.renderables().forEach([&](eos::render::Entity, const eos::render::Renderable& renderable) {
-			if (!renderable.morphWeights.empty()) {
-				sawMorphAnimation = true;
-				if (renderable.morphWeights[0] < 0.45f || renderable.morphWeights[0] > 0.55f) {
-					std::fprintf(stderr, "VRM morph weight animation was wrong\n");
-				}
+			auto uploaded = eos::asset_runtime::upload(renderer, *seed);
+			if (!uploaded) {
+				std::fprintf(stderr, "Seed-san upload failed: %s\n", uploaded.error().message.c_str());
+				return 1;
 			}
-		});
-		if (!sawMorphAnimation) {
-			std::fprintf(stderr, "VRM morph animation never reached the renderable\n");
-			return 1;
-		}
+			std::shared_ptr<eos::asset_runtime::AssetResources> resources =
+				std::make_shared<eos::asset_runtime::AssetResources>(std::move(*uploaded));
+			eos::world::Scene crowdScene;
+			eos::samples::frameBounds(crowdScene.camera, resources->bounds());
+			crowdScene.camera.ev100 = -0.2630344058f;
+			crowdScene.lights.keyLight().direction = {0.3391511082f, 0.7752025330f, 0.5329517414f};
+			crowdScene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
+			crowdScene.lights.keyLight().illuminance = 1.0f;
+			crowdScene.lights.setAmbientFraction(0.05f);
 
-		eos::scene::GltfInstantiateOptions withEdges;
-		withEdges.edges = true;
-		auto edged = eos::scene::instantiateGltf(renderer, *asset, withEdges);
-		if (!edged || !edged->edgeGroup) {
-			std::fprintf(stderr, "VRM edge group was not allocated when enabled\n");
-			return 1;
-		}
-		bool assigned = true;
-		edged->scene.renderables().forEach([&](eos::render::Entity, const eos::render::Renderable& renderable) {
-			assigned = assigned && (renderable.edgeGroup == edged->edgeGroup);
-		});
-		if (!assigned) {
-			std::fprintf(stderr, "VRM primitives did not share one character edge group\n");
-			return 1;
+			eos::asset_runtime::InstanceOptions firstOptions;
+			firstOptions.edges = true;
+			firstOptions.edgeGroup = {.color = {0.95f, 0.2f, 0.12f, 1.0f}, .width = 0.004f, .threshold = 2.0f};
+			eos::render::CharacterDesc firstCharacter;
+			firstCharacter.overrideKeyLight = true;
+			firstCharacter.lightDirection = {0.2f, 0.9f, 0.3f};
+			firstCharacter.stencilReference = 4;
+			firstOptions.character = firstCharacter;
+
+			eos::asset_runtime::InstanceOptions secondOptions;
+			secondOptions.edges = true;
+			secondOptions.edgeGroup = {.color = {0.12f, 0.55f, 0.95f, 1.0f}, .width = 0.006f, .threshold = 3.0f};
+			eos::render::CharacterDesc secondCharacter;
+			secondCharacter.outlineWidthScale = 0.5f;
+			secondCharacter.stencilReference = 5;
+			secondOptions.character = secondCharacter;
+
+			auto first = eos::asset_runtime::instantiate(crowdScene, *resources, firstOptions);
+			auto second = eos::asset_runtime::instantiate(crowdScene, *resources, secondOptions);
+			if (!first || !second) {
+				std::fprintf(stderr, "two-instance Seed-san instantiate failed\n");
+				return 1;
+			}
+			if (!first->edgeGroup || !second->edgeGroup || first->edgeGroup == second->edgeGroup ||
+				!first->character || !second->character || first->character == second->character) {
+				std::fprintf(stderr, "two Seed-san instances did not receive distinct edge/character handles\n");
+				return 1;
+			}
+			bool sawFirst = false;
+			bool sawSecond = false;
+			bool sharedMesh = false;
+			bool sharedMaterial = false;
+			eos::world::MeshHandle firstMesh{};
+			eos::world::MaterialHandle firstMaterial{};
+			crowdScene.renderables().forEach([&](eos::world::Entity, const eos::world::Renderable& renderable) {
+				if (renderable.edgeGroup == first->edgeGroup && renderable.character == first->character) {
+					sawFirst = true;
+					firstMesh = renderable.mesh;
+					firstMaterial = renderable.material;
+				}
+				if (renderable.edgeGroup == second->edgeGroup && renderable.character == second->character) {
+					sawSecond = true;
+					sharedMesh = renderable.mesh == firstMesh;
+					sharedMaterial = renderable.material == firstMaterial;
+				}
+			});
+			if (!sawFirst || !sawSecond || !sharedMesh || !sharedMaterial) {
+				std::fprintf(stderr, "two-instance renderable assignment or shared resources were wrong\n");
+				return 1;
+			}
+			if (auto result = renderer.prepare(crowdScene, kColorFormat); !result) {
+				std::fprintf(stderr, "two-instance prepare failed: %s\n", result.error().message.c_str());
+				return 1;
+			}
+			if (!waitUntilReady(context, renderer)) {
+				std::fprintf(stderr, "two-instance scene did not become ready\n");
+				return 1;
+			}
+			if (auto result = renderer.render(crowdScene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+				std::fprintf(stderr, "two-instance render failed: %s\n", result.error().message.c_str());
+				return 1;
+			}
+			const size_t allCount = crowdScene.renderables().size();
+			const size_t secondCount = [&] {
+				size_t count = 0;
+				crowdScene.renderables().forEach([&](eos::world::Entity, const eos::world::Renderable& renderable) {
+					if (renderable.edgeGroup == second->edgeGroup)
+						++count;
+				});
+				return count;
+			}();
+			eos::asset_runtime::destroyInstance(crowdScene, renderer, *first);
+			if (crowdScene.renderables().size() != allCount - (allCount - secondCount)) {
+				std::fprintf(stderr, "destroying one instance removed the wrong renderables\n");
+				return 1;
+			}
+			if (auto result = renderer.render(crowdScene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+				std::fprintf(stderr, "remaining instance render failed: %s\n", result.error().message.c_str());
+				return 1;
+			}
+			eos::asset_runtime::destroyInstance(crowdScene, renderer, *second);
+			if (crowdScene.renderables().size() != 0u) {
+				std::fprintf(stderr, "destroying both instances left renderables behind\n");
+				return 1;
+			}
+			resources.reset();
+			eos::world::RenderableDesc staleDesc;
+			staleDesc.mesh = firstMesh;
+			staleDesc.material = firstMaterial;
+			if (renderer.validateRenderable(staleDesc).has_value()) {
+				std::fprintf(stderr, "released asset resources still validated\n");
+				return 1;
+			}
 		}
 	}
 
@@ -1012,12 +1157,12 @@ int main() {
 			std::fprintf(stderr, "direct texture create failed\n");
 			return 1;
 		}
-		if (auto result = renderer.destroyTexture(*directTexture); !result) {
-			std::fprintf(stderr, "direct texture destroy failed: %s\n", result.error().message.c_str());
+		if (auto result = renderer.releaseTexture(*directTexture); !result) {
+			std::fprintf(stderr, "direct texture release failed: %s\n", result.error().message.c_str());
 			return 1;
 		}
-		if (renderer.destroyTexture(*directTexture).has_value()) {
-			std::fprintf(stderr, "stale direct texture destroy was accepted\n");
+		if (renderer.releaseTexture(*directTexture).has_value()) {
+			std::fprintf(stderr, "stale direct texture release was accepted\n");
 			return 1;
 		}
 
@@ -1047,12 +1192,12 @@ int main() {
 
 		// A renderable still holding the stale mesh handle must become
 		// non-drawable instead of drawing the new mesh that reused the slot.
-		eos::render::Scene staleScene;
+		eos::world::Scene staleScene;
 		staleScene.camera = scene.camera;
 		staleScene.lights = scene.lights;
-		const eos::render::Entity staleEntity = staleScene.create();
+		const eos::world::Entity staleEntity = staleScene.create();
 		staleScene.renderables().add(staleEntity, {.mesh = oldMesh, .material = materialValue});
-		const eos::render::Entity liveEntity = staleScene.create();
+		const eos::world::Entity liveEntity = staleScene.create();
 		staleScene.transforms().setLocal(liveEntity, eos::math::translationMatrix({0.2f, 0.0f, 0.0f}));
 		staleScene.renderables().add(liveEntity, {.mesh = *reusedMesh, .material = materialValue});
 		if (auto result = renderer.prepare(staleScene, kColorFormat); !result) {
@@ -1102,15 +1247,15 @@ int main() {
 			std::fprintf(stderr, "queue offset mesh failed\n");
 			return 1;
 		}
-		eos::render::Scene offsetScene;
+		eos::world::Scene offsetScene;
 		offsetScene.camera = scene.camera;
 		offsetScene.lights = scene.lights;
 		offsetScene.camera.position = {0.0f, 0.0f, 3.0f};
 		offsetScene.camera.target = {0.0f, 0.0f, 0.0f};
 		offsetScene.lights.keyLight().direction = {0.0f, 0.0f, 1.0f};
-		const eos::render::Entity bottom = offsetScene.create();
+		const eos::world::Entity bottom = offsetScene.create();
 		offsetScene.renderables().add(bottom, {.mesh = *offsetMesh, .material = *blue});
-		const eos::render::Entity top = offsetScene.create();
+		const eos::world::Entity top = offsetScene.create();
 		offsetScene.renderables().add(top, {.mesh = *offsetMesh, .material = *red});
 		if (auto result = renderer.prepare(offsetScene, kColorFormat); !result) {
 			std::fprintf(stderr, "queue offset prepare failed: %s\n", result.error().message.c_str());

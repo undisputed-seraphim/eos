@@ -5,7 +5,7 @@
 #include <span>
 
 #include "eos/core/math.h"
-#include "eos/render/scene.h"
+#include "eos/world/scene.h"
 
 namespace eos::render {
 
@@ -32,8 +32,8 @@ struct ShadowCascades {
 // x/y plane to whole shadow-map texels, so small camera motion does not slide
 // the shadow pattern.
 [[nodiscard]] ShadowCascades computeShadowCascades(
-	const Camera& camera,
-	const DirectionalLight& light,
+	const world::Camera& camera,
+	const world::DirectionalLight& light,
 	float aspect,
 	uint32_t cascadeCount = kShadowCascadeCount,
 	uint32_t mapSize = 1024,
@@ -43,8 +43,8 @@ struct ShadowCascades {
 // depth range is extended toward the light by the furthest caster that lies
 // outside its sphere, so off-centre casters are not clipped.
 [[nodiscard]] ShadowCascades computeShadowCascades(
-	const Camera& camera,
-	const DirectionalLight& light,
+	const world::Camera& camera,
+	const world::DirectionalLight& light,
 	float aspect,
 	uint32_t cascadeCount,
 	uint32_t mapSize,

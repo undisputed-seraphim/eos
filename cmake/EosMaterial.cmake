@@ -48,10 +48,11 @@ function(eos_add_shader_pack name)
   endif()
 
   set(_header "${ARG_OUT_DIR}/${name}_material.h")
+  set(_params "${ARG_OUT_DIR}/${name}_params.h")
   set(_json "${ARG_OUT_DIR}/${name}.json")
 
   add_custom_command(
-    OUTPUT "${_header}" "${_json}"
+    OUTPUT "${_header}" "${_params}" "${_json}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${ARG_OUT_DIR}"
     COMMAND "${Python3_EXECUTABLE}" "${EOS_MATC}"
       --slangc "${EOS_SLANGC_EXECUTABLE}"
@@ -72,8 +73,9 @@ function(eos_add_shader_pack name)
     COMMENT "Compiling shader pack ${name}"
     VERBATIM)
 
-  add_custom_target(eos_shader_pack_${name} ALL DEPENDS "${_header}" "${_json}")
+  add_custom_target(eos_shader_pack_${name} ALL DEPENDS "${_header}" "${_params}" "${_json}")
 
   set(EOS_SHADER_${name}_OUT_DIR "${ARG_OUT_DIR}" PARENT_SCOPE)
   set(EOS_SHADER_${name}_HEADER "${_header}" PARENT_SCOPE)
+  set(EOS_SHADER_${name}_PARAMS "${_params}" PARENT_SCOPE)
 endfunction()

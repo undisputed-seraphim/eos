@@ -38,7 +38,7 @@ target_link_libraries(eos_unit_tests PRIVATE
   eos::render
   eos::material
   eos::assets
-  eos::scene)
+  eos::asset_runtime)
 target_include_directories(eos_unit_tests PRIVATE
   "${CMAKE_CURRENT_BINARY_DIR}/shaders/test_variant_axes"
   "${CMAKE_CURRENT_BINARY_DIR}/shaders/test_pass_state")

@@ -56,7 +56,7 @@ bool parseArgs(int argc, char** argv, Options& options) {
 	return options.width > 0 && options.height > 0;
 }
 
-void buildScene(eos::render::Scene& scene, eos::render::MeshHandle mesh, eos::render::MaterialHandle material) {
+void buildScene(eos::world::Scene& scene, eos::render::MeshHandle mesh, eos::render::MaterialHandle material) {
 	scene.clear();
 	scene.camera.position = {13.0f, 10.0f, 17.0f};
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
@@ -77,7 +77,7 @@ void buildScene(eos::render::Scene& scene, eos::render::MeshHandle mesh, eos::re
 					static_cast<float>(y) * kSpacing - offset,
 					static_cast<float>(z) * kSpacing - offset,
 				};
-				const eos::render::Entity entity = scene.create();
+				const eos::world::Entity entity = scene.create();
 				scene.transforms().setLocal(entity, eos::math::translationMatrix(position) * scale);
 				scene.renderables().add(entity, {.mesh = mesh, .material = material});
 			}
@@ -150,15 +150,7 @@ int main(int argc, char** argv) {
 	wgpu::Texture target = context.device().CreateTexture(&targetDescriptor);
 	wgpu::TextureView view = target.CreateView();
 
-	const eos::samples::MaterialAssets assets = eos::samples::materialAssets();
 	eos::render::RendererConfig config;
-	for (const eos::samples::MaterialPack& pack : assets.materialPacks)
-		config.materialPacks.push_back({std::string(pack.name), pack.json});
-	config.outputJson = assets.outputJson;
-	config.prepassJson = assets.prepassJson;
-	config.shadowJson = assets.shadowJson;
-	config.edgeJson = assets.edgeJson;
-	config.edgeMaskJson = assets.edgeMaskJson;
 
 	eos::render::Renderer renderer;
 	if (auto result = renderer.initialize(context, config); !result) {
@@ -188,7 +180,7 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 
-	eos::render::Scene scene;
+	eos::world::Scene scene;
 	buildScene(scene, *mesh, *materialHandle);
 	eos::render::View renderView;
 

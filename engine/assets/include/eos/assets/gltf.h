@@ -8,9 +8,9 @@
 #include <vector>
 
 #include "eos/assets/texture.h"
-#include "eos/core/animation.h"
 #include "eos/core/error.h"
 #include "eos/core/math.h"
+#include "eos/world/animation.h"
 
 namespace eos::assets {
 
@@ -47,12 +47,6 @@ struct Skin {
 	std::vector<uint32_t> joints;
 	std::vector<eos::math::Mat4f> inverseBindMatrices;
 };
-
-using eos::AnimationChannel;
-using eos::AnimationClip;
-using eos::AnimationInterpolation;
-using eos::AnimationPath;
-using eos::AnimationSampler;
 
 // glTF node hierarchy, retained for joint traversal and future humanoid
 // mapping. RenderNode stays flattened per primitive for the renderer.
@@ -119,7 +113,6 @@ struct MToonMaterial {
 	bool present = false;
 	bool transparentWithZWrite = false;
 	int32_t renderQueueOffsetNumber = 0;
-	eos::math::Vec4f baseColorFactor{1.0f, 1.0f, 1.0f, 1.0f};
 	eos::math::Vec4f shadeColorFactor{0.0f, 0.0f, 0.0f, 1.0f};
 	float shadingShiftFactor = 0.0f;
 	float shadingShiftTextureScale = 1.0f;
@@ -134,24 +127,16 @@ struct MToonMaterial {
 	float outlineWidthFactor = 0.0f;
 	OutlineWidthMode outlineWidthMode = OutlineWidthMode::None;
 	float outlineLightingMixFactor = 1.0f;
-	float uvAnimationScrollXSpeedFactor = 0.0f;
-	float uvAnimationScrollYSpeedFactor = 0.0f;
-	float uvAnimationRotationSpeedFactor = 0.0f;
 	TextureSlot shadeMultiplyTexture;
 	TextureSlot shadingShiftTexture;
 	TextureSlot matcapTexture;
 	TextureSlot rimMultiplyTexture;
 	TextureSlot outlineWidthMultiplyTexture;
-	TextureSlot uvAnimationMaskTexture;
 };
 
 struct Material {
 	eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
 	eos::math::Vec3f emissive{0.0f, 0.0f, 0.0f};
-	uint32_t baseColorTexture = UINT32_MAX;
-	uint32_t emissiveTexture = UINT32_MAX;
-	uint32_t normalTexture = UINT32_MAX;
-	uint32_t occlusionTexture = UINT32_MAX;
 	TextureSlot baseColorSlot;
 	TextureSlot emissiveSlot;
 	TextureSlot normalSlot;
@@ -258,7 +243,7 @@ struct GltfAsset {
 	std::vector<Texture> textures;
 	std::vector<Node> nodeHierarchy;
 	std::vector<Skin> skins;
-	std::vector<AnimationClip> animations;
+	std::vector<eos::world::AnimationClip> animations;
 	std::vector<RenderNode> nodes;
 	VrmData vrm;
 	eos::math::AABB bounds = eos::math::AABB::empty();

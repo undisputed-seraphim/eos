@@ -262,15 +262,7 @@ public:
 		}
 
 		if (!renderer_.initialized()) {
-			const eos::samples::MaterialAssets assets = eos::samples::materialAssets();
 			eos::render::RendererConfig config;
-			for (const eos::samples::MaterialPack& pack : assets.materialPacks)
-				config.materialPacks.push_back({std::string(pack.name), pack.json});
-			config.outputJson = assets.outputJson;
-			config.prepassJson = assets.prepassJson;
-			config.shadowJson = assets.shadowJson;
-			config.edgeJson = assets.edgeJson;
-			config.edgeMaskJson = assets.edgeMaskJson;
 			if (auto result = renderer_.initialize(context_, config); !result) {
 				std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;
@@ -296,7 +288,7 @@ public:
 			}
 		}
 		if (!renderer_.ready(surface_->format())) {
-			if (auto result = renderer_.prepare(viewerScene_.gltf.scene, surface_->format()); !result) {
+			if (auto result = renderer_.prepare(viewerScene_.scene, surface_->format()); !result) {
 				std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;
 			}
@@ -318,10 +310,10 @@ public:
 				return SDL_APP_FAILURE;
 			}
 		}
-		if (viewerScene_.gltf.hasSpringBones())
-			viewerScene_.gltf.stepSpringBones(1.0f / 60.0f);
+		if (viewerScene_.instance.hasSpringBones())
+			viewerScene_.instance.stepSpringBones(viewerScene_.scene, 1.0f / 60.0f);
 		if (auto result = renderer_.render(
-				viewerScene_.gltf.scene, viewerScene_.gltf.view, frame->view, surface_->format(), width_, height_);
+				viewerScene_.scene, viewerScene_.view, frame->view, surface_->format(), width_, height_);
 			!result) {
 			std::fprintf(stderr, "render failed: %s\n", result.error().message.c_str());
 			return SDL_APP_FAILURE;
@@ -370,34 +362,34 @@ public:
 				return SDL_APP_SUCCESS;
 			if (event.key.key == SDLK_T) {
 				options_.viewer.outputTransform = options_.viewer.outputTransform == 0 ? 1 : 0;
-				viewerScene_.gltf.view.outputTransform = options_.viewer.outputTransform;
+				viewerScene_.view.outputTransform = options_.viewer.outputTransform;
 				EOS_LOG_INFO(kLogger, "output transform: {}", options_.viewer.outputTransform);
 			} else if (event.key.key == SDLK_O) {
 				options_.viewer.outlines = !options_.viewer.outlines;
 				eos::render::CharacterDesc desc;
 				desc.outlineWidthScale = options_.viewer.outlines ? 1.0f : 0.0f;
-				if (auto result = renderer_.configureCharacter(viewerScene_.character, desc); !result)
+				if (auto result = renderer_.configureCharacter(viewerScene_.instance.character, desc); !result)
 					EOS_LOG_WARN(kLogger, "outline toggle failed: {}", result.error().message);
 				EOS_LOG_INFO(kLogger, "outlines: {}", options_.viewer.outlines);
 			} else if (event.key.key == SDLK_S) {
 				options_.viewer.shadows = !options_.viewer.shadows;
-				viewerScene_.gltf.view.shadows = options_.viewer.shadows;
+				viewerScene_.view.shadows = options_.viewer.shadows;
 				EOS_LOG_INFO(kLogger, "shadows: {}", options_.viewer.shadows);
 			} else if (event.key.key == SDLK_R) {
 				resetCamera();
 			} else if (event.key.key == SDLK_LEFT || event.key.key == SDLK_RIGHT) {
 				options_.viewer.lightYaw += event.key.key == SDLK_LEFT ? -0.08f : 0.08f;
-				eos::samples::applyVrmLight(viewerScene_.gltf.scene, options_.viewer);
+				eos::samples::applyVrmLight(viewerScene_.scene, options_.viewer);
 				EOS_LOG_INFO(kLogger, "light yaw: {}", options_.viewer.lightYaw);
 			} else if (event.key.key == SDLK_UP || event.key.key == SDLK_DOWN) {
 				options_.viewer.lightPitch =
 					std::clamp(options_.viewer.lightPitch + (event.key.key == SDLK_UP ? 0.08f : -0.08f), -1.5f, 1.5f);
-				eos::samples::applyVrmLight(viewerScene_.gltf.scene, options_.viewer);
+				eos::samples::applyVrmLight(viewerScene_.scene, options_.viewer);
 				EOS_LOG_INFO(kLogger, "light pitch: {}", options_.viewer.lightPitch);
 			} else if (event.key.key == SDLK_Z || event.key.key == SDLK_X) {
 				options_.viewer.illuminance =
 					std::clamp(options_.viewer.illuminance * (event.key.key == SDLK_Z ? 0.8f : 1.25f), 0.01f, 100.0f);
-				eos::samples::applyVrmLight(viewerScene_.gltf.scene, options_.viewer);
+				eos::samples::applyVrmLight(viewerScene_.scene, options_.viewer);
 				EOS_LOG_INFO(kLogger, "light illuminance: {}", options_.viewer.illuminance);
 			}
 			return SDL_APP_CONTINUE;
@@ -431,6 +423,8 @@ public:
 			SDL_RemoveEventWatch(&VrmViewerApp::eventWatch, this);
 		captureTexture_ = {};
 		captureView_ = {};
+		viewerScene_.resources.reset();
+		viewerScene_.instance = {};
 		renderer_.shutdown();
 		if (surface_)
 			surface_->unconfigure();
@@ -468,14 +462,17 @@ private:
 			std::fprintf(stderr, "VRM scene setup failed: %s\n", built.error().message.c_str());
 			return false;
 		}
-		viewerScene_ = std::move(*built);
+		viewerScene_.scene = std::move(built->scene);
+		viewerScene_.resources = std::move(built->resources);
+		viewerScene_.instance = std::move(built->instance);
+		viewerScene_.view = built->view;
 		initOrbit();
 		return true;
 	}
 
 	void initOrbit() {
-		orbitTarget_ = viewerScene_.gltf.scene.camera.target;
-		const eos::math::Vec3f offset = viewerScene_.gltf.scene.camera.position - orbitTarget_;
+		orbitTarget_ = viewerScene_.scene.camera.target;
+		const eos::math::Vec3f offset = viewerScene_.scene.camera.position - orbitTarget_;
 		orbitDistance_ = std::max(eos::math::length(offset), 1.0e-3f);
 		orbitYaw_ = std::atan2(offset.x, offset.z);
 		orbitPitch_ = std::asin(std::clamp(offset.y / orbitDistance_, -1.0f, 1.0f));
@@ -487,11 +484,11 @@ private:
 
 	void updateCameraFromOrbit() {
 		const float cosPitch = std::cos(orbitPitch_);
-		viewerScene_.gltf.scene.camera.position = orbitTarget_ + eos::math::Vec3f{
-																	 orbitDistance_ * cosPitch * std::sin(orbitYaw_),
-																	 orbitDistance_ * std::sin(orbitPitch_),
-																	 orbitDistance_ * cosPitch * std::cos(orbitYaw_)};
-		viewerScene_.gltf.scene.camera.target = orbitTarget_;
+		viewerScene_.scene.camera.position = orbitTarget_ + eos::math::Vec3f{
+																orbitDistance_ * cosPitch * std::sin(orbitYaw_),
+																orbitDistance_ * std::sin(orbitPitch_),
+																orbitDistance_ * cosPitch * std::cos(orbitYaw_)};
+		viewerScene_.scene.camera.target = orbitTarget_;
 	}
 
 	void resetCamera() {
@@ -524,7 +521,7 @@ private:
 		}
 		if (!captureStarted_) {
 			captureStarted_ = true;
-			if (auto result = renderer_.prepare(viewerScene_.gltf.scene, wgpu::TextureFormat::RGBA8Unorm); !result) {
+			if (auto result = renderer_.prepare(viewerScene_.scene, wgpu::TextureFormat::RGBA8Unorm); !result) {
 				std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;
 			}
@@ -542,8 +539,8 @@ private:
 			return SDL_APP_CONTINUE;
 		captureRendered_ = true;
 		if (auto result = renderer_.render(
-				viewerScene_.gltf.scene,
-				viewerScene_.gltf.view,
+				viewerScene_.scene,
+				viewerScene_.view,
 				captureView_,
 				wgpu::TextureFormat::RGBA8Unorm,
 				kCaptureWidth,
@@ -586,6 +583,7 @@ private:
 
 	AppOptions options_;
 	eos::samples::VrmViewerScene viewerScene_;
+	std::shared_ptr<eos::asset_runtime::AssetResources> resourcesHolder_;
 	SDL_Window* window_ = nullptr;
 	wgpu::Instance instance_;
 	eos::gpu::Context context_;

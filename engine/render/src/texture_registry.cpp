@@ -13,25 +13,8 @@ void TextureRegistry::initialize(wgpu::Device device, wgpu::Queue queue) noexcep
 
 void TextureRegistry::clear() noexcept {
 	slots_.clear();
-	freeSlots_.clear();
 	device_ = {};
 	queue_ = {};
-}
-
-TextureRegistry::Slot* TextureRegistry::find(TextureHandle handle) noexcept {
-	if (!handle || handle.index >= slots_.size() || !slots_[handle.index].alive ||
-		slots_[handle.index].generation != handle.generation) {
-		return nullptr;
-	}
-	return &slots_[handle.index];
-}
-
-const TextureRegistry::Slot* TextureRegistry::find(TextureHandle handle) const noexcept {
-	if (!handle || handle.index >= slots_.size() || !slots_[handle.index].alive ||
-		slots_[handle.index].generation != handle.generation) {
-		return nullptr;
-	}
-	return &slots_[handle.index];
 }
 
 Result<TextureHandle> TextureRegistry::add(const MaterialTexture& materialTexture) {
@@ -79,26 +62,17 @@ Result<TextureHandle> TextureRegistry::add(const MaterialTexture& materialTextur
 			&destination, level.data, static_cast<size_t>(level.width) * level.height * 4, &layout, &writeSize);
 	}
 
-	uint32_t slotIndex = UINT32_MAX;
-	if (!freeSlots_.empty()) {
-		slotIndex = freeSlots_.back();
-		freeSlots_.pop_back();
-	} else {
-		slotIndex = static_cast<uint32_t>(slots_.size());
-		slots_.push_back(Slot{});
-		slots_[slotIndex].generation = 1;
-	}
-	Slot& slot = slots_[slotIndex];
+	Slot slot;
 	slot.name = std::string(materialTexture.name);
 	slot.texture = std::move(texture);
 	slot.view = std::move(view);
 	slot.refCount = 1;
-	slot.alive = true;
-	return TextureHandle{slotIndex, slot.generation};
+	slot.srgb = materialTexture.srgb;
+	return slots_.emplace(std::move(slot));
 }
 
 Result<void> TextureRegistry::retain(TextureHandle handle) {
-	Slot* slot = find(handle);
+	Slot* slot = slots_.get(handle);
 	if (slot == nullptr)
 		return makeError("invalid texture handle", "eos.render");
 	++slot->refCount;
@@ -106,31 +80,30 @@ Result<void> TextureRegistry::retain(TextureHandle handle) {
 }
 
 Result<void> TextureRegistry::release(TextureHandle handle) {
-	Slot* slot = find(handle);
+	Slot* slot = slots_.get(handle);
 	if (slot == nullptr)
 		return makeError("invalid texture handle", "eos.render");
 	if (slot->refCount > 1) {
 		--slot->refCount;
 		return {};
 	}
-	slot->refCount = 0;
-	slot->alive = false;
-	slot->name.clear();
-	slot->texture = {};
-	slot->view = {};
-	slot->generation = slot->generation == 0 ? 1 : slot->generation + 1;
-	freeSlots_.push_back(handle.index);
+	(void)slots_.destroy(handle);
 	return {};
 }
 
 uint32_t TextureRegistry::refCount(TextureHandle handle) const noexcept {
-	const Slot* slot = find(handle);
+	const Slot* slot = slots_.get(handle);
 	return slot != nullptr ? slot->refCount : 0;
 }
 
 wgpu::TextureView TextureRegistry::view(TextureHandle handle) const noexcept {
-	const Slot* slot = find(handle);
+	const Slot* slot = slots_.get(handle);
 	return slot != nullptr ? slot->view : wgpu::TextureView{};
+}
+
+bool TextureRegistry::isSrgb(TextureHandle handle) const noexcept {
+	const Slot* slot = slots_.get(handle);
+	return slot != nullptr && slot->srgb;
 }
 
 } // namespace eos::render

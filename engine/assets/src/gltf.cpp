@@ -337,11 +337,6 @@ parseMtoonMaterial(const boost::json::object& extension, const std::vector<uint3
 	material.outlineLightingMixFactor = jsonFloat(jsonMember(extension, "outlineLightingMixFactor"), 1.0f);
 	material.outlineWidthMultiplyTexture =
 		parseVrmTextureSlot(jsonMember(extension, "outlineWidthMultiplyTexture"), textureToAsset);
-	material.uvAnimationMaskTexture =
-		parseVrmTextureSlot(jsonMember(extension, "uvAnimationMaskTexture"), textureToAsset);
-	material.uvAnimationScrollXSpeedFactor = jsonFloat(jsonMember(extension, "uvAnimationScrollXSpeedFactor"), 0.0f);
-	material.uvAnimationScrollYSpeedFactor = jsonFloat(jsonMember(extension, "uvAnimationScrollYSpeedFactor"), 0.0f);
-	material.uvAnimationRotationSpeedFactor = jsonFloat(jsonMember(extension, "uvAnimationRotationSpeedFactor"), 0.0f);
 	const std::string mode = jsonString(jsonMember(extension, "outlineWidthMode"), "none");
 	if (mode == "worldCoordinates")
 		material.outlineWidthMode = OutlineWidthMode::WorldCoordinates;
@@ -628,49 +623,43 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 	const cgltf_data& data = *guard.data;
 	GltfAsset asset;
 
-	boost::json::value document;
-	{
+	const auto findExtension =
+		[](const cgltf_extension* extensions, size_t count, std::string_view name) -> const cgltf_extension* {
+		for (size_t index = 0; index < count; ++index) {
+			if (extensions[index].name != nullptr && extensions[index].data != nullptr &&
+				std::string_view(extensions[index].name) == name) {
+				return &extensions[index];
+			}
+		}
+		return nullptr;
+	};
+	const auto parseExtension = [](const cgltf_extension& extension) -> Result<boost::json::value> {
 		std::error_code error;
-		document = boost::json::parse(std::string_view(data.json, data.json_size), error);
+		boost::json::value parsed = boost::json::parse(std::string_view(extension.data), error);
 		if (error)
-			return makeError("failed to parse glTF JSON for extensions", "eos.assets");
+			return makeError("failed to parse glTF extension JSON", "eos.assets");
+		return parsed;
+	};
+
+	boost::json::object rootExtensions;
+	for (const std::string_view name : {"VRMC_vrm", "VRMC_springBone"}) {
+		const cgltf_extension* extension = findExtension(data.data_extensions, data.data_extensions_count, name);
+		if (extension == nullptr)
+			continue;
+		auto parsed = parseExtension(*extension);
+		if (!parsed)
+			return makeError(parsed.error().message, parsed.error().code);
+		rootExtensions[std::string(name)] = std::move(*parsed);
 	}
-	if (auto parsedVrm = parseVrmDocument(document, data.nodes_count); !parsedVrm)
+	boost::json::value rootDocument = boost::json::object{};
+	rootDocument.as_object()["extensions"] = std::move(rootExtensions);
+	if (auto parsedVrm = parseVrmDocument(rootDocument, data.nodes_count); !parsedVrm)
 		return makeError(parsedVrm.error().message, parsedVrm.error().code);
 	else
 		asset.vrm = std::move(*parsedVrm);
 
 	std::vector<bool> srgbImages(data.images_count, false);
-	const boost::json::value* rootDocument = document.is_object() ? &document : nullptr;
-	const boost::json::object* rootObject = jsonObject(rootDocument);
-	const boost::json::array* rawMaterials =
-		rootObject != nullptr ? jsonArray(jsonMember(*rootObject, "materials")) : nullptr;
-	if (rawMaterials != nullptr) {
-		const auto markRawTexture = [&](const boost::json::value* info) {
-			const boost::json::object* object = jsonObject(info);
-			if (object == nullptr)
-				return;
-			const int64_t textureIndex = jsonInt(jsonMember(*object, "index"), -1);
-			if (textureIndex < 0 || static_cast<size_t>(textureIndex) >= data.textures_count)
-				return;
-			const cgltf_texture& texture = data.textures[textureIndex];
-			if (texture.image != nullptr)
-				srgbImages[static_cast<size_t>(texture.image - data.images)] = true;
-		};
-		for (const boost::json::value& rawMaterial : *rawMaterials) {
-			const boost::json::object* materialObject = jsonObject(&rawMaterial);
-			if (materialObject == nullptr)
-				continue;
-			const boost::json::object* extensions = jsonObject(jsonMember(*materialObject, "extensions"));
-			const boost::json::object* mtoon =
-				extensions != nullptr ? jsonObject(jsonMember(*extensions, "VRMC_materials_mtoon")) : nullptr;
-			if (mtoon == nullptr)
-				continue;
-			markRawTexture(jsonMember(*mtoon, "shadeMultiplyTexture"));
-			markRawTexture(jsonMember(*mtoon, "rimMultiplyTexture"));
-			markRawTexture(jsonMember(*mtoon, "matcapTexture"));
-		}
-	}
+	std::vector<std::optional<boost::json::value>> mtoonExtensions(data.materials_count);
 	for (cgltf_size index = 0; index < data.materials_count; ++index) {
 		const cgltf_material& material = data.materials[index];
 		if (material.pbr_metallic_roughness.base_color_texture.texture != nullptr) {
@@ -683,6 +672,31 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 			if (texture.image != nullptr)
 				srgbImages[static_cast<size_t>(texture.image - data.images)] = true;
 		}
+		const cgltf_extension* extension =
+			findExtension(material.extensions, material.extensions_count, "VRMC_materials_mtoon");
+		if (extension == nullptr)
+			continue;
+		auto parsed = parseExtension(*extension);
+		if (!parsed)
+			return makeError(parsed.error().message, parsed.error().code);
+		mtoonExtensions[static_cast<size_t>(index)] = std::move(*parsed);
+		const boost::json::object* mtoon = jsonObject(&*mtoonExtensions[static_cast<size_t>(index)]);
+		if (mtoon == nullptr)
+			continue;
+		const auto markRawTexture = [&](const boost::json::value* info) {
+			const boost::json::object* object = jsonObject(info);
+			if (object == nullptr)
+				return;
+			const int64_t textureIndex = jsonInt(jsonMember(*object, "index"), -1);
+			if (textureIndex < 0 || static_cast<size_t>(textureIndex) >= data.textures_count)
+				return;
+			const cgltf_texture& texture = data.textures[textureIndex];
+			if (texture.image != nullptr)
+				srgbImages[static_cast<size_t>(texture.image - data.images)] = true;
+		};
+		markRawTexture(jsonMember(*mtoon, "shadeMultiplyTexture"));
+		markRawTexture(jsonMember(*mtoon, "rimMultiplyTexture"));
+		markRawTexture(jsonMember(*mtoon, "matcapTexture"));
 	}
 
 	std::vector<uint32_t> imageToTexture(data.images_count, UINT32_MAX);
@@ -767,23 +781,15 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 		}
 		material.alphaCutoff = source.alpha_cutoff;
 		material.baseColorSlot = slotFromView(source.pbr_metallic_roughness.base_color_texture);
-		material.baseColorTexture = material.baseColorSlot.texture;
 		material.emissiveSlot = slotFromView(source.emissive_texture);
-		material.emissiveTexture = material.emissiveSlot.texture;
 		material.normalSlot = slotFromView(source.normal_texture);
-		material.normalTexture = material.normalSlot.texture;
 		if (source.normal_texture.texture != nullptr)
 			material.normalScale = source.normal_texture.scale;
 		material.occlusionSlot = slotFromView(source.occlusion_texture);
-		material.occlusionTexture = material.occlusionSlot.texture;
 		if (source.occlusion_texture.texture != nullptr)
 			material.occlusionStrength = source.occlusion_texture.scale;
-		if (rawMaterials != nullptr && static_cast<size_t>(index) < rawMaterials->size()) {
-			const boost::json::object* materialObject = jsonObject(&(*rawMaterials)[index]);
-			const boost::json::object* extensions =
-				materialObject != nullptr ? jsonObject(jsonMember(*materialObject, "extensions")) : nullptr;
-			const boost::json::object* mtoon =
-				extensions != nullptr ? jsonObject(jsonMember(*extensions, "VRMC_materials_mtoon")) : nullptr;
+		if (static_cast<size_t>(index) < mtoonExtensions.size() && mtoonExtensions[static_cast<size_t>(index)]) {
+			const boost::json::object* mtoon = jsonObject(&*mtoonExtensions[static_cast<size_t>(index)]);
 			if (mtoon != nullptr)
 				material.mtoon = parseMtoonMaterial(*mtoon, textureToAsset);
 		}
@@ -807,7 +813,6 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 			{&material.mtoon.matcapTexture, "matcap"},
 			{&material.mtoon.rimMultiplyTexture, "rimMultiply"},
 			{&material.mtoon.outlineWidthMultiplyTexture, "outlineWidthMultiply"},
-			{&material.mtoon.uvAnimationMaskTexture, "uvAnimationMask"},
 		};
 		for (const auto& [slot, name] : slots) {
 			if (auto validated = validateSlot(*slot, name); !validated)
@@ -868,23 +873,23 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 
 	for (cgltf_size animationIndex = 0; animationIndex < data.animations_count; ++animationIndex) {
 		const cgltf_animation& source = data.animations[animationIndex];
-		AnimationClip animation;
+		eos::world::AnimationClip animation;
 		animation.name = source.name != nullptr ? source.name : "";
 		animation.samplers.resize(source.samplers_count);
 		for (cgltf_size samplerIndex = 0; samplerIndex < source.samplers_count; ++samplerIndex) {
 			const cgltf_animation_sampler& sourceSampler = source.samplers[samplerIndex];
 			if (sourceSampler.input == nullptr || sourceSampler.output == nullptr)
 				return makeError("glTF animation sampler is missing input or output", "eos.assets");
-			AnimationSampler& sampler = animation.samplers[samplerIndex];
+			eos::world::AnimationSampler& sampler = animation.samplers[samplerIndex];
 			switch (sourceSampler.interpolation) {
 			case cgltf_interpolation_type_step:
-				sampler.interpolation = AnimationInterpolation::Step;
+				sampler.interpolation = eos::world::AnimationInterpolation::Step;
 				break;
 			case cgltf_interpolation_type_cubic_spline:
-				sampler.interpolation = AnimationInterpolation::CubicSpline;
+				sampler.interpolation = eos::world::AnimationInterpolation::CubicSpline;
 				break;
 			default:
-				sampler.interpolation = AnimationInterpolation::Linear;
+				sampler.interpolation = eos::world::AnimationInterpolation::Linear;
 				break;
 			}
 			sampler.times.resize(sourceSampler.input->count);
@@ -906,35 +911,36 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 			const cgltf_animation_channel& sourceChannel = source.channels[channelIndex];
 			if (sourceChannel.target_node == nullptr || sourceChannel.sampler == nullptr)
 				continue;
-			AnimationChannel channel;
+			eos::world::AnimationChannel channel;
 			channel.node = static_cast<uint32_t>(sourceChannel.target_node - data.nodes);
 			channel.sampler = static_cast<uint32_t>(sourceChannel.sampler - source.samplers);
 			switch (sourceChannel.target_path) {
 			case cgltf_animation_path_type_translation:
-				channel.path = AnimationPath::Translation;
+				channel.path = eos::world::AnimationPath::Translation;
 				break;
 			case cgltf_animation_path_type_rotation:
-				channel.path = AnimationPath::Rotation;
+				channel.path = eos::world::AnimationPath::Rotation;
 				break;
 			case cgltf_animation_path_type_scale:
-				channel.path = AnimationPath::Scale;
+				channel.path = eos::world::AnimationPath::Scale;
 				break;
 			case cgltf_animation_path_type_weights:
-				channel.path = AnimationPath::Weights;
+				channel.path = eos::world::AnimationPath::Weights;
 				break;
 			default:
 				continue;
 			}
-			AnimationSampler& sampler = animation.samplers[channel.sampler];
-			if (channel.path == AnimationPath::Weights && !sampler.times.empty()) {
+			eos::world::AnimationSampler& sampler = animation.samplers[channel.sampler];
+			if (channel.path == eos::world::AnimationPath::Weights && !sampler.times.empty()) {
 				const uint64_t records =
-					sampler.times.size() * (sampler.interpolation == AnimationInterpolation::CubicSpline ? 3u : 1u);
+					sampler.times.size() *
+					(sampler.interpolation == eos::world::AnimationInterpolation::CubicSpline ? 3u : 1u);
 				sampler.weightCount = static_cast<uint32_t>((sampler.values.size() / sampler.components) / records);
 			}
 			animation.channels.push_back(channel);
 		}
-		for (AnimationSampler& sampler : animation.samplers) {
-			if (sampler.interpolation != AnimationInterpolation::CubicSpline)
+		for (eos::world::AnimationSampler& sampler : animation.samplers) {
+			if (sampler.interpolation != eos::world::AnimationInterpolation::CubicSpline)
 				continue;
 			const size_t keys = sampler.times.size();
 			const uint32_t stride = sampler.weightCount != 0 ? sampler.weightCount : sampler.components;
@@ -945,7 +951,7 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 				for (uint32_t component = 0; component < stride; ++component)
 					values[key * stride + component] = sampler.values[(key * 3 + 1) * stride + component];
 			sampler.values = std::move(values);
-			sampler.interpolation = AnimationInterpolation::Linear;
+			sampler.interpolation = eos::world::AnimationInterpolation::Linear;
 		}
 		asset.animations.push_back(std::move(animation));
 	}

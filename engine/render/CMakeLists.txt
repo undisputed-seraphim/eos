@@ -1,19 +1,17 @@
 add_library(eos_render STATIC
-  src/animation.cpp
-  src/entity.cpp
+  src/deform_registry.cpp
   src/frame_data.cpp
+  src/mesh_registry.cpp
   src/frame_graph.cpp
   src/pipeline_desc.cpp
-  src/renderable.cpp
+  src/render_passes.cpp
   src/renderer.cpp
-  src/scene.cpp
+  src/scene_extractor.cpp
   src/shadow.cpp
-  src/skeleton.cpp
-  src/texture_registry.cpp
-  src/transform.cpp)
+  src/texture_registry.cpp)
 
 eos_target_defaults(eos_render)
 target_include_directories(eos_render PUBLIC include)
-target_link_libraries(eos_render PUBLIC eos::core eos::gpu eos::material)
+target_link_libraries(eos_render PUBLIC eos::core eos::gpu eos::material eos::world eos::builtin_materials)
 
 add_library(eos::render ALIAS eos_render)

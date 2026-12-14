@@ -4,7 +4,7 @@
 
 // PBCel lives in its own header so the ramp bindings only exist in materials
 // that actually use the toon ramp. MToon owns bindings 9/10 for rim multiply.
-[[vk::binding(9, 2)]] [eosTexture("ramp")] Texture2D<float4> rampTex;
+[[vk::binding(9, 2)]] [eosTexture("ramp:linear")] Texture2D<float4> rampTex;
 [[vk::binding(10, 2)]] SamplerState rampSampler;
 
 // Gradient-map ramp with an analytic multi-band fallback. mode 0 uses the

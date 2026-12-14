@@ -1,15 +1,26 @@
 #pragma once
 
+#include <memory>
+
+#include "eos/asset_runtime/instance.h"
 #include "eos/assets/gltf.h"
 #include "eos/core/error.h"
-#include "eos/scene/gltf_scene.h"
+#include "eos/render/renderer.h"
+#include "eos/world/scene.h"
 
 namespace eos::samples {
 
-using GltfScene = eos::scene::GltfScene;
+// One glTF viewer world: shared uploaded resources plus one instantiated asset
+// in a sample-owned scene.
+struct GltfScene {
+	eos::world::Scene scene;
+	std::shared_ptr<eos::asset_runtime::AssetResources> resources;
+	eos::asset_runtime::Instance instance;
+	eos::render::View view;
+};
 
-// Instantiates the glTF through the engine scene module and optionally applies
-// one animation clip at a fixed time for deterministic capture.
+// Uploads the asset once, instantiates one instance into a sample scene,
+// frames the camera and optionally applies one animation clip at a fixed time.
 [[nodiscard]] eos::Result<GltfScene> buildGltfScene(
 	eos::render::Renderer& renderer,
 	const eos::assets::GltfAsset& asset,

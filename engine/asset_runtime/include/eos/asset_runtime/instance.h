@@ -1,0 +1,93 @@
+#pragma once
+
+#include <cstddef>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include "eos/asset_runtime/asset_resources.h"
+#include "eos/core/error.h"
+#include "eos/core/math.h"
+#include "eos/render/renderer.h"
+#include "eos/world/animation.h"
+#include "eos/world/handles.h"
+#include "eos/world/humanoid.h"
+#include "eos/world/pose.h"
+#include "eos/world/scene.h"
+#include "eos/world/spring_bone.h"
+
+namespace eos::asset_runtime {
+
+struct MaterialOverride {
+	uint32_t sourceMaterial = 0;
+	eos::render::MaterialDesc description;
+};
+
+struct InstanceOptions {
+	// Allocate one screen-space edge group for this instance and attach it to
+	// every primitive. No group is allocated when false.
+	bool edges = false;
+	eos::render::EdgeGroupDesc edgeGroup{};
+	// Create a per-instance character record next to the edge group.
+	std::optional<eos::render::CharacterDesc> character;
+	// Optional per-instance material clones keyed by the asset material index.
+	std::vector<MaterialOverride> materialOverrides;
+};
+
+// One instantiated character/asset inside a shared world::Scene. The instance
+// owns its entities, skins, optional character and edge group, animation pose
+// and spring-bone state; GPU asset data stays shared in AssetResources.
+class Instance {
+public:
+	Instance() = default;
+	Instance(const Instance&) = delete;
+	Instance& operator=(const Instance&) = delete;
+	Instance(Instance&& other) noexcept;
+	Instance& operator=(Instance&& other) noexcept;
+
+	const AssetResources* resources = nullptr;
+	eos::world::Entity root{};
+	std::vector<eos::world::Entity> nodeEntities;
+	std::vector<std::vector<eos::world::Entity>> nodeRenderables;
+	std::vector<eos::world::SkinHandle> skins;
+	std::vector<eos::world::Entity> skeletonOwners;
+	// Every entity created for this instance, in creation order.
+	std::vector<eos::world::Entity> entities;
+	std::vector<eos::world::MaterialHandle> materials;
+	// Materials created only for this instance (A6 expression binds later).
+	std::vector<eos::world::MaterialHandle> ownedMaterials;
+	eos::world::CharacterHandle character{};
+	eos::world::EdgeGroupHandle edgeGroup{};
+	eos::world::Humanoid humanoid;
+	eos::world::InstancePose pose;
+
+	// Applies an animation clip into the clip source of the instance pose and
+	// writes the resulting local TRS and morph weights.
+	eos::Result<void> applyAnimation(eos::world::Scene& scene, size_t clipIndex, float time);
+	eos::Result<void> applyPose(eos::world::Scene& scene);
+
+	[[nodiscard]] eos::world::Entity humanoidBone(std::string_view name) const noexcept;
+	[[nodiscard]] eos::math::Vec3f headForward(const eos::world::Scene& scene) const noexcept;
+	[[nodiscard]] eos::math::Vec3f headRight(const eos::world::Scene& scene) const noexcept;
+
+	void stepSpringBones(eos::world::Scene& scene, float deltaSeconds) { springBones_.step(scene, deltaSeconds); }
+	[[nodiscard]] bool hasSpringBones() const noexcept { return !springBones_.empty(); }
+
+private:
+	friend Result<Instance>
+	instantiate(eos::world::Scene& scene, const AssetResources& resources, const InstanceOptions& options);
+	friend void destroyInstance(eos::world::Scene& scene, eos::render::Renderer& renderer, Instance& instance);
+
+	eos::world::AnimationPlayer player_;
+	size_t activeClip_ = UINT32_MAX;
+	bool bound_ = false;
+	eos::world::SpringBoneSolver springBones_;
+};
+
+[[nodiscard]] Result<Instance>
+instantiate(eos::world::Scene& scene, const AssetResources& resources, const InstanceOptions& options = {});
+
+void destroyInstance(eos::world::Scene& scene, eos::render::Renderer& renderer, Instance& instance);
+
+} // namespace eos::asset_runtime

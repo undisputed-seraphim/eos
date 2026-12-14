@@ -6,7 +6,7 @@
 namespace eos::render {
 namespace {
 
-[[nodiscard]] eos::math::Vec3f cameraForward(const Camera& camera) noexcept {
+[[nodiscard]] eos::math::Vec3f cameraForward(const world::Camera& camera) noexcept {
 	const eos::math::Vec3f forward = camera.target - camera.position;
 	const float length = eos::math::length(forward);
 	if (length <= 1.0e-6f)
@@ -20,7 +20,7 @@ namespace {
 }
 
 [[nodiscard]] std::array<eos::math::Vec3f, 8>
-frustumCorners(const Camera& camera, float aspect, float nearPlane, float farPlane) {
+frustumCorners(const world::Camera& camera, float aspect, float nearPlane, float farPlane) {
 	const eos::math::Vec3f forward = cameraForward(camera);
 	const eos::math::Vec3f right = eos::math::normalize(eos::math::cross(forward, chooseUp(forward)));
 	const eos::math::Vec3f up = eos::math::cross(right, forward);
@@ -67,8 +67,8 @@ namespace {
 
 template <class ReachFn>
 [[nodiscard]] ShadowCascades fitCascades(
-	const Camera& camera,
-	const DirectionalLight& light,
+	const world::Camera& camera,
+	const world::DirectionalLight& light,
 	float aspect,
 	uint32_t cascadeCount,
 	uint32_t mapSize,
@@ -141,8 +141,8 @@ template <class ReachFn>
 } // namespace
 
 ShadowCascades computeShadowCascades(
-	const Camera& camera,
-	const DirectionalLight& light,
+	const world::Camera& camera,
+	const world::DirectionalLight& light,
 	float aspect,
 	uint32_t cascadeCount,
 	uint32_t mapSize,
@@ -160,8 +160,8 @@ ShadowCascades computeShadowCascades(
 }
 
 ShadowCascades computeShadowCascades(
-	const Camera& camera,
-	const DirectionalLight& light,
+	const world::Camera& camera,
+	const world::DirectionalLight& light,
 	float aspect,
 	uint32_t cascadeCount,
 	uint32_t mapSize,

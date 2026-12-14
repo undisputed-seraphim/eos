@@ -21,82 +21,22 @@
 #include "eos/gpu/stats.h"
 #include "eos/gpu/upload_ring.h"
 #include "eos/material/package.h"
+#include "eos/render/character_registry.h"
+#include "eos/render/deform_registry.h"
+#include "eos/render/edge_group_registry.h"
 #include "eos/render/frame_data.h"
 #include "eos/render/frame_graph.h"
+#include "eos/render/material_registry.h"
+#include "eos/render/mesh_registry.h"
 #include "eos/render/pipeline_desc.h"
+#include "eos/render/render_item.h"
 #include "eos/render/resource_handles.h"
-#include "eos/render/scene.h"
+#include "eos/render/scene_extractor.h"
 #include "eos/render/shadow.h"
 #include "eos/render/texture_registry.h"
+#include "eos/world/scene.h"
 
 namespace eos::render {
-
-struct Vertex {
-	eos::math::Vec3f position{};
-	eos::math::Vec3f normal{0.0f, 1.0f, 0.0f};
-	eos::math::Vec2f uv{};
-	// xyz: tangent, w: bitangent sign. A zero xyz means "derive from UVs".
-	eos::math::Vec4f tangent{0.0f, 0.0f, 0.0f, 1.0f};
-};
-
-// Usage-based vertex streams. Stream 0 is position, stream 1 carries
-// normal/tangent/UVs, stream 2 joints/weights and stream 3 outline normals and
-// vertex colour. Pipelines bind only the streams their vertex entry reflects.
-inline constexpr uint32_t kVertexStreamCount = 4;
-inline constexpr uint32_t kMaxVertexStreamAttributes = 8;
-
-inline constexpr uint32_t kPositionStreamStride = 12;
-inline constexpr uint32_t kAttributeStreamStride = 44;
-inline constexpr uint32_t kSkinStreamStride = 16;
-inline constexpr uint32_t kOutlineStreamStride = 28;
-
-struct MeshSubmesh {
-	uint32_t firstIndex = 0;
-	uint32_t indexCount = 0;
-	// UINT32_MAX means the render item's material.
-	uint32_t material = UINT32_MAX;
-};
-
-// One glTF morph target. Deltas are object-space and all spans must either be
-// empty or match the mesh vertex count.
-struct MorphTargetDesc {
-	std::span<const eos::math::Vec3f> positions;
-	std::span<const eos::math::Vec3f> normals;
-	std::span<const eos::math::Vec3f> tangents;
-};
-
-// One span per attribute. Missing optional spans are filled with zeros or read
-// from the shared default stream at draw time.
-struct MeshDesc {
-	std::span<const eos::math::Vec3f> positions;
-	std::span<const eos::math::Vec3f> normals;
-	std::span<const eos::math::Vec4f> tangents;
-	std::span<const eos::math::Vec2f> uvs;
-	std::span<const eos::math::Vec2f> uv1s;
-	std::span<const eos::math::Vec4f> colors;
-	std::span<const eos::math::Vec3f> outlineNormals;
-	std::span<const std::array<uint16_t, 4>> joints;
-	std::span<const std::array<uint16_t, 4>> weights;
-	std::span<const MorphTargetDesc> morphTargets;
-	// Optional initial weights. Missing values default to zero.
-	std::span<const float> morphWeights;
-	std::span<const uint32_t> indices;
-	std::span<const MeshSubmesh> submeshes;
-	// Optional debug name for feature-resolution errors. The handle is always
-	// included as well because names can repeat.
-	std::string_view name;
-};
-
-// Per-character screen-space edge styling. The edge pass reads these values
-// from its own storage buffer; group 0 is the reserved "no edges" handle.
-struct EdgeGroupDesc {
-	eos::math::Vec4f color{0.0f, 0.0f, 0.0f, 1.0f};
-	// Width in NDC units, matching screen-space outlines. One NDC unit spans
-	// half the viewport height, so the edge stays resolution-relative.
-	float width = 0.01f;
-	float threshold = 0.02f;
-	bool enabled = true;
-};
 
 // Sort key for a draw inside the forward render pass. The render item supplies
 // per-container queue/priority overrides; otherwise the pass state supplies
@@ -124,26 +64,6 @@ struct ForwardSortKey {
 		return UINT32_MAX;
 	return static_cast<uint32_t>(shifted);
 }
-
-// One compiled material-pass entry. The owner supplies the material instance.
-struct PassVariantKey {
-	eos::material::PassKind kind = eos::material::PassKind::Forward;
-	uint32_t featureMask = 0;
-
-	[[nodiscard]] friend constexpr bool operator==(const PassVariantKey&, const PassVariantKey&) noexcept = default;
-};
-
-BOOST_DESCRIBE_STRUCT(PassVariantKey, (), (kind, featureMask))
-
-[[nodiscard]] inline size_t hash_value(const PassVariantKey& value) noexcept { return eos::hashDescribe(value); }
-
-struct PipelineRef {
-	uint32_t pipelineId = UINT32_MAX;
-	uint32_t generation = 0;
-
-	[[nodiscard]] constexpr explicit operator bool() const noexcept { return pipelineId != UINT32_MAX; }
-	[[nodiscard]] friend constexpr bool operator==(const PipelineRef&, const PipelineRef&) noexcept = default;
-};
 
 // Resolves required deformation bits and optional material specializations.
 // The caller rejects required bits the definition does not declare.
@@ -201,12 +121,12 @@ struct MaterialParameter {
 
 class MaterialParameterList {
 public:
-	void set(std::string name, float value) { values_.push_back({std::move(name), value}); }
-	void set(std::string name, int value) { values_.push_back({std::move(name), value}); }
-	void set(std::string name, bool value) { values_.push_back({std::move(name), value}); }
-	void set(std::string name, const eos::math::Vec2f& value) { values_.push_back({std::move(name), value}); }
-	void set(std::string name, const eos::math::Vec3f& value) { values_.push_back({std::move(name), value}); }
-	void set(std::string name, const eos::math::Vec4f& value) { values_.push_back({std::move(name), value}); }
+	void set(std::string_view name, float value) { values_.push_back({std::string(name), value}); }
+	void set(std::string_view name, int value) { values_.push_back({std::string(name), value}); }
+	void set(std::string_view name, bool value) { values_.push_back({std::string(name), value}); }
+	void set(std::string_view name, const eos::math::Vec2f& value) { values_.push_back({std::string(name), value}); }
+	void set(std::string_view name, const eos::math::Vec3f& value) { values_.push_back({std::string(name), value}); }
+	void set(std::string_view name, const eos::math::Vec4f& value) { values_.push_back({std::string(name), value}); }
 
 	[[nodiscard]] std::span<const MaterialParameter> span() const noexcept { return values_; }
 
@@ -248,22 +168,6 @@ struct MaterialDesc {
 // values larger than the reflected field are errors.
 [[nodiscard]] Result<void>
 applyMaterialParameters(std::span<const MaterialParameter> parameters, eos::material::ParameterBlock& block);
-
-struct CharacterDesc {
-	// Multiplies the material's physical light before the toon ramp.
-	float keyLightNormalization = 0.0f;
-	// Extra outline width scale; 1 keeps the material value.
-	float outlineWidthScale = 1.0f;
-	// Added to the material's eyebrow depth push.
-	float eyebrowDepthPush = 0.0f;
-	// UINT32_MAX keeps the material/renderable stencil reference.
-	uint32_t stencilReference = UINT32_MAX;
-	// Optional key-light override. Shadows continue to use the scene light.
-	bool overrideKeyLight = false;
-	eos::math::Vec3f lightDirection{0.0f, 1.0f, 0.0f};
-	eos::math::Vec3f lightColor{1.0f, 1.0f, 1.0f};
-	float illuminance = 100000.0f;
-};
 
 struct ShadowFlags {
 	bool cast = true;
@@ -359,7 +263,7 @@ public:
 	Renderer& operator=(const Renderer&) = delete;
 
 	Result<void> initialize(const gpu::Context& context, const RendererConfig& config);
-	Result<void> prepare(Scene& scene, wgpu::TextureFormat targetFormat);
+	Result<void> prepare(eos::world::Scene& scene, wgpu::TextureFormat targetFormat);
 	[[nodiscard]] bool ready(wgpu::TextureFormat targetFormat) const;
 	[[nodiscard]] bool initialized() const noexcept { return device_ != nullptr; }
 
@@ -371,7 +275,6 @@ public:
 	Result<TextureHandle> addTexture(const MaterialTexture& texture);
 	Result<void> retainTexture(TextureHandle handle);
 	Result<void> releaseTexture(TextureHandle handle);
-	Result<void> destroyTexture(TextureHandle handle);
 	[[nodiscard]] uint32_t textureRefCount(TextureHandle handle) const noexcept;
 	Result<void> setMaterialBaseColor(MaterialHandle handle, const eos::math::Vec4f& color);
 	Result<void> setMaterialAlphaCutoff(MaterialHandle handle, float cutoff);
@@ -386,7 +289,7 @@ public:
 	// Checks mesh/material feature and pass compatibility without creating a
 	// pipeline. Asset loaders and other add-time code call this before
 	// RenderableManager::add so a bad pair is reported where it is introduced.
-	Result<void> validateRenderable(const RenderableDesc& desc) const;
+	Result<void> validateRenderable(const eos::world::RenderableDesc& desc) const;
 
 	// Allocates a dense screen-space edge group. Group 0 is reserved for "no
 	// edges"; the post pass reads the group id from the prepass ID target.
@@ -424,7 +327,7 @@ public:
 	Result<void> reloadMaterialPackFromFile(const std::string& path);
 
 	Result<void> render(
-		Scene& scene,
+		eos::world::Scene& scene,
 		const View& view,
 		const wgpu::TextureView& target,
 		wgpu::TextureFormat targetFormat,
@@ -437,57 +340,16 @@ public:
 	[[nodiscard]] const gpu::FrameStats& stats() const noexcept { return stats_; }
 
 private:
-	struct VertexStream {
-		wgpu::Buffer buffer;
-		uint32_t stride = 0;
-		uint32_t count = 0;
-	};
-
-	struct MorphDeltaVertex {
-		eos::math::Vec4f position;
-		eos::math::Vec4f normal;
-		eos::math::Vec4f tangent;
-	};
-	static_assert(sizeof(MorphDeltaVertex) == 48);
-
-	struct Mesh {
-		std::string name;
-		std::array<VertexStream, kVertexStreamCount> streams;
-		wgpu::Buffer indexBuffer;
-		uint32_t indexCount = 0;
-		std::vector<MeshSubmesh> submeshes;
-		eos::math::AABB bounds = eos::math::AABB::empty();
-		uint32_t featureMask = 0;
-		uint32_t morphOffset = 0;
-		uint32_t morphVertexCount = 0;
-		uint32_t morphTargetCount = 0;
-		std::vector<float> morphWeights;
-		uint32_t maxJointIndex = 0;
-	};
-
+	friend class ShadowPass;
+	friend class PrepassPass;
+	friend class ForwardPass;
+	friend class EdgeMaskPass;
+	friend class EdgePass;
+	friend class OutputPass;
 	struct TextureResource {
 		std::string name;
 		wgpu::Texture texture;
 		wgpu::TextureView view;
-	};
-
-	struct MaterialTextureRef {
-		std::string name;
-		wgpu::TextureView view;
-		TextureHandle handle;
-	};
-
-	struct SamplerResource {
-		std::string name;
-		wgpu::Sampler sampler;
-	};
-
-	struct SkinResource {
-		std::vector<eos::math::Mat4f> palette;
-	};
-
-	struct CharacterResource {
-		CharacterDesc desc;
 	};
 
 	struct CharacterData {
@@ -497,42 +359,6 @@ private:
 		eos::math::Vec4f settings{0.0f, 0.0f, 1.0f, 0.0f};
 	};
 	static_assert(sizeof(CharacterData) == 48);
-
-	struct MaterialInstance {
-		uint32_t definition = UINT32_MAX;
-		int32_t queueOffset = 0;
-		bool doubleSided = false;
-		bool castShadow = true;
-		bool receiveShadow = true;
-		bool selfShadow = true;
-		eos::material::RenderState shadowState;
-		std::optional<bool> castShadowOverride;
-		std::optional<bool> receiveShadowOverride;
-		std::optional<bool> selfShadowOverride;
-		eos::material::BlendMode blend = eos::material::BlendMode::Opaque;
-		bool overrideBlend = false;
-		bool transparentWithZWrite = false;
-		eos::material::RenderState renderState;
-		eos::material::RenderState prepassState;
-		eos::material::RenderState outlineState;
-		eos::material::RenderState overlayState;
-		eos::material::RenderState eyebrowState;
-		wgpu::Buffer uniformBuffer;
-		uint64_t uniformSize = 0;
-		std::vector<MaterialTextureRef> textures;
-		std::vector<SamplerResource> samplers;
-		wgpu::BindGroup bindGroup;
-		wgpu::BindGroup prepassBindGroup;
-		wgpu::BindGroup shadowBindGroup;
-		FlatMap<PassVariantKey, PipelineRef> passes;
-		std::vector<std::byte> parameters;
-		// Cached specialization bits derived from the parameter block.
-		uint32_t specializations = 0;
-		eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
-		float outlineWidth = 0.0f;
-		std::string outlineEnableParameter;
-		bool hasOutline = false;
-	};
 
 	struct MaterialTextureGuard {
 		Renderer* renderer = nullptr;
@@ -635,8 +461,8 @@ private:
 	[[nodiscard]] static std::string meshDiagnostic(const Mesh* mesh, uint32_t meshIndex);
 	[[nodiscard]] uint32_t resolvedStencilReference(const RenderItem& item) const noexcept;
 	[[nodiscard]] eos::math::AABB worldBoundsFor(const RenderItem& item) const noexcept;
-	Result<void> prepareScene(Scene& scene, wgpu::TextureFormat format, bool failFast = true);
-	Result<void> resolvePreparedItems(Scene& scene, bool failFast);
+	Result<void> prepareScene(eos::world::Scene& scene, wgpu::TextureFormat format, bool failFast = true);
+	Result<void> resolvePreparedItems(bool failFast);
 	Result<void> requestPreparedPipelines();
 	void eraseDefinitionPipelines(uint32_t definition);
 	Result<void> createEngineLayouts();
@@ -686,9 +512,9 @@ private:
 	streamSlotsFor(const MaterialInstance& material, eos::material::PassKind kind, uint32_t featureMask) const noexcept;
 	[[nodiscard]] const PipelineRef*
 	pipelineFor(const MaterialInstance& material, eos::material::PassKind kind, uint32_t featureMask) const noexcept;
-	void buildBatches(const Camera& camera);
-	Result<void> updateFrameData(const Scene& scene, const View& view, uint32_t width, uint32_t height);
-	void sortRenderItems(std::span<const RenderItem> items, const Camera& camera);
+	void buildBatches(const eos::world::Camera& camera);
+	Result<void> updateFrameData(const View& view, uint32_t width, uint32_t height);
+	void sortRenderItems(std::span<const RenderItem> items, const eos::world::Camera& camera);
 	[[nodiscard]] static MaterialInstance
 	resolveInstanceState(const MaterialDefinition& definition, MaterialInstance material);
 	void drawBatches(
@@ -781,15 +607,8 @@ private:
 	wgpu::Buffer edgeGroupBuffer_;
 	uint32_t edgeGroupCapacity_ = 0;
 	std::vector<EdgeGroupParams> edgeGroupData_;
-	std::vector<SkinResource> skins_;
-	std::vector<uint32_t> skinGenerations_;
-	std::vector<CharacterResource> characters_;
-	std::vector<uint32_t> characterGenerations_;
-	std::vector<uint32_t> freeCharacters_;
 	std::vector<CharacterData> characterData_;
 	uint32_t characterCapacity_ = 0;
-	std::vector<uint32_t> freeSkins_;
-	std::vector<eos::math::Mat4f> skinData_;
 	uint32_t skinCapacity_ = 0;
 	std::vector<uint32_t> instanceIndices_;
 	uint32_t instanceIndexCapacity_ = 0;
@@ -799,14 +618,7 @@ private:
 	std::vector<uint32_t> freeObjectSlots_;
 	uint64_t objectFrame_ = 0;
 	mutable SkinnedBoundsCache skinBoundsCache_;
-	std::vector<MorphDeltaVertex> morphData_;
-	struct MorphRange {
-		size_t offset = 0;
-		size_t count = 0;
-	};
-	std::vector<MorphRange> freeMorphRanges_;
 	uint32_t morphCapacity_ = 0;
-	std::vector<float> morphWeightData_;
 	uint32_t morphWeightCapacity_ = 0;
 	wgpu::Buffer passParamsBuffer_;
 	wgpu::BindGroup passParamsBindGroup_;
@@ -841,9 +653,6 @@ private:
 
 	wgpu::TextureFormat depthStencilFormat_ = wgpu::TextureFormat::Depth32Float;
 	eos::gpu::Capabilities capabilities_;
-	std::vector<EdgeGroupDesc> edgeGroups_;
-	std::vector<uint32_t> edgeGroupGenerations_;
-	std::vector<uint32_t> freeEdgeGroups_;
 
 	wgpu::TextureView hdrView_;
 	wgpu::BindGroup hdrBindGroup_;
@@ -856,15 +665,13 @@ private:
 		PassVariantKey key;
 	};
 
-	std::vector<Mesh> meshes_;
-	std::vector<uint32_t> meshGenerations_;
-	std::vector<uint8_t> meshAlive_;
-	std::vector<uint32_t> freeMeshes_;
-	std::vector<MaterialInstance> materials_;
-	std::vector<uint32_t> materialGenerations_;
-	std::vector<uint8_t> materialAlive_;
-	std::vector<uint32_t> freeMaterials_;
+	MeshRegistry meshes_;
+	MaterialRegistry materials_;
+	DeformRegistry deform_;
+	CharacterRegistry characters_;
+	EdgeGroupRegistry edgeGroups_;
 	TextureRegistry textureRegistry_;
+	SceneExtractor sceneExtractor_;
 	std::vector<eos::render::RenderItem> preparedItems_;
 	std::vector<PreparedRequirement> preparedRequirements_;
 	FlatSet<uint64_t> reportedInvalidPairs_;

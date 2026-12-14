@@ -115,6 +115,9 @@ struct BindingDesc {
 	// Engine-independent texture fallback requested by the material source
 	// (white, black, flatNormal, ramp).
 	std::string semantic;
+	// Texture bindings declare whether contents are sRGB colour ("srgb", the
+	// default) or linear data ("linear", e.g. normals, masks, ramp).
+	bool srgb = true;
 };
 
 enum class ParameterType {

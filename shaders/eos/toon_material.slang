@@ -64,11 +64,11 @@ struct ToonParams {
 EOS_MATERIAL_ATTRIBUTES [[vk::binding(0, 2)]] ConstantBuffer<ToonParams> params;
 [[vk::binding(1, 2)]] [eosTexture("white")] Texture2D<float4> albedoTex;
 [[vk::binding(2, 2)]] SamplerState albedoSampler;
-[[vk::binding(3, 2)]] [eosTexture("flatNormal")] Texture2D<float4> normalTex;
+[[vk::binding(3, 2)]] [eosTexture("flatNormal:linear")] Texture2D<float4> normalTex;
 [[vk::binding(4, 2)]] SamplerState normalSampler;
 [[vk::binding(5, 2)]] [eosTexture("black")] Texture2D<float4> emissiveTex;
 [[vk::binding(6, 2)]] SamplerState emissiveSampler;
-[[vk::binding(7, 2)]] [eosTexture("white")] Texture2D<float4> occlusionTex;
+[[vk::binding(7, 2)]] [eosTexture("white:linear")] Texture2D<float4> occlusionTex;
 [[vk::binding(8, 2)]] SamplerState occlusionSampler;
 // rampTex/rampSampler live in eos/toon_shading.slang at bindings 9 and 10.
 [[vk::binding(11, 2)]] [eosTexture("white")] Texture2D<float4> matcapTex;

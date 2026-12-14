@@ -9,7 +9,7 @@
 
 #include "eos/assets/gltf.h"
 #include "eos/assets/texture.h"
-#include "eos/scene/gltf_scene.h"
+#include "eos/asset_runtime/instance.h"
 
 namespace {
 
@@ -105,9 +105,9 @@ BOOST_AUTO_TEST_CASE(load_damaged_helmet) {
 	BOOST_CHECK_GT(asset->meshes[0].indices.size(), 1000u);
 	BOOST_CHECK_GT(eos::math::length(asset->meshes[0].outlineNormals[0]), 0.5f);
 	BOOST_CHECK(asset->bounds.valid());
-	BOOST_CHECK(asset->materials[0].baseColorTexture != UINT32_MAX);
-	if (asset->materials[0].baseColorTexture < asset->textures.size())
-		BOOST_CHECK(asset->textures[asset->materials[0].baseColorTexture].srgb);
+	BOOST_CHECK(asset->materials[0].baseColorSlot.texture != UINT32_MAX);
+	if (asset->materials[0].baseColorSlot.texture < asset->textures.size())
+		BOOST_CHECK(asset->textures[asset->materials[0].baseColorSlot.texture].srgb);
 	BOOST_CHECK_EQUAL(asset->nodes[0].mesh, 0u);
 
 	BOOST_REQUIRE(!asset->textures.empty());
@@ -245,9 +245,6 @@ BOOST_AUTO_TEST_CASE(loads_sparse_morph_texture_transform_and_uv_sets) {
 	BOOST_CHECK_CLOSE(material.mtoon.outlineWidthFactor, 0.02f, 0.001f);
 	BOOST_CHECK_CLOSE(material.mtoon.outlineLightingMixFactor, 0.25f, 0.001f);
 	BOOST_CHECK_CLOSE(material.mtoon.shadingShiftTextureScale, 0.75f, 0.001f);
-	BOOST_CHECK_CLOSE(material.mtoon.uvAnimationScrollXSpeedFactor, 0.25f, 0.001f);
-	BOOST_CHECK_CLOSE(material.mtoon.uvAnimationScrollYSpeedFactor, -0.5f, 0.001f);
-	BOOST_CHECK_CLOSE(material.mtoon.uvAnimationRotationSpeedFactor, 1.0f, 0.001f);
 	BOOST_CHECK_EQUAL(material.mtoon.shadeMultiplyTexture.texCoord, 1u);
 	BOOST_CHECK_CLOSE(material.mtoon.shadeMultiplyTexture.transform.offset.x, 0.3f, 0.001f);
 	BOOST_CHECK_CLOSE(material.mtoon.shadeMultiplyTexture.transform.scale.y, 2.5f, 0.001f);
@@ -503,10 +500,10 @@ BOOST_AUTO_TEST_CASE(loads_skins_joints_and_inverse_bind_matrices) {
 	BOOST_REQUIRE_EQUAL(asset->animations[0].samplers.size(), 1u);
 	BOOST_CHECK_CLOSE(asset->animations[0].samplers[0].times[1], 1.0f, 0.001f);
 	BOOST_REQUIRE_EQUAL(asset->animations[0].channels.size(), 1u);
-	BOOST_CHECK(asset->animations[0].channels[0].path == eos::assets::AnimationPath::Translation);
+	BOOST_CHECK(asset->animations[0].channels[0].path == eos::world::AnimationPath::Translation);
 	BOOST_CHECK_EQUAL(asset->animations[0].channels[0].node, 1u);
 	BOOST_REQUIRE_EQUAL(asset->animations[1].samplers[0].values.size(), 6u);
-	BOOST_CHECK(asset->animations[1].samplers[0].interpolation == eos::assets::AnimationInterpolation::Linear);
+	BOOST_CHECK(asset->animations[1].samplers[0].interpolation == eos::world::AnimationInterpolation::Linear);
 	BOOST_CHECK_CLOSE(asset->animations[1].samplers[0].values[1], 1.0f, 0.001f);
 	BOOST_CHECK_CLOSE(asset->animations[1].samplers[0].values[4], 2.0f, 0.001f);
 	BOOST_CHECK_EQUAL(asset->animations[2].samplers[0].weightCount, 2u);
@@ -651,14 +648,14 @@ BOOST_AUTO_TEST_CASE(rejects_unsupported_texture_uv_sets) {
 
 BOOST_AUTO_TEST_CASE(vrm_queue_offset_clamps_to_alpha_mode_ranges) {
 	using eos::assets::AlphaMode;
-	BOOST_CHECK_EQUAL(eos::scene::vrmQueueOffset(AlphaMode::Opaque, false, 5), 0);
-	BOOST_CHECK_EQUAL(eos::scene::vrmQueueOffset(AlphaMode::Mask, true, -5), 0);
-	BOOST_CHECK_EQUAL(eos::scene::vrmQueueOffset(AlphaMode::Blend, false, -4), -4);
-	BOOST_CHECK_EQUAL(eos::scene::vrmQueueOffset(AlphaMode::Blend, false, 3), 0);
-	BOOST_CHECK_EQUAL(eos::scene::vrmQueueOffset(AlphaMode::Blend, false, -20), -9);
-	BOOST_CHECK_EQUAL(eos::scene::vrmQueueOffset(AlphaMode::Blend, true, 4), 4);
-	BOOST_CHECK_EQUAL(eos::scene::vrmQueueOffset(AlphaMode::Blend, true, -3), 0);
-	BOOST_CHECK_EQUAL(eos::scene::vrmQueueOffset(AlphaMode::Blend, true, 40), 9);
+	BOOST_CHECK_EQUAL(eos::asset_runtime::vrmQueueOffset(AlphaMode::Opaque, false, 5), 0);
+	BOOST_CHECK_EQUAL(eos::asset_runtime::vrmQueueOffset(AlphaMode::Mask, true, -5), 0);
+	BOOST_CHECK_EQUAL(eos::asset_runtime::vrmQueueOffset(AlphaMode::Blend, false, -4), -4);
+	BOOST_CHECK_EQUAL(eos::asset_runtime::vrmQueueOffset(AlphaMode::Blend, false, 3), 0);
+	BOOST_CHECK_EQUAL(eos::asset_runtime::vrmQueueOffset(AlphaMode::Blend, false, -20), -9);
+	BOOST_CHECK_EQUAL(eos::asset_runtime::vrmQueueOffset(AlphaMode::Blend, true, 4), 4);
+	BOOST_CHECK_EQUAL(eos::asset_runtime::vrmQueueOffset(AlphaMode::Blend, true, -3), 0);
+	BOOST_CHECK_EQUAL(eos::asset_runtime::vrmQueueOffset(AlphaMode::Blend, true, 40), 9);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

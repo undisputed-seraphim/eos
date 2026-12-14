@@ -521,6 +521,11 @@ Result<Library> Library::fromJson(std::string_view json) {
 					!result)
 					return makeError(result.error().message, result.error().code);
 				binding.semantic = getString(bindingObject, "semantic");
+				const std::string colorSpaceValue = getString(bindingObject, "colorSpace");
+				const std::string colorSpace = colorSpaceValue.empty() ? "srgb" : colorSpaceValue;
+				if (colorSpace != "srgb" && colorSpace != "linear")
+					return makeError(bindingContext + ": unknown colorSpace '" + colorSpace + "'", "eos.material");
+				binding.srgb = colorSpace == "srgb";
 				if (binding.group == 2 && binding.name.empty())
 					return makeError(
 						materialGroupBindingError(material.name, binding.binding, "the binding has no name"),

@@ -5,9 +5,10 @@
 #include <string_view>
 #include <vector>
 
+#include "eos/builtin_materials/materials.h"
 #include "eos/core/math.h"
 #include "eos/render/renderer.h"
-#include "eos/render/scene.h"
+#include "eos/world/scene.h"
 
 namespace eos::samples {
 
@@ -16,21 +17,10 @@ struct MeshData {
 	std::vector<uint32_t> indices;
 };
 
-struct MaterialPack {
-	std::string_view name;
-	std::string_view json;
-};
+using MaterialPack = eos::builtin::MaterialPack;
+using MaterialAssets = eos::builtin::MaterialAssets;
 
-struct MaterialAssets {
-	std::span<const MaterialPack> materialPacks;
-	std::string_view outputJson;
-	std::string_view prepassJson;
-	std::string_view shadowJson;
-	std::string_view edgeJson;
-	std::string_view edgeMaskJson;
-};
-
-[[nodiscard]] MaterialAssets materialAssets();
+[[nodiscard]] inline MaterialAssets materialAssets() { return eos::builtin::materialAssets(); }
 
 // Unit cube with per-face normals and UVs.
 [[nodiscard]] MeshData makeCubeMesh();
@@ -70,14 +60,14 @@ struct MaterialAssets {
 
 // Arranges the card materials in a 4x2 grid for capture.
 void configureMToonCardsScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle mesh,
 	std::span<const eos::render::MaterialHandle> materials,
 	eos::render::MeshHandle mirroredMesh);
 
 // A single centred sphere, used by the key-light normalization test.
 void configureSphereScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle mesh,
 	eos::render::MaterialHandle material,
 	float illuminance = 100000.0f,
@@ -86,7 +76,7 @@ void configureSphereScene(
 // Ground plane, a solid caster and an alpha-masked caster, used by the shadow
 // goldens.
 void configureShadowScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle quadMesh,
 	eos::render::MeshHandle cubeMesh,
 	eos::render::MaterialHandle groundMaterial,
@@ -96,12 +86,12 @@ void configureShadowScene(
 	bool lowSun = false);
 
 // Builds the lit-cube demo scene (fixed camera/light, one rotated cube).
-void configureCubeScene(eos::render::Scene& scene, eos::render::MeshHandle mesh, eos::render::MaterialHandle material);
+void configureCubeScene(eos::world::Scene& scene, eos::render::MeshHandle mesh, eos::render::MaterialHandle material);
 
 // Builds a two-mesh, two-material scene: opaque instanced cubes and a
 // double-sided alpha-masked quad.
 void configureMultiMaterialScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle cubeMesh,
 	eos::render::MeshHandle quadMesh,
 	eos::render::MaterialHandle opaqueMaterial,
@@ -109,21 +99,21 @@ void configureMultiMaterialScene(
 
 // Builds a two-cube scene that uses two distinct material definitions.
 void configureMultiDefinitionScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle cubeMesh,
 	eos::render::MaterialHandle defaultMaterial,
 	eos::render::MaterialHandle flatMaterial);
 
 // Inverted-hull test: one sphere. screenMode selects clip-space extrusion.
 void configureOutlineScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle mesh,
 	eos::render::MaterialHandle material,
 	bool screenMode);
 
 // Lit-outline test: two spheres with outlineLightingMix 0 and 1.
 void configureOutlineLitScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle mesh,
 	eos::render::MaterialHandle unlitMaterial,
 	eos::render::MaterialHandle litMaterial);
@@ -131,14 +121,14 @@ void configureOutlineLitScene(
 // Blended-outline test: left sphere is BLEND without depth write, right sphere
 // is transparentWithZWrite. Both use screen-space outlines.
 void configureBlendOutlineScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle mesh,
 	eos::render::MaterialHandle blendedMaterial,
 	eos::render::MaterialHandle zWriteMaterial);
 
 // Screen-space edge test: two overlapping cubes with different edge groups.
 void configureEdgeScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle mesh,
 	eos::render::MaterialHandle material,
 	eos::render::EdgeGroupHandle firstGroup,
@@ -146,12 +136,12 @@ void configureEdgeScene(
 
 // One visibly skinned and morphed sphere with an inverted-hull outline, an
 // edge group and a ground shadow receiver.
-[[nodiscard]] eos::Result<void> configureDeformScene(eos::render::Renderer& renderer, eos::render::Scene& scene);
+[[nodiscard]] eos::Result<void> configureDeformScene(eos::render::Renderer& renderer, eos::world::Scene& scene);
 
 // Stencil layering test: a large hair quad writes stencil, a small eyebrow quad
 // behind it draws only through the eyebrow pass.
 void configureEyebrowScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle quadMesh,
 	eos::render::MaterialHandle hairMaterial,
 	eos::render::MaterialHandle eyebrowMaterial,

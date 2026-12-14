@@ -4,7 +4,7 @@ if(NOT EMSCRIPTEN)
   target_link_libraries(eos_vrm_viewer_headless PRIVATE
     eos_lit_cube_content
     eos::assets
-    eos::scene
+    eos::asset_runtime
     eos::sample::common)
   target_compile_definitions(eos_vrm_viewer_headless PRIVATE
     EOS_DEFAULT_VRM="${CMAKE_SOURCE_DIR}/tests/assets/Seed-san/vrm/Seed-san.vrm")
@@ -16,7 +16,7 @@ if(EOS_BUILD_WINDOWED)
   target_link_libraries(eos_vrm_viewer PRIVATE
     eos_lit_cube_content
     eos::assets
-    eos::scene
+    eos::asset_runtime
     eos::log
     eos::platform::sdl3
     eos::sdl3

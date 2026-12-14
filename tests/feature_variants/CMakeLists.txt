@@ -12,7 +12,7 @@ add_executable(eos_feature_variants_test main.cpp)
 eos_target_defaults(eos_feature_variants_test)
 target_link_libraries(eos_feature_variants_test PRIVATE
   eos_lit_cube_content
-  eos::scene
+  eos::asset_runtime
   eos::assets
   eos::sample::common)
 target_include_directories(eos_feature_variants_test PRIVATE
@@ -22,7 +22,8 @@ add_dependencies(eos_feature_variants_test
   eos_shader_pack_feature_variants
   eos_shader_pack_alpha_only)
 target_compile_definitions(eos_feature_variants_test PRIVATE
-  EOS_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")
+  EOS_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures"
+  EOS_ASSET_DIR="${CMAKE_SOURCE_DIR}/tests/assets")
 
 add_test(NAME feature_variants_native COMMAND eos_feature_variants_test)
 set_tests_properties(feature_variants_native PROPERTIES

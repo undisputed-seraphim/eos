@@ -1,12 +1,15 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <string>
 
+#include "eos/asset_runtime/instance.h"
 #include "eos/assets/gltf.h"
 #include "eos/core/error.h"
 #include "eos/render/renderer.h"
-#include "eos/scene/gltf_scene.h"
+#include "eos/world/scene.h"
 
 namespace eos::samples {
 
@@ -38,8 +41,10 @@ struct VrmViewerOptions {
 };
 
 struct VrmViewerScene {
-	eos::scene::GltfScene gltf;
-	eos::render::CharacterHandle character{};
+	eos::world::Scene scene;
+	std::shared_ptr<eos::asset_runtime::AssetResources> resources;
+	eos::asset_runtime::Instance instance;
+	eos::render::View view;
 };
 
 [[nodiscard]] eos::Result<VrmViewerScene> buildVrmViewerScene(
@@ -48,6 +53,6 @@ struct VrmViewerScene {
 	const VrmViewerOptions& options);
 
 // Applies the same light-rig calculation the interactive viewer uses.
-void applyVrmLight(eos::render::Scene& scene, const VrmViewerOptions& options);
+void applyVrmLight(eos::world::Scene& scene, const VrmViewerOptions& options);
 
 } // namespace eos::samples

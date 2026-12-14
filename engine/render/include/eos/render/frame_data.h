@@ -5,6 +5,8 @@
 
 #include "eos/core/math.h"
 #include "eos/render/shadow.h"
+#include "eos/world/camera.h"
+#include "eos/world/light.h"
 
 namespace eos::render {
 
@@ -75,10 +77,15 @@ inline constexpr float kShadowDepthBiasTexels = 1.5f;
 // Normal offset in shadow-map texels, also widened at grazing angles.
 inline constexpr float kShadowNormalOffsetTexels = 1.5f;
 
-// Packs the per-view uniform from the scene camera/light and the fitted cascade
-// set. Every cascade field is written here rather than in Renderer so a unit
-// test can check the uploaded contract.
-[[nodiscard]] ViewParams
-packViewParams(const Scene& scene, const ShadowCascades& cascades, uint32_t width, uint32_t height);
+// Packs the per-view uniform from extracted camera/light data and the fitted
+// cascade set. Every cascade field is written here rather than in Renderer so a
+// unit test can check the uploaded contract.
+[[nodiscard]] ViewParams packViewParams(
+	const eos::world::Camera& camera,
+	const eos::world::DirectionalLight& light,
+	float ambientFraction,
+	const ShadowCascades& cascades,
+	uint32_t width,
+	uint32_t height);
 
 } // namespace eos::render

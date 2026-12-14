@@ -25,7 +25,7 @@
 #include "eos/platform/sdl3/log.h"
 #include "eos/platform/sdl3/surface.h"
 #include "eos/render/renderer.h"
-#include "eos/render/scene.h"
+#include "eos/world/scene.h"
 #include "gltf_scene.h"
 #include "sample_content.h"
 
@@ -184,15 +184,7 @@ public:
 		}
 
 		if (!renderer_.initialized()) {
-			const eos::samples::MaterialAssets assets = eos::samples::materialAssets();
 			eos::render::RendererConfig config;
-			for (const eos::samples::MaterialPack& pack : assets.materialPacks)
-				config.materialPacks.push_back({std::string(pack.name), pack.json});
-			config.outputJson = assets.outputJson;
-			config.prepassJson = assets.prepassJson;
-			config.shadowJson = assets.shadowJson;
-			config.edgeJson = assets.edgeJson;
-			config.edgeMaskJson = assets.edgeMaskJson;
 			if (auto result = renderer_.initialize(context_, config); !result) {
 				std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;
@@ -338,6 +330,7 @@ public:
 			SDL_RemoveEventWatch(&GltfViewerApp::eventWatch, this);
 		captureTexture_ = {};
 		captureView_ = {};
+		resources_.reset();
 		renderer_.shutdown();
 		if (surface_)
 			surface_->unconfigure();
@@ -382,6 +375,7 @@ private:
 			return false;
 		}
 		scene_ = std::move(built->scene);
+		resources_ = std::move(built->resources);
 		view_ = built->view;
 		view_.outputTransform = outputTransform_;
 		initOrbit();
@@ -519,7 +513,8 @@ private:
 	std::optional<eos::gpu::Surface> surface_;
 	eos::render::Renderer renderer_;
 	eos::render::View view_;
-	eos::render::Scene scene_;
+	eos::world::Scene scene_;
+	std::shared_ptr<eos::asset_runtime::AssetResources> resources_;
 	wgpu::Texture captureTexture_;
 	wgpu::TextureView captureView_;
 	uint32_t width_ = 0;

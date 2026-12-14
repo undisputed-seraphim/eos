@@ -4,17 +4,6 @@
 #include <array>
 #include <cmath>
 
-#include "lit_edge_mask_material.h"
-#include "lit_edges_material.h"
-#include "lit_eyebrow_material.h"
-#include "lit_flat_material.h"
-#include "lit_hair_material.h"
-#include "lit_mtoon_material.h"
-#include "lit_output_material.h"
-#include "lit_pbcel_material.h"
-#include "lit_prepass_material.h"
-#include "lit_shadow_material.h"
-#include "lit_unlit_material.h"
 #include "mtoon_material.h"
 #include "toon_material.h"
 
@@ -60,30 +49,6 @@ constexpr uint16_t kCubeIndices[] = {
 };
 
 } // namespace
-
-namespace {
-
-const MaterialPack kMaterialPacks[] = {
-	{"lit_pbcel", eos::generated::kLitPbcelMaterialJson()},
-	{"lit_unlit", eos::generated::kLitUnlitMaterialJson()},
-	{"lit_flat", eos::generated::kLitFlatMaterialJson()},
-	{"lit_mtoon", eos::generated::kLitMtoonMaterialJson()},
-	{"lit_hair", eos::generated::kLitHairMaterialJson()},
-	{"lit_eyebrow", eos::generated::kLitEyebrowMaterialJson()},
-};
-
-} // namespace
-
-MaterialAssets materialAssets() {
-	return {
-		kMaterialPacks,
-		eos::generated::kLitOutputMaterialJson(),
-		eos::generated::kLitPrepassMaterialJson(),
-		eos::generated::kLitShadowMaterialJson(),
-		eos::generated::kLitEdgesMaterialJson(),
-		eos::generated::kLitEdgeMaskMaterialJson(),
-	};
-}
 
 MeshData makeCubeMesh() {
 	MeshData mesh;
@@ -462,7 +427,7 @@ eos::Result<std::vector<eos::render::MaterialHandle>> createMToonCards(eos::rend
 }
 
 void configureMToonCardsScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle mesh,
 	std::span<const eos::render::MaterialHandle> materials,
 	eos::render::MeshHandle mirroredMesh) {
@@ -482,7 +447,7 @@ void configureMToonCardsScene(
 	for (size_t index = 0; index < gridCount; ++index) {
 		const uint32_t row = static_cast<uint32_t>(index / 4);
 		const uint32_t column = static_cast<uint32_t>(index % 4);
-		const eos::render::Entity entity = scene.create();
+		const eos::world::Entity entity = scene.create();
 		const eos::math::Vec3f position{
 			(static_cast<float>(column) - 1.5f) * kSpacingX,
 			(1.0f - static_cast<float>(row)) * kSpacingY,
@@ -497,7 +462,7 @@ void configureMToonCardsScene(
 	}
 
 	if (materials.size() > 8) {
-		const eos::render::Entity entity = scene.create();
+		const eos::world::Entity entity = scene.create();
 		scene.transforms().setLocal(
 			entity, eos::math::translationMatrix({-2.25f, -1.55f, 0.0f}) * eos::math::scaleMatrix({1.8f, 1.8f, 1.8f}));
 		scene.renderables().add(entity, {.mesh = mirroredMesh, .material = materials[8]});
@@ -505,7 +470,7 @@ void configureMToonCardsScene(
 }
 
 void configureShadowScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle quadMesh,
 	eos::render::MeshHandle cubeMesh,
 	eos::render::MaterialHandle groundMaterial,
@@ -528,7 +493,7 @@ void configureShadowScene(
 
 	const auto addEntity =
 		[&](eos::render::MeshHandle mesh, eos::render::MaterialHandle material, const eos::math::Mat4f& transform) {
-			const eos::render::Entity entity = scene.create();
+			const eos::world::Entity entity = scene.create();
 			scene.transforms().setLocal(entity, transform);
 			scene.renderables().add(entity, {.mesh = mesh, .material = material});
 		};
@@ -582,7 +547,7 @@ void configureShadowScene(
 }
 
 void configureSphereScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle mesh,
 	eos::render::MaterialHandle material,
 	float illuminance,
@@ -597,12 +562,12 @@ void configureSphereScene(
 	scene.lights.keyLight().illuminance = illuminance;
 	scene.lights.setAmbientFraction(ambientFraction);
 
-	const eos::render::Entity entity = scene.create();
+	const eos::world::Entity entity = scene.create();
 	scene.transforms().setLocal(entity, eos::math::scaleMatrix({1.4f, 1.4f, 1.4f}));
 	scene.renderables().add(entity, {.mesh = mesh, .material = material});
 }
 
-void configureCubeScene(eos::render::Scene& scene, eos::render::MeshHandle mesh, eos::render::MaterialHandle material) {
+void configureCubeScene(eos::world::Scene& scene, eos::render::MeshHandle mesh, eos::render::MaterialHandle material) {
 	scene.clear();
 	scene.camera.position = {1.9f, 1.3f, 2.4f};
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
@@ -612,13 +577,13 @@ void configureCubeScene(eos::render::Scene& scene, eos::render::MeshHandle mesh,
 	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
 	scene.lights.keyLight().illuminance = 100000.0f;
 
-	const eos::render::Entity cube = scene.create();
+	const eos::world::Entity cube = scene.create();
 	scene.transforms().setLocal(cube, eos::math::rotationMatrix(eos::math::fromEuler(0.55f, 0.25f, 0.0f)));
 	scene.renderables().add(cube, {.mesh = mesh, .material = material});
 }
 
 void configureMultiMaterialScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle cubeMesh,
 	eos::render::MeshHandle quadMesh,
 	eos::render::MaterialHandle opaqueMaterial,
@@ -633,7 +598,7 @@ void configureMultiMaterialScene(
 	scene.lights.keyLight().illuminance = 100000.0f;
 
 	const auto addCube = [&](const eos::math::Vec3f& position, float angle) {
-		const eos::render::Entity entity = scene.create();
+		const eos::world::Entity entity = scene.create();
 		scene.transforms().setLocal(
 			entity,
 			eos::math::translationMatrix(position) *
@@ -641,7 +606,7 @@ void configureMultiMaterialScene(
 		scene.renderables().add(entity, {.mesh = cubeMesh, .material = opaqueMaterial});
 	};
 	const auto addQuad = [&](const eos::math::Vec3f& position, float angle) {
-		const eos::render::Entity entity = scene.create();
+		const eos::world::Entity entity = scene.create();
 		scene.transforms().setLocal(
 			entity,
 			eos::math::translationMatrix(position) *
@@ -658,7 +623,7 @@ void configureMultiMaterialScene(
 }
 
 void configureMultiDefinitionScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle cubeMesh,
 	eos::render::MaterialHandle defaultMaterial,
 	eos::render::MaterialHandle flatMaterial) {
@@ -672,7 +637,7 @@ void configureMultiDefinitionScene(
 	scene.lights.keyLight().illuminance = 100000.0f;
 
 	const auto addCube = [&](const eos::math::Vec3f& position, float angle, eos::render::MaterialHandle material) {
-		const eos::render::Entity entity = scene.create();
+		const eos::world::Entity entity = scene.create();
 		scene.transforms().setLocal(
 			entity,
 			eos::math::translationMatrix(position) *
@@ -685,7 +650,7 @@ void configureMultiDefinitionScene(
 }
 
 void configureOutlineScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle mesh,
 	eos::render::MaterialHandle material,
 	bool screenMode) {
@@ -698,7 +663,7 @@ void configureOutlineScene(
 	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
 	scene.lights.keyLight().illuminance = 100000.0f;
 
-	const eos::render::Entity entity = scene.create();
+	const eos::world::Entity entity = scene.create();
 	scene.transforms().setLocal(
 		entity,
 		eos::math::rotationMatrix(eos::math::fromEuler(0.1f, screenMode ? -0.25f : 0.35f, 0.0f)) *
@@ -707,7 +672,7 @@ void configureOutlineScene(
 }
 
 void configureOutlineLitScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle mesh,
 	eos::render::MaterialHandle unlitMaterial,
 	eos::render::MaterialHandle litMaterial) {
@@ -721,7 +686,7 @@ void configureOutlineLitScene(
 	scene.lights.keyLight().illuminance = 100000.0f;
 
 	const auto add = [&](eos::render::MaterialHandle material, float x) {
-		const eos::render::Entity entity = scene.create();
+		const eos::world::Entity entity = scene.create();
 		scene.transforms().setLocal(
 			entity, eos::math::translationMatrix({x, 0.0f, 0.0f}) * eos::math::scaleMatrix({1.25f, 1.25f, 1.25f}));
 		scene.renderables().add(entity, {.mesh = mesh, .material = material});
@@ -731,7 +696,7 @@ void configureOutlineLitScene(
 }
 
 void configureBlendOutlineScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle mesh,
 	eos::render::MaterialHandle blendedMaterial,
 	eos::render::MaterialHandle zWriteMaterial) {
@@ -745,7 +710,7 @@ void configureBlendOutlineScene(
 	scene.lights.keyLight().illuminance = 100000.0f;
 
 	const auto add = [&](eos::render::MaterialHandle material, float x) {
-		const eos::render::Entity entity = scene.create();
+		const eos::world::Entity entity = scene.create();
 		scene.transforms().setLocal(
 			entity, eos::math::translationMatrix({x, 0.0f, 0.0f}) * eos::math::scaleMatrix({1.25f, 1.25f, 1.25f}));
 		scene.renderables().add(entity, {.mesh = mesh, .material = material});
@@ -755,7 +720,7 @@ void configureBlendOutlineScene(
 }
 
 void configureEdgeScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle mesh,
 	eos::render::MaterialHandle material,
 	eos::render::EdgeGroupHandle firstGroup,
@@ -770,7 +735,7 @@ void configureEdgeScene(
 	scene.lights.keyLight().illuminance = 100000.0f;
 
 	const auto add = [&](float x, float z, float scale, eos::render::EdgeGroupHandle group) {
-		const eos::render::Entity entity = scene.create();
+		const eos::world::Entity entity = scene.create();
 		scene.transforms().setLocal(
 			entity, eos::math::translationMatrix({x, 0.0f, z}) * eos::math::scaleMatrix({scale, scale, scale}));
 		scene.renderables().add(entity, {.mesh = mesh, .material = material, .edgeGroup = group});
@@ -780,7 +745,7 @@ void configureEdgeScene(
 }
 
 void configureEyebrowScene(
-	eos::render::Scene& scene,
+	eos::world::Scene& scene,
 	eos::render::MeshHandle quadMesh,
 	eos::render::MaterialHandle hairMaterial,
 	eos::render::MaterialHandle eyebrowMaterial,
@@ -795,12 +760,12 @@ void configureEyebrowScene(
 	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
 	scene.lights.keyLight().illuminance = 100000.0f;
 
-	const eos::render::Entity hair = scene.create();
+	const eos::world::Entity hair = scene.create();
 	scene.transforms().setLocal(
 		hair, eos::math::translationMatrix({0.0f, 0.1f, 0.0f}) * eos::math::scaleMatrix({2.4f, 1.5f, 1.0f}));
 	scene.renderables().add(hair, {.mesh = quadMesh, .material = hairMaterial, .stencilReference = 2});
 
-	const eos::render::Entity eyebrow = scene.create();
+	const eos::world::Entity eyebrow = scene.create();
 	scene.transforms().setLocal(
 		eyebrow, eos::math::translationMatrix({0.25f, -0.22f, -0.02f}) * eos::math::scaleMatrix({0.9f, 0.18f, 1.0f}));
 	scene.renderables().add(eyebrow, {.mesh = quadMesh, .material = eyebrowMaterial, .stencilReference = 2});
@@ -808,7 +773,7 @@ void configureEyebrowScene(
 	// A different stencil reference on a second occluder proves the eyebrow only
 	// tests its own character's hair. It sits in front of the pushed eyebrow, so
 	// depth alone would let the eyebrow draw; the mismatched stencil blocks it.
-	const eos::render::Entity occluder = scene.create();
+	const eos::world::Entity occluder = scene.create();
 	scene.transforms().setLocal(
 		occluder, eos::math::translationMatrix({0.38f, -0.22f, 0.02f}) * eos::math::scaleMatrix({0.55f, 0.42f, 1.0f}));
 	scene.renderables().add(occluder, {.mesh = quadMesh, .material = secondOccluderMaterial, .stencilReference = 3});
@@ -816,14 +781,14 @@ void configureEyebrowScene(
 	if (deepSameReference) {
 		// A deep occluder that shares the eyebrow's stencil reference. Stencil
 		// alone would let the eyebrow through, so the depth test must block it.
-		const eos::render::Entity deep = scene.create();
+		const eos::world::Entity deep = scene.create();
 		scene.transforms().setLocal(
 			deep, eos::math::translationMatrix({-0.05f, -0.20f, 0.18f}) * eos::math::scaleMatrix({0.45f, 0.28f, 1.0f}));
 		scene.renderables().add(deep, {.mesh = quadMesh, .material = secondOccluderMaterial, .stencilReference = 2});
 	}
 }
 
-eos::Result<void> configureDeformScene(eos::render::Renderer& renderer, eos::render::Scene& scene) {
+eos::Result<void> configureDeformScene(eos::render::Renderer& renderer, eos::world::Scene& scene) {
 	scene.clear();
 	scene.camera.position = {3.1f, 2.5f, 4.8f};
 	scene.camera.target = {0.0f, -0.05f, 0.0f};
@@ -925,12 +890,12 @@ eos::Result<void> configureDeformScene(eos::render::Renderer& renderer, eos::ren
 	if (!casterMaterial)
 		return eos::makeError(casterMaterial.error().message, casterMaterial.error().code);
 
-	const eos::render::Entity ground = scene.create();
+	const eos::world::Entity ground = scene.create();
 	scene.transforms().setLocal(
 		ground, eos::math::translationMatrix({0.0f, -1.0f, 0.0f}) * eos::math::scaleMatrix({8.0f, 0.1f, 8.0f}));
 	scene.renderables().add(ground, {.mesh = *groundMesh, .material = *groundMaterial});
 
-	const eos::render::Entity caster = scene.create();
+	const eos::world::Entity caster = scene.create();
 	scene.renderables().add(
 		caster,
 		{.mesh = *deformMesh,

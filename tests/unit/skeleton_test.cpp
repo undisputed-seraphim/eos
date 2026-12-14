@@ -2,26 +2,26 @@
 
 #include <array>
 
-#include "eos/render/scene.h"
+#include "eos/world/scene.h"
 
 namespace {
 
 BOOST_AUTO_TEST_SUITE(skeleton_suite)
 
 BOOST_AUTO_TEST_CASE(joint_palettes_follow_transform_dirty_flags) {
-	eos::render::Scene scene;
-	const eos::render::Entity root = scene.create();
-	const eos::render::Entity child = scene.create();
+	eos::world::Scene scene;
+	const eos::world::Entity root = scene.create();
+	const eos::world::Entity child = scene.create();
 	scene.transforms().setLocal(root, eos::math::translationMatrix({0.0f, 1.0f, 0.0f}));
 	scene.transforms().setLocal(child, eos::math::translationMatrix({0.0f, 0.0f, 1.0f}));
 	scene.transforms().setParent(child, root);
 
-	const std::array<eos::render::SkinJoint, 2> joints = {{
+	const std::array<eos::world::SkinJoint, 2> joints = {{
 		{root, eos::math::Mat4f::identity()},
 		{child, eos::math::Mat4f::identity()},
 	}};
-	const eos::render::Entity owner = scene.create();
-	scene.skeletons().add(owner, eos::render::SkinHandle{1, 1}, joints);
+	const eos::world::Entity owner = scene.create();
+	scene.skeletons().add(owner, eos::world::SkinHandle{1, 1}, joints);
 
 	auto updates = scene.skeletons().update(scene.transforms());
 	BOOST_REQUIRE_EQUAL(updates.size(), 1u);
@@ -47,15 +47,15 @@ BOOST_AUTO_TEST_CASE(joint_palettes_follow_transform_dirty_flags) {
 }
 
 BOOST_AUTO_TEST_CASE(palettes_use_world_times_inverse_bind_for_rotated_joints) {
-	eos::render::Scene scene;
-	const eos::render::Entity joint = scene.create();
+	eos::world::Scene scene;
+	const eos::world::Entity joint = scene.create();
 	const eos::math::Mat4f restWorld = eos::math::translationMatrix({1.0f, 0.0f, 0.0f}) *
 									   eos::math::rotationMatrix(eos::math::fromAxisAngle({0.0f, 1.0f, 0.0f}, 0.5f));
 	scene.transforms().setLocal(joint, restWorld);
 	const eos::math::Mat4f inverseBind = eos::math::inverse(restWorld);
-	const std::array<eos::render::SkinJoint, 1> joints = {{{joint, inverseBind}}};
-	const eos::render::Entity owner = scene.create();
-	scene.skeletons().add(owner, eos::render::SkinHandle{1, 1}, joints);
+	const std::array<eos::world::SkinJoint, 1> joints = {{{joint, inverseBind}}};
+	const eos::world::Entity owner = scene.create();
+	scene.skeletons().add(owner, eos::world::SkinHandle{1, 1}, joints);
 	auto updates = scene.skeletons().update(scene.transforms());
 	BOOST_REQUIRE_EQUAL(updates.size(), 1u);
 	for (size_t index = 0; index < 16; ++index)
@@ -79,15 +79,15 @@ BOOST_AUTO_TEST_CASE(palettes_use_world_times_inverse_bind_for_rotated_joints) {
 }
 
 BOOST_AUTO_TEST_CASE(skeleton_removal_is_scoped_to_its_owner) {
-	eos::render::Scene scene;
-	const eos::render::Entity joint = scene.create();
-	const std::array<eos::render::SkinJoint, 1> joints = {{
+	eos::world::Scene scene;
+	const eos::world::Entity joint = scene.create();
+	const std::array<eos::world::SkinJoint, 1> joints = {{
 		{joint, eos::math::Mat4f::identity()},
 	}};
-	const eos::render::Entity first = scene.create();
-	const eos::render::Entity second = scene.create();
-	scene.skeletons().add(first, eos::render::SkinHandle{1, 1}, joints);
-	scene.skeletons().add(second, eos::render::SkinHandle{2, 1}, joints);
+	const eos::world::Entity first = scene.create();
+	const eos::world::Entity second = scene.create();
+	scene.skeletons().add(first, eos::world::SkinHandle{1, 1}, joints);
+	scene.skeletons().add(second, eos::world::SkinHandle{2, 1}, joints);
 	BOOST_CHECK_EQUAL(scene.skeletons().size(), 2u);
 
 	scene.destroy(first);

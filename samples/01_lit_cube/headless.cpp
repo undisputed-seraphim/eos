@@ -14,11 +14,9 @@
 #include <stb_image.h>
 #include <webgpu/webgpu_cpp.h>
 
-#include "capture.h"
-#include "depth_path.h"
 #include "eos/core/log.h"
-#include "eos/gpu/context.h"
 #include "eos/render/renderer.h"
+#include "headless.h"
 #include "mtoon_material.h"
 #include "sample_content.h"
 #include "toon_material.h"
@@ -53,13 +51,6 @@ struct Options {
 	std::string reloadMaterialPath;
 };
 
-bool parseU32(std::string_view text, uint32_t& out) {
-	const auto* begin = text.data();
-	const auto* end = text.data() + text.size();
-	const auto result = std::from_chars(begin, end, out);
-	return result.ec == std::errc{} && result.ptr == end;
-}
-
 bool parseF64(std::string_view text, double& out) {
 	const std::string value(text);
 	char* end = nullptr;
@@ -73,16 +64,16 @@ bool parseArgs(int argc, char** argv, Options& options) {
 		if (arg == "--output" && i + 1 < argc) {
 			options.output = argv[++i];
 		} else if (arg == "--width" && i + 1 < argc) {
-			if (!parseU32(argv[++i], options.width))
+			if (!eos::samples::parseU32Arg(argv[++i], options.width))
 				return false;
 		} else if (arg == "--height" && i + 1 < argc) {
-			if (!parseU32(argv[++i], options.height))
+			if (!eos::samples::parseU32Arg(argv[++i], options.height))
 				return false;
 		} else if (arg == "--variant" && i + 1 < argc) {
-			if (!parseU32(argv[++i], options.variant))
+			if (!eos::samples::parseU32Arg(argv[++i], options.variant))
 				return false;
 		} else if (arg == "--tonemap" && i + 1 < argc) {
-			if (!parseU32(argv[++i], options.tonemap))
+			if (!eos::samples::parseU32Arg(argv[++i], options.tonemap))
 				return false;
 		} else if (arg == "--gain" && i + 1 < argc) {
 			if (!parseF64(argv[++i], options.gain))
@@ -239,42 +230,16 @@ int main(int argc, char** argv) {
 
 	eos::log::initFromEnvironment();
 
-	wgpu::Instance instance = eos::gpu::Context::createInstance("eos-lit-cube");
-	eos::gpu::Context context;
-	context.begin(instance);
-	context.wait();
-	if (!context.ready()) {
-		std::fprintf(
-			stderr, "gpu context failed: %s\n", context.error() ? context.error()->message.c_str() : "unknown error");
+	eos::samples::HeadlessHarness harness("eos-lit-cube", options.width, options.height);
+	if (auto result = harness.initialize(); !result) {
+		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
-
-	wgpu::TextureDescriptor targetDescriptor{};
-	targetDescriptor.label = "headless output";
-	targetDescriptor.size = {options.width, options.height, 1};
-	targetDescriptor.format = wgpu::TextureFormat::RGBA8Unorm;
-	targetDescriptor.usage = static_cast<wgpu::TextureUsage>(
-		static_cast<uint64_t>(wgpu::TextureUsage::RenderAttachment) |
-		static_cast<uint64_t>(wgpu::TextureUsage::CopySrc));
-	wgpu::Texture target = context.device().CreateTexture(&targetDescriptor);
-	wgpu::TextureView view = target.CreateView();
-
-	const eos::samples::MaterialAssets assets = eos::samples::materialAssets();
-	eos::render::Renderer renderer;
-	eos::render::RendererConfig config;
-	for (const eos::samples::MaterialPack& pack : assets.materialPacks)
-		config.materialPacks.push_back({std::string(pack.name), pack.json});
-	config.outputJson = assets.outputJson;
-	config.prepassJson = assets.prepassJson;
-	config.shadowJson = assets.shadowJson;
-	config.edgeJson = assets.edgeJson;
-	config.edgeMaskJson = assets.edgeMaskJson;
-	if (auto result = renderer.initialize(context, config); !result) {
-		std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
+	if (auto result = harness.initializeRenderer(); !result) {
+		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
-	if (!eos::samples::verifyDepthPath(context, renderer))
-		return 1;
+	auto& renderer = harness.renderer();
 
 	auto cube = eos::samples::makeCubeMesh();
 	auto cubeMesh = renderer.addMesh(cube.vertices, cube.indices);
@@ -301,7 +266,7 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 
-	eos::render::Scene scene;
+	eos::world::Scene scene;
 	if (options.deform) {
 		if (auto result = eos::samples::configureDeformScene(renderer, scene); !result) {
 			std::fprintf(stderr, "deform scene setup failed: %s\n", result.error().message.c_str());
@@ -681,31 +646,21 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 	}
-
-	if (auto result = renderer.prepare(scene, wgpu::TextureFormat::RGBA8Unorm); !result) {
-		std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
+	if (auto result = harness.prepare(scene); !result) {
+		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
-
-	const auto pipelineDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-	while (!renderer.ready(wgpu::TextureFormat::RGBA8Unorm) && std::chrono::steady_clock::now() < pipelineDeadline) {
-		context.poll();
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
-	}
-	if (!renderer.ready(wgpu::TextureFormat::RGBA8Unorm)) {
-		std::fprintf(stderr, "pipelines did not become ready\n");
+	if (auto result = harness.waitReady("lit cube"); !result) {
+		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
-
-	if (auto result =
-			renderer.render(scene, renderView, view, wgpu::TextureFormat::RGBA8Unorm, options.width, options.height);
-		!result) {
-		std::fprintf(stderr, "render failed: %s\n", result.error().message.c_str());
+	if (auto result = harness.render(scene, renderView); !result) {
+		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
-	renderer.stats().log("eos.samples.lit_cube");
-	if (context.errorCount() != 0) {
-		std::fprintf(stderr, "WebGPU reported %u error(s)\n", context.errorCount());
+	harness.logStats("eos.samples.lit_cube");
+	if (auto result = harness.checkDeviceErrors(); !result) {
+		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
 	if (options.multiMaterial) {
@@ -733,42 +688,16 @@ int main(int argc, char** argv) {
 		}
 	}
 
-	std::vector<uint8_t> png;
-	bool done = false;
-	eos::samples::captureToPng(
-		context.device(), context.queue(), target, options.width, options.height, [&](std::vector<uint8_t> bytes) {
-			png = std::move(bytes);
-			done = true;
-		});
-
-	const auto captureDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-	while (!done && std::chrono::steady_clock::now() < captureDeadline) {
-		context.poll();
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
-	}
-	if (!done || png.empty()) {
-		std::fprintf(stderr, "readback failed\n");
+	auto png = harness.capturePng();
+	if (!png) {
+		std::fprintf(stderr, "%s\n", png.error().message.c_str());
 		return 1;
 	}
-
-	std::ofstream file(std::string(options.output), std::ios::binary);
-	if (!file) {
-		std::fprintf(stderr, "could not open %.*s\n", static_cast<int>(options.output.size()), options.output.data());
+	if (auto result = harness.writePng(options.output, *png); !result) {
+		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
-	file.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
-	if (!file) {
-		std::fprintf(stderr, "failed to write %.*s\n", static_cast<int>(options.output.size()), options.output.data());
-		return 1;
-	}
-
-	std::printf(
-		"wrote %.*s (%ux%u)\n",
-		static_cast<int>(options.output.size()),
-		options.output.data(),
-		options.width,
-		options.height);
-	if (options.measureOutline && !checkOutlineMetrics(png, options.width, options.height))
+	if (options.measureOutline && !checkOutlineMetrics(*png, options.width, options.height))
 		return 1;
 	return 0;
 }

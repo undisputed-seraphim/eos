@@ -5,13 +5,13 @@
 #include <string>
 
 #include "eos/assets/gltf.h"
-#include "eos/render/scene.h"
-#include "eos/scene/spring_bone.h"
+#include "eos/world/scene.h"
+#include "eos/world/spring_bone.h"
 
 namespace {
 
-eos::assets::VrmSpringJoint makeJoint(uint32_t node, float stiffness, float gravityPower, float dragForce = 0.5f) {
-	eos::assets::VrmSpringJoint joint;
+eos::world::SpringJoint makeJoint(uint32_t node, float stiffness, float gravityPower, float dragForce = 0.5f) {
+	eos::world::SpringJoint joint;
 	joint.node = node;
 	joint.stiffness = stiffness;
 	joint.gravityPower = gravityPower;
@@ -41,22 +41,22 @@ BOOST_AUTO_TEST_CASE(vrm_deform_fixture_imports_humanoid_and_animation) {
 }
 
 BOOST_AUTO_TEST_CASE(identity_negative_y_chain_hangs_under_gravity) {
-	eos::render::Scene scene;
-	const eos::render::Entity root = scene.create();
-	const eos::render::Entity jointA = scene.create();
-	const eos::render::Entity jointB = scene.create();
+	eos::world::Scene scene;
+	const eos::world::Entity root = scene.create();
+	const eos::world::Entity jointA = scene.create();
+	const eos::world::Entity jointB = scene.create();
 	scene.transforms().setParent(jointA, root);
 	scene.transforms().setParent(jointB, jointA);
 	scene.transforms().setLocal(jointA, eos::math::Mat4f::identity());
 	scene.transforms().setLocal(jointB, eos::math::translationMatrix({0.0f, -0.2f, 0.0f}));
 
-	eos::assets::VrmSpringBone bones;
-	eos::assets::VrmSpring spring;
+	eos::world::SpringBone bones;
+	eos::world::Spring spring;
 	spring.name = "down";
 	spring.joints = {makeJoint(1, 0.1f, 9.0f), makeJoint(2, 0.1f, 9.0f)};
 	bones.springs.push_back(spring);
-	const std::array<eos::render::Entity, 3> nodes = {root, jointA, jointB};
-	eos::scene::SpringBoneSolver solver;
+	const std::array<eos::world::Entity, 3> nodes = {root, jointA, jointB};
+	eos::world::SpringBoneSolver solver;
 	solver.bind(scene, nodes, bones);
 	BOOST_REQUIRE(!solver.empty());
 	for (int step = 0; step < 60; ++step)
@@ -74,23 +74,23 @@ BOOST_AUTO_TEST_CASE(identity_negative_y_chain_hangs_under_gravity) {
 }
 
 BOOST_AUTO_TEST_CASE(center_space_prevents_root_translation_swing) {
-	eos::render::Scene scene;
-	const eos::render::Entity center = scene.create();
-	const eos::render::Entity jointA = scene.create();
-	const eos::render::Entity jointB = scene.create();
+	eos::world::Scene scene;
+	const eos::world::Entity center = scene.create();
+	const eos::world::Entity jointA = scene.create();
+	const eos::world::Entity jointB = scene.create();
 	scene.transforms().setParent(jointA, center);
 	scene.transforms().setParent(jointB, jointA);
 	scene.transforms().setLocal(jointA, eos::math::Mat4f::identity());
 	scene.transforms().setLocal(jointB, eos::math::translationMatrix({0.0f, -0.2f, 0.0f}));
 
-	eos::assets::VrmSpringBone bones;
-	eos::assets::VrmSpring spring;
+	eos::world::SpringBone bones;
+	eos::world::Spring spring;
 	spring.name = "centered";
 	spring.center = 0;
 	spring.joints = {makeJoint(1, 0.2f, 0.0f), makeJoint(2, 0.2f, 0.0f)};
 	bones.springs.push_back(spring);
-	const std::array<eos::render::Entity, 3> nodes = {center, jointA, jointB};
-	eos::scene::SpringBoneSolver solver;
+	const std::array<eos::world::Entity, 3> nodes = {center, jointA, jointB};
+	eos::world::SpringBoneSolver solver;
 	solver.bind(scene, nodes, bones);
 	BOOST_REQUIRE(!solver.empty());
 
@@ -113,11 +113,11 @@ BOOST_AUTO_TEST_CASE(center_space_prevents_root_translation_swing) {
 }
 
 BOOST_AUTO_TEST_CASE(pairwise_solver_skips_the_tail_joint) {
-	eos::render::Scene scene;
-	const eos::render::Entity root = scene.create();
-	const eos::render::Entity jointA = scene.create();
-	const eos::render::Entity jointB = scene.create();
-	const eos::render::Entity tail = scene.create();
+	eos::world::Scene scene;
+	const eos::world::Entity root = scene.create();
+	const eos::world::Entity jointA = scene.create();
+	const eos::world::Entity jointB = scene.create();
+	const eos::world::Entity tail = scene.create();
 	scene.transforms().setParent(jointA, root);
 	scene.transforms().setParent(jointB, jointA);
 	scene.transforms().setParent(tail, jointB);
@@ -125,12 +125,12 @@ BOOST_AUTO_TEST_CASE(pairwise_solver_skips_the_tail_joint) {
 	scene.transforms().setLocal(jointB, eos::math::translationMatrix({0.0f, -0.2f, 0.0f}));
 	scene.transforms().setLocal(tail, eos::math::translationMatrix({0.0f, -0.2f, 0.0f}));
 
-	eos::assets::VrmSpringBone bones;
-	eos::assets::VrmSpring spring;
+	eos::world::SpringBone bones;
+	eos::world::Spring spring;
 	spring.joints = {makeJoint(1, 0.0f, 2.0f), makeJoint(2, 0.0f, 2.0f), makeJoint(3, 0.0f, 2.0f)};
 	bones.springs.push_back(spring);
-	const std::array<eos::render::Entity, 4> nodes = {root, jointA, jointB, tail};
-	eos::scene::SpringBoneSolver solver;
+	const std::array<eos::world::Entity, 4> nodes = {root, jointA, jointB, tail};
+	eos::world::SpringBoneSolver solver;
 	solver.bind(scene, nodes, bones);
 	for (int step = 0; step < 10; ++step)
 		solver.step(scene, 1.0f / 60.0f);
@@ -142,11 +142,11 @@ BOOST_AUTO_TEST_CASE(pairwise_solver_skips_the_tail_joint) {
 }
 
 BOOST_AUTO_TEST_CASE(spring_collider_pushes_tail_outward) {
-	eos::render::Scene scene;
-	const eos::render::Entity root = scene.create();
-	const eos::render::Entity joint = scene.create();
-	const eos::render::Entity tip = scene.create();
-	const eos::render::Entity collider = scene.create();
+	eos::world::Scene scene;
+	const eos::world::Entity root = scene.create();
+	const eos::world::Entity joint = scene.create();
+	const eos::world::Entity tip = scene.create();
+	const eos::world::Entity collider = scene.create();
 	scene.transforms().setParent(joint, root);
 	scene.transforms().setLocal(
 		joint, eos::math::rotationMatrix(eos::math::fromAxisAngle({1.0f, 0.0f, 0.0f}, 1.57079632679f)));
@@ -154,24 +154,24 @@ BOOST_AUTO_TEST_CASE(spring_collider_pushes_tail_outward) {
 	scene.transforms().setLocal(tip, eos::math::translationMatrix({0.0f, 0.2f, 0.0f}));
 	scene.transforms().setLocal(collider, eos::math::translationMatrix({0.05f, 0.0f, 0.2f}));
 
-	eos::assets::VrmSpringBone bones;
-	eos::assets::VrmSpringCollider sphere;
+	eos::world::SpringBone bones;
+	eos::world::SpringCollider sphere;
 	sphere.node = 3;
-	sphere.shape = eos::assets::VrmColliderShape::Sphere;
+	sphere.shape = eos::world::SpringColliderShape::Sphere;
 	sphere.offset = {0.0f, 0.0f, 0.0f};
 	sphere.radius = 0.08f;
 	bones.colliders.push_back(sphere);
-	eos::assets::VrmSpringColliderGroup group;
+	eos::world::SpringColliderGroup group;
 	group.colliders = {0};
 	bones.colliderGroups.push_back(group);
-	eos::assets::VrmSpring spring;
+	eos::world::Spring spring;
 	spring.colliderGroups = {0};
-	eos::assets::VrmSpringJoint first = makeJoint(1, 100.0f, 0.0f);
+	eos::world::SpringJoint first = makeJoint(1, 100.0f, 0.0f);
 	first.hitRadius = 0.01f;
 	spring.joints = {first, makeJoint(2, 0.0f, 0.0f)};
 	bones.springs.push_back(spring);
-	const std::array<eos::render::Entity, 4> nodes = {root, joint, tip, collider};
-	eos::scene::SpringBoneSolver solver;
+	const std::array<eos::world::Entity, 4> nodes = {root, joint, tip, collider};
+	eos::world::SpringBoneSolver solver;
 	solver.bind(scene, nodes, bones);
 	BOOST_REQUIRE(!solver.empty());
 	for (int step = 0; step < 20; ++step)

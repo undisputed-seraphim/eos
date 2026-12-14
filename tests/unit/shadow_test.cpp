@@ -7,8 +7,8 @@
 
 namespace {
 
-using eos::render::Camera;
-using eos::render::DirectionalLight;
+using eos::world::Camera;
+using eos::world::DirectionalLight;
 using eos::render::kShadowCascadeCount;
 
 BOOST_AUTO_TEST_SUITE(shadow_suite)
@@ -141,7 +141,7 @@ BOOST_AUTO_TEST_CASE(caster_bounds_outside_cascade_xy_do_not_extend_range) {
 }
 
 BOOST_AUTO_TEST_CASE(packed_view_params_fill_every_cascade) {
-	eos::render::Scene scene;
+	eos::world::Scene scene;
 	scene.camera.position = {0.0f, 1.0f, 6.0f};
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
 	scene.camera.fovYRadians = eos::math::radians(60.0f);
@@ -153,7 +153,8 @@ BOOST_AUTO_TEST_CASE(packed_view_params_fill_every_cascade) {
 
 	const eos::render::ShadowCascades cascades =
 		eos::render::computeShadowCascades(scene.camera, scene.lights.keyLight(), 16.0f / 9.0f, 4, 1024);
-	const eos::render::ViewParams params = eos::render::packViewParams(scene, cascades, 1920, 1080);
+	const eos::render::ViewParams params = eos::render::packViewParams(
+		scene.camera, scene.lights.keyLight(), scene.lights.ambientFraction(), cascades, 1920, 1080);
 
 	BOOST_CHECK_CLOSE(params.shadowParams.x, eos::render::kShadowDepthBiasTexels, 0.001f);
 	BOOST_CHECK_CLOSE(params.shadowParams.y, eos::render::kShadowNormalOffsetTexels, 0.001f);
@@ -173,7 +174,8 @@ BOOST_AUTO_TEST_CASE(packed_view_params_fill_every_cascade) {
 	// cascadeSplits.w far-distance check stays valid.
 	const eos::render::ShadowCascades two =
 		eos::render::computeShadowCascades(scene.camera, scene.lights.keyLight(), 16.0f / 9.0f, 2, 1024);
-	const eos::render::ViewParams partial = eos::render::packViewParams(scene, two, 1920, 1080);
+	const eos::render::ViewParams partial = eos::render::packViewParams(
+		scene.camera, scene.lights.keyLight(), scene.lights.ambientFraction(), two, 1920, 1080);
 	BOOST_CHECK_CLOSE(partial.cascadeSplits.w, partial.cascadeSplits.y, 0.001f);
 }
 

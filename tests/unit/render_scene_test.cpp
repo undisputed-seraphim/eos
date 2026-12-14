@@ -5,7 +5,8 @@
 
 #include "eos/core/math.h"
 #include "eos/render/renderer.h"
-#include "eos/render/scene.h"
+#include "eos/render/scene_extractor.h"
+#include "eos/world/scene.h"
 
 namespace {
 
@@ -20,7 +21,7 @@ using eos::render::transparentLess;
 BOOST_AUTO_TEST_SUITE(render_scene_suite)
 
 BOOST_AUTO_TEST_CASE(entity_generations_reuse_slots) {
-	eos::render::EntityManager entities;
+	eos::world::EntityManager entities;
 	const Entity first = entities.create();
 	BOOST_CHECK(entities.valid(first));
 	BOOST_CHECK_EQUAL(entities.size(), 1u);
@@ -36,7 +37,7 @@ BOOST_AUTO_TEST_CASE(entity_generations_reuse_slots) {
 }
 
 BOOST_AUTO_TEST_CASE(transform_hierarchy_updates_and_rejects_cycles) {
-	eos::render::TransformManager transforms;
+	eos::world::TransformManager transforms;
 	const Entity parent{0, 1};
 	const Entity child{1, 1};
 	transforms.setLocal(parent, eos::math::translationMatrix({1.0f, 0.0f, 0.0f}));
@@ -65,7 +66,7 @@ BOOST_AUTO_TEST_CASE(transform_hierarchy_updates_and_rejects_cycles) {
 }
 
 BOOST_AUTO_TEST_CASE(transform_dirty_flags_recompute_only_affected_nodes) {
-	eos::render::TransformManager transforms;
+	eos::world::TransformManager transforms;
 	const Entity parent{0, 1};
 	const Entity child{1, 1};
 	const Entity other{2, 1};
@@ -117,8 +118,8 @@ BOOST_AUTO_TEST_CASE(sort_depth_follows_the_active_camera) {
 }
 
 BOOST_AUTO_TEST_CASE(scene_owns_camera_and_environment) {
-	eos::render::Scene first;
-	eos::render::Scene second;
+	eos::world::Scene first;
+	eos::world::Scene second;
 	first.camera.position = {1.0f, 2.0f, 3.0f};
 	first.lights.keyLight().direction = {0.0f, 0.0f, 1.0f};
 	first.lights.keyLight().color = {0.5f, 0.25f, 0.125f};
@@ -138,13 +139,13 @@ BOOST_AUTO_TEST_CASE(scene_owns_camera_and_environment) {
 }
 
 BOOST_AUTO_TEST_CASE(renderable_components) {
-	eos::render::RenderableManager renderables;
+	eos::world::RenderableManager renderables;
 	const Entity entity{0, 1};
 	const eos::render::MeshHandle mesh{2, 1};
 	const eos::render::MaterialHandle material{3, 1};
 	renderables.add(entity, {.mesh = mesh, .material = material, .queue = 4, .priority = 5, .visible = false});
 
-	const eos::render::Renderable* renderable = renderables.get(entity);
+	const eos::world::Renderable* renderable = renderables.get(entity);
 	BOOST_REQUIRE(renderable != nullptr);
 	BOOST_CHECK(renderable->mesh == mesh);
 	BOOST_CHECK(renderable->material == material);
@@ -242,7 +243,7 @@ BOOST_AUTO_TEST_CASE(pass_offsets_survive_renderable_queue_overrides) {
 }
 
 BOOST_AUTO_TEST_CASE(scene_builds_visible_items) {
-	eos::render::Scene scene;
+	eos::world::Scene scene;
 	scene.camera.position = {0.0f, 0.0f, 10.0f};
 
 	const Entity nearEntity = scene.create();
@@ -257,7 +258,8 @@ BOOST_AUTO_TEST_CASE(scene_builds_visible_items) {
 	scene.renderables().add(farEntity, {.mesh = mesh, .material = material});
 	scene.renderables().add(hiddenEntity, {.mesh = mesh, .material = material, .visible = false});
 
-	const std::span<const eos::render::RenderItem> items = scene.buildRenderItems();
+	eos::render::SceneExtractor extractor;
+	const std::span<const eos::render::RenderItem> items = extractor.extract(scene);
 	BOOST_REQUIRE_EQUAL(items.size(), 2u);
 	BOOST_CHECK_EQUAL(items[0].objectId, nearEntity.index + 1);
 	BOOST_CHECK_EQUAL(items[1].objectId, farEntity.index + 1);
@@ -269,7 +271,7 @@ BOOST_AUTO_TEST_CASE(scene_builds_visible_items) {
 	scene.destroy(nearEntity);
 	BOOST_CHECK(scene.renderables().get(nearEntity) == nullptr);
 	BOOST_CHECK(!scene.entities().valid(nearEntity));
-	BOOST_CHECK_EQUAL(scene.buildRenderItems().size(), 1u);
+	BOOST_CHECK_EQUAL(extractor.extract(scene).size(), 1u);
 }
 
 BOOST_AUTO_TEST_CASE(skinned_bounds_cache_keys_by_skin_and_mesh) {

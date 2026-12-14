@@ -4,9 +4,13 @@
 
 namespace eos::render {
 
-ViewParams packViewParams(const Scene& scene, const ShadowCascades& cascades, uint32_t width, uint32_t height) {
-	const Camera& camera = scene.camera;
-	const DirectionalLight& light = scene.lights.keyLight();
+ViewParams packViewParams(
+	const world::Camera& camera,
+	const world::DirectionalLight& light,
+	float ambientFraction,
+	const ShadowCascades& cascades,
+	uint32_t width,
+	uint32_t height) {
 	const eos::math::Vec3f lightDirection = eos::math::normalize(light.direction);
 	const float aspect = height != 0 ? static_cast<float>(width) / static_cast<float>(height) : 1.0f;
 
@@ -16,7 +20,7 @@ ViewParams packViewParams(const Scene& scene, const ShadowCascades& cascades, ui
 	viewParams.lightDirIntensity = {lightDirection, light.illuminance};
 	viewParams.lightColor = {light.color, 1.0f};
 	viewParams.cameraPosExposure = {camera.position, camera.exposure()};
-	viewParams.ambient = {light.color * (light.illuminance * scene.lights.ambientFraction()), 0.0f};
+	viewParams.ambient = {light.color * (light.illuminance * ambientFraction), 0.0f};
 
 	const uint32_t active = std::clamp(cascades.count, 1u, kShadowCascadeCount);
 	for (uint32_t index = 0; index < kShadowCascadeCount; ++index) {
