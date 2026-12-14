@@ -814,4 +814,122 @@ void configureEyebrowScene(
 	}
 }
 
+eos::Result<void> configureDeformScene(eos::render::Renderer& renderer, eos::render::Scene& scene) {
+	scene.clear();
+	scene.camera.position = {3.1f, 2.5f, 4.8f};
+	scene.camera.target = {0.0f, -0.05f, 0.0f};
+	scene.camera.fovYRadians = eos::math::radians(45.0f);
+	scene.camera.ev100 = 14.0f;
+	scene.lights.keyLight().direction = {0.55f, 0.75f, 0.45f};
+	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
+	scene.lights.keyLight().illuminance = 100000.0f;
+
+	auto cube = makeCubeMesh();
+	auto groundMesh = addSampleMesh(renderer, cube);
+	if (!groundMesh)
+		return eos::makeError(groundMesh.error().message, groundMesh.error().code);
+	auto sphere = makeSphereMesh(24, 12);
+	std::vector<eos::math::Vec3f> positions;
+	std::vector<eos::math::Vec3f> normals;
+	std::vector<eos::math::Vec4f> tangents;
+	std::vector<eos::math::Vec2f> uvs;
+	std::vector<eos::math::Vec3f> outlineNormals;
+	std::vector<std::array<uint16_t, 4>> joints;
+	std::vector<std::array<uint16_t, 4>> weights;
+	positions.reserve(sphere.vertices.size());
+	normals.reserve(sphere.vertices.size());
+	tangents.reserve(sphere.vertices.size());
+	uvs.reserve(sphere.vertices.size());
+	outlineNormals.reserve(sphere.vertices.size());
+	joints.reserve(sphere.vertices.size());
+	weights.reserve(sphere.vertices.size());
+	for (const eos::render::Vertex& vertex : sphere.vertices) {
+		positions.push_back(vertex.position);
+		normals.push_back(vertex.normal);
+		tangents.push_back(vertex.tangent);
+		uvs.push_back(vertex.uv);
+		outlineNormals.push_back(vertex.normal);
+		joints.push_back({1, 0, 0, 0});
+		weights.push_back({65535, 0, 0, 0});
+	}
+	const std::vector<eos::math::Vec3f> morphOffsets(positions.size(), {0.55f, 0.0f, 0.0f});
+	const std::array<eos::render::MorphTargetDesc, 1> morphTargets = {{{morphOffsets, {}, {}}}};
+	const std::array<float, 1> morphWeights = {1.0f};
+	eos::render::MeshDesc deformDesc;
+	deformDesc.positions = positions;
+	deformDesc.normals = normals;
+	deformDesc.tangents = tangents;
+	deformDesc.uvs = uvs;
+	deformDesc.outlineNormals = outlineNormals;
+	deformDesc.joints = joints;
+	deformDesc.weights = weights;
+	deformDesc.morphTargets = morphTargets;
+	deformDesc.morphWeights = morphWeights;
+	deformDesc.indices = sphere.indices;
+	deformDesc.name = "deform_sphere";
+	auto deformMesh = renderer.addMesh(deformDesc);
+	if (!deformMesh)
+		return eos::makeError(deformMesh.error().message, deformMesh.error().code);
+
+	auto skin = renderer.createSkin();
+	if (!skin)
+		return eos::makeError(skin.error().message, skin.error().code);
+	const eos::math::Mat4f jointMatrix = eos::math::translationMatrix({0.0f, 0.2f, 0.0f}) *
+										 eos::math::rotationMatrix(eos::math::fromAxisAngle({0.0f, 0.0f, 1.0f}, 0.7f)) *
+										 eos::math::scaleMatrix({0.85f, 0.85f, 0.85f});
+	const std::array<eos::math::Mat4f, 2> palette = {eos::math::Mat4f::identity(), jointMatrix};
+	if (auto result = renderer.setSkinPalette(*skin, palette); !result)
+		return result;
+
+	auto edgeGroup = renderer.createEdgeGroup();
+	if (!edgeGroup)
+		return eos::makeError(edgeGroup.error().message, edgeGroup.error().code);
+	if (auto result = renderer.configureEdgeGroup(
+			*edgeGroup, {.color = {0.10f, 0.75f, 0.95f, 1.0f}, .width = 0.010f, .threshold = 0.35f});
+		!result) {
+		return result;
+	}
+
+	eos::render::MaterialDesc groundDescription;
+	groundDescription.definition = "lit_pbcel";
+	groundDescription.baseColor = {0.34f, 0.38f, 0.46f, 1.0f};
+	groundDescription.castShadow = false;
+	eos::samples::ToonSettings groundSettings;
+	groundSettings.shadeColor = {0.12f, 0.14f, 0.18f, 1.0f};
+	auto groundParameters = eos::samples::toonParameters(groundSettings);
+	groundDescription.parameters = groundParameters.span();
+	auto groundMaterial = renderer.addMaterial(groundDescription);
+	if (!groundMaterial)
+		return eos::makeError(groundMaterial.error().message, groundMaterial.error().code);
+
+	eos::samples::ToonSettings casterSettings;
+	casterSettings.shadeColor = {0.20f, 0.08f, 0.10f, 1.0f};
+	casterSettings.outlineColor = {0.02f, 0.02f, 0.02f, 1.0f};
+	casterSettings.outlineWidth = 0.026f;
+	casterSettings.outlineWidthMode = 1.0f;
+	auto casterParameters = eos::samples::toonParameters(casterSettings);
+	eos::render::MaterialDesc casterDescription;
+	casterDescription.definition = "lit_pbcel";
+	casterDescription.baseColor = {0.86f, 0.48f, 0.32f, 1.0f};
+	casterDescription.parameters = casterParameters.span();
+	auto casterMaterial = renderer.addMaterial(casterDescription);
+	if (!casterMaterial)
+		return eos::makeError(casterMaterial.error().message, casterMaterial.error().code);
+
+	const eos::render::Entity ground = scene.create();
+	scene.transforms().setLocal(
+		ground, eos::math::translationMatrix({0.0f, -1.0f, 0.0f}) * eos::math::scaleMatrix({8.0f, 0.1f, 8.0f}));
+	scene.renderables().add(ground, {.mesh = groundMesh->index, .material = groundMaterial->index});
+
+	const eos::render::Entity caster = scene.create();
+	scene.renderables().add(
+		caster,
+		{.mesh = deformMesh->index,
+		 .material = casterMaterial->index,
+		 .edgeGroup = *edgeGroup,
+		 .skin = *skin,
+		 .morphWeights = morphWeights});
+	return {};
+}
+
 } // namespace eos::samples

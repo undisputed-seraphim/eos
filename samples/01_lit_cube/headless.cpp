@@ -42,6 +42,7 @@ struct Options {
 	bool outlineScreen = false;
 	bool outlineLit = false;
 	bool blendOutline = false;
+	bool deform = false;
 	bool edges = false;
 	bool edgesWide = false;
 	bool eyebrow = false;
@@ -111,6 +112,8 @@ bool parseArgs(int argc, char** argv, Options& options) {
 			options.edgesWide = true;
 		} else if (arg == "--blend-outline") {
 			options.blendOutline = true;
+		} else if (arg == "--deform") {
+			options.deform = true;
 		} else if (arg == "--eyebrow") {
 			options.eyebrow = true;
 		} else if (arg == "--eyebrow-deep-occluder") {
@@ -226,7 +229,8 @@ int main(int argc, char** argv) {
 			"usage: eos_lit_cube_headless [--output FILE] [--width N] [--height N] "
 			"[--variant N] [--tonemap N] [--gain F] [--multi-material] "
 			"[--multi-definition] [--mtoon-cards] [--mtoon-normalized] [--shadows] "
-			"[--shadows-low] [--outline-world] [--outline-screen] [--outline-lit] [--blend-outline] [--edges] "
+			"[--shadows-low] [--outline-world] [--outline-screen] [--outline-lit] [--blend-outline] [--deform] "
+			"[--edges] "
 			"[--eyebrow] "
 			"[--eyebrow-deep-occluder] [--measure-outline] "
 			"[--illuminance F] [--ambient-fraction F] [--reload-material-path FILE]\n");
@@ -298,7 +302,12 @@ int main(int argc, char** argv) {
 	}
 
 	eos::render::Scene scene;
-	if (options.shadows || options.shadowsLow) {
+	if (options.deform) {
+		if (auto result = eos::samples::configureDeformScene(renderer, scene); !result) {
+			std::fprintf(stderr, "deform scene setup failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+	} else if (options.shadows || options.shadowsLow) {
 		auto quad = eos::samples::makeQuadMesh();
 		auto quadMesh = renderer.addMesh(quad.vertices, quad.indices);
 		if (!quadMesh) {

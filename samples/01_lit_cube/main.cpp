@@ -81,6 +81,9 @@ EM_JS(int, eos_edges_param, (),
 EM_JS(int, eos_eyebrow_param, (),
       { return new URLSearchParams(location.search).has('eyebrow') ? 1 : 0; });
 
+EM_JS(int, eos_deform_param, (),
+      { return new URLSearchParams(location.search).has('deform') ? 1 : 0; });
+
 EM_JS(void, eos_set_ready, (), { window.eosReady = true; });
 
 EM_JS(void, eos_publish_capture, (const unsigned char* data, int size), {
@@ -231,6 +234,7 @@ public:
 			const bool outlineLit = eos_outline_lit_param() != 0;
 			const bool edges = eos_edges_param() != 0;
 			const bool eyebrow = eos_eyebrow_param() != 0;
+			const bool deform = eos_deform_param() != 0;
 #else
 			const uint32_t variant = 1;
 			const uint32_t tonemap = 1;
@@ -245,6 +249,7 @@ public:
 			const bool outlineLit = false;
 			const bool edges = false;
 			const bool eyebrow = false;
+			const bool deform = false;
 #endif
 			eos::render::MaterialDesc opaque;
 			opaque.definition = variant == 0 ? "lit_unlit" : "lit_pbcel";
@@ -260,7 +265,12 @@ public:
 				return SDL_APP_FAILURE;
 			}
 
-			if (shadows || shadowsLow) {
+			if (deform) {
+				if (auto result = eos::samples::configureDeformScene(renderer_, scene_); !result) {
+					std::fprintf(stderr, "deform scene setup failed: %s\n", result.error().message.c_str());
+					return SDL_APP_FAILURE;
+				}
+			} else if (shadows || shadowsLow) {
 				auto quad = eos::samples::makeQuadMesh();
 				auto quadMesh = renderer_.addMesh(quad.vertices, quad.indices);
 				if (!quadMesh) {

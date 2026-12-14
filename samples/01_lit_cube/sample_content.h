@@ -136,6 +136,10 @@ void configureEdgeScene(
 	eos::render::EdgeGroupHandle firstGroup,
 	eos::render::EdgeGroupHandle secondGroup);
 
+// One visibly skinned and morphed sphere with an inverted-hull outline, an
+// edge group and a ground shadow receiver.
+[[nodiscard]] eos::Result<void> configureDeformScene(eos::render::Renderer& renderer, eos::render::Scene& scene);
+
 // Stencil layering test: a large hair quad writes stencil, a small eyebrow quad
 // behind it draws only through the eyebrow pass.
 void configureEyebrowScene(
