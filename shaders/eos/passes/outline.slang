@@ -35,7 +35,7 @@
     const float3 objectOutlineNormal = T.outlineNormalSource() > 0.5
         ? deformed.normal
         : (dot(deformed.outlineNormal, deformed.outlineNormal) > 1.0e-8 ? deformed.outlineNormal : deformed.normal);
-    const ObjectData object = objects[instance];
+    const ObjectData object = objectForInstance(instance);
     const float3 worldOutlineNormal =
         normalize(mul(object.normalMatrix, float4(objectOutlineNormal, 0.0)).xyz);
 

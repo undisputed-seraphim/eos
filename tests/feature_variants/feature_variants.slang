@@ -8,11 +8,13 @@
 struct FeatureVariantParams {
     float4 baseColor;
     float alphaCutoff;
+    [eosDefault(0.0)] float outlineWidth;
 };
 
 #define EOS_FEATURE_MATERIAL_ATTRIBUTES                                                                                \
     [eosMaterial("FeatureVariantMaterial")] [eosPass("main", "forward")] [eosPass("prepass", "prepass")]                \
-        [eosPass("shadow", "shadow")] [eosVariants("skinning")] [eosShadow(1, 1, 1)]
+        [eosPass("shadow", "shadow")] [eosPass("outline", "outline")]                                                \
+            [eosPassEnable("outline", "outlineWidth")] [eosVariants("skinning")] [eosShadow(1, 1, 1)]
 
 EOS_FEATURE_MATERIAL_ATTRIBUTES [[vk::binding(0, 2)]] ConstantBuffer<FeatureVariantParams> params;
 

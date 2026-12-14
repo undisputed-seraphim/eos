@@ -215,8 +215,9 @@ BOOST_AUTO_TEST_CASE(loads_skins_joints_and_inverse_bind_matrices) {
 	const uint16_t joints[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 	const float weights[12] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f};
 	const uint16_t indices[3] = {0, 1, 2};
-	const float identity[16] = {
-		1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+	// Inverts the joint's +1 Y translation, so world * inverse-bind is identity.
+	const float inverseBind[16] = {
+		1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, -1.0f, 0.0f, 1.0f};
 
 	const size_t positionOffset = append(positions, sizeof(positions));
 	align4();
@@ -230,7 +231,7 @@ BOOST_AUTO_TEST_CASE(loads_skins_joints_and_inverse_bind_matrices) {
 	align4();
 	const size_t indexOffset = append(indices, sizeof(indices));
 	align4();
-	const size_t inverseBindOffset = append(identity, sizeof(identity));
+	const size_t inverseBindOffset = append(inverseBind, sizeof(inverseBind));
 	align4();
 
 	{
@@ -293,6 +294,9 @@ BOOST_AUTO_TEST_CASE(loads_skins_joints_and_inverse_bind_matrices) {
 	BOOST_CHECK_EQUAL(asset->skins[0].joints[0], 0u);
 	BOOST_REQUIRE_EQUAL(asset->skins[0].inverseBindMatrices.size(), 1u);
 	BOOST_CHECK_CLOSE(asset->skins[0].inverseBindMatrices[0](0, 0), 1.0f, 0.001f);
+	BOOST_CHECK_CLOSE(asset->skins[0].inverseBindMatrices[0](3, 1), -1.0f, 0.001f);
+	const eos::math::Mat4f palette = asset->nodeHierarchy[0].world * asset->skins[0].inverseBindMatrices[0];
+	BOOST_CHECK((palette.data == eos::math::Mat4f::identity().data));
 
 	BOOST_REQUIRE_EQUAL(asset->meshes.size(), 1u);
 	const eos::assets::Mesh& mesh = asset->meshes[0];

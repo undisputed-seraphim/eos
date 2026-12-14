@@ -883,6 +883,8 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		return result;
 	if (auto result = ensureSkinBuffer(1); !result)
 		return result;
+	if (auto result = ensureInstanceIndexBuffer(1); !result)
+		return result;
 
 	{
 		wgpu::SamplerDescriptor descriptor{};
@@ -1053,7 +1055,7 @@ Result<void> Renderer::createEngineLayouts() {
 		passLayout_ = device_.CreateBindGroupLayout(&descriptor);
 	}
 	{
-		wgpu::BindGroupLayoutEntry entries[2]{};
+		wgpu::BindGroupLayoutEntry entries[3]{};
 		entries[0].binding = 0;
 		entries[0].visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
 		entries[0].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
@@ -1062,9 +1064,13 @@ Result<void> Renderer::createEngineLayouts() {
 		entries[1].visibility = wgpu::ShaderStage::Vertex;
 		entries[1].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
 		entries[1].buffer.minBindingSize = sizeof(eos::math::Mat4f);
+		entries[2].binding = 4;
+		entries[2].visibility = wgpu::ShaderStage::Vertex;
+		entries[2].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
+		entries[2].buffer.minBindingSize = sizeof(uint32_t);
 		wgpu::BindGroupLayoutDescriptor descriptor{};
 		descriptor.label = "engine object layout";
-		descriptor.entryCount = 2;
+		descriptor.entryCount = 3;
 		descriptor.entries = entries;
 		objectLayout_ = device_.CreateBindGroupLayout(&descriptor);
 	}
@@ -1328,9 +1334,9 @@ Result<void> Renderer::ensureObjectBuffer(uint32_t count) {
 		return makeError("failed to grow the object buffer", "eos.render");
 	objectCapacity_ = capacity;
 	rebuildObjectBindGroup();
-	// During startup the skin buffer is created after the object buffer; the
-	// bind group is completed by ensureSkinBuffer().
-	if (skinBuffer_ && !objectBindGroup_)
+	// During startup the palette and instance buffers are created after the
+	// object buffer; the bind group is completed by the last one.
+	if (skinBuffer_ && instanceIndexBuffer_ && !objectBindGroup_)
 		return makeError("failed to create object bind group", "eos.render");
 	return {};
 }
@@ -1350,25 +1356,49 @@ Result<void> Renderer::ensureSkinBuffer(uint32_t count) {
 		return makeError("failed to grow the skin palette buffer", "eos.render");
 	skinCapacity_ = capacity;
 	rebuildObjectBindGroup();
+	// The instance-index buffer may still be missing during startup.
+	if (objectBuffer_ && instanceIndexBuffer_ && !objectBindGroup_)
+		return makeError("failed to create object bind group", "eos.render");
+	return {};
+}
+
+Result<void> Renderer::ensureInstanceIndexBuffer(uint32_t count) {
+	const uint32_t required = std::max(1u, count);
+	if (required <= instanceIndexCapacity_ && instanceIndexBuffer_ && objectBindGroup_)
+		return {};
+
+	const uint32_t capacity = std::max(required, instanceIndexCapacity_ * 2);
+	wgpu::BufferDescriptor descriptor{};
+	descriptor.label = "instance object indices";
+	descriptor.size = static_cast<uint64_t>(capacity) * sizeof(uint32_t);
+	descriptor.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst;
+	instanceIndexBuffer_ = device_.CreateBuffer(&descriptor);
+	if (!instanceIndexBuffer_)
+		return makeError("failed to grow the instance index buffer", "eos.render");
+	instanceIndexCapacity_ = capacity;
+	rebuildObjectBindGroup();
 	if (!objectBindGroup_)
 		return makeError("failed to create object bind group", "eos.render");
 	return {};
 }
 
 void Renderer::rebuildObjectBindGroup() {
-	if (!objectLayout_ || !objectBuffer_ || !skinBuffer_)
+	if (!objectLayout_ || !objectBuffer_ || !skinBuffer_ || !instanceIndexBuffer_)
 		return;
-	wgpu::BindGroupEntry entries[2]{};
+	wgpu::BindGroupEntry entries[3]{};
 	entries[0].binding = 0;
 	entries[0].buffer = objectBuffer_;
 	entries[0].size = wgpu::kWholeSize;
 	entries[1].binding = 1;
 	entries[1].buffer = skinBuffer_;
 	entries[1].size = wgpu::kWholeSize;
+	entries[2].binding = 4;
+	entries[2].buffer = instanceIndexBuffer_;
+	entries[2].size = wgpu::kWholeSize;
 	wgpu::BindGroupDescriptor descriptor{};
 	descriptor.label = "object bind group";
 	descriptor.layout = objectLayout_;
-	descriptor.entryCount = 2;
+	descriptor.entryCount = 3;
 	descriptor.entries = entries;
 	objectBindGroup_ = device_.CreateBindGroup(&descriptor);
 }
@@ -3049,13 +3079,39 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 			return result;
 	}
 
-	objectData_.resize(renderItems_.size());
+	// Persistent object slots are keyed by the scene object id. The sorted draw
+	// list changes between frames, so draw instances go through a per-frame
+	// instance-index table instead of using their list position as the storage
+	// index.
+	++objectFrame_;
+	instanceIndices_.resize(renderItems_.size());
 	// Palette 0 is always the identity matrix. A missing or stale skin handle
 	// points here, so a skinned draw can never read an unrelated character.
 	skinData_.assign(1, eos::math::Mat4f::identity());
 	for (size_t index = 0; index < renderItems_.size(); ++index) {
 		const RenderItem& item = renderItems_[index];
-		ObjectData& object = objectData_[index];
+		uint32_t slot = 0;
+		const auto found = objectSlots_.find(item.objectId);
+		if (found == objectSlots_.end()) {
+			if (!freeObjectSlots_.empty()) {
+				slot = freeObjectSlots_.back();
+				freeObjectSlots_.pop_back();
+			} else {
+				slot = static_cast<uint32_t>(objectSlotKeys_.size());
+				objectSlotKeys_.push_back(0);
+				objectSlotLastFrame_.push_back(0);
+			}
+			objectSlots_.emplace(item.objectId, slot);
+			if (objectData_.size() <= slot)
+				objectData_.resize(slot + 1);
+		} else {
+			slot = found->second;
+		}
+		objectSlotKeys_[slot] = item.objectId;
+		objectSlotLastFrame_[slot] = objectFrame_;
+		instanceIndices_[index] = slot;
+
+		ObjectData& object = objectData_[slot];
 		const uint32_t skin = skinIndex(item.skin, skinGenerations_);
 		const bool meshSkinned =
 			item.mesh < meshes_.size() &&
@@ -3068,7 +3124,6 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 		object.id = item.objectId;
 		object.edgeGroup = edgeGroupIndex(item.edgeGroup, edgeGroupGenerations_);
 		if (skinned) {
-			object.characterIndex = skin;
 			object.skinOffset = static_cast<uint32_t>(skinData_.size());
 			const std::span<const eos::math::Mat4f> palette = skins_[skin - 1].palette;
 			skinData_.insert(skinData_.end(), palette.begin(), palette.end());
@@ -3077,10 +3132,30 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 			object.skinOffset = 0;
 		}
 	}
+	for (size_t slot = 0; slot < objectSlotKeys_.size(); ++slot) {
+		if (objectSlotKeys_[slot] == 0 || objectSlotLastFrame_[slot] == objectFrame_)
+			continue;
+		objectSlots_.erase(objectSlotKeys_[slot]);
+		objectSlotKeys_[slot] = 0;
+		objectData_[slot] = {};
+		freeObjectSlots_.push_back(static_cast<uint32_t>(slot));
+	}
+	if (objectData_.empty())
+		objectData_.emplace_back();
+	if (auto result = ensureObjectBuffer(static_cast<uint32_t>(objectData_.size())); !result)
+		return result;
 	if (auto result = ensureSkinBuffer(static_cast<uint32_t>(skinData_.size())); !result)
+		return result;
+	if (auto result = ensureInstanceIndexBuffer(static_cast<uint32_t>(instanceIndices_.size())); !result)
 		return result;
 	if (!skinData_.empty()) {
 		if (auto result = upload_.write(skinBuffer_, 0, skinData_.data(), skinData_.size() * sizeof(eos::math::Mat4f));
+			!result)
+			return result;
+	}
+	if (!instanceIndices_.empty()) {
+		if (auto result = upload_.write(
+				instanceIndexBuffer_, 0, instanceIndices_.data(), instanceIndices_.size() * sizeof(uint32_t));
 			!result)
 			return result;
 	}
@@ -3164,8 +3239,6 @@ Result<void> Renderer::render(
 	buildBatches(scene.camera);
 	if (forwardDraws_.empty())
 		return makeError("no drawable render items", "eos.render");
-	if (auto result = ensureObjectBuffer(static_cast<uint32_t>(renderItems_.size())); !result)
-		return result;
 	if (auto result = updateFrameData(scene, view, width, height); !result)
 		return result;
 	frameGraph_.beginFrame();
@@ -3962,6 +4035,14 @@ void Renderer::shutdown() {
 	skinData_.clear();
 	skinBuffer_ = {};
 	skinCapacity_ = 0;
+	instanceIndices_.clear();
+	instanceIndexBuffer_ = {};
+	instanceIndexCapacity_ = 0;
+	objectSlots_.clear();
+	objectSlotKeys_.clear();
+	objectSlotLastFrame_.clear();
+	freeObjectSlots_.clear();
+	objectFrame_ = 0;
 	edgeGroupLayout_ = {};
 	edgeMaskGroupLayout_ = {};
 	edgePipelineLayout_ = {};

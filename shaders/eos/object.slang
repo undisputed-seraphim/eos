@@ -12,3 +12,10 @@ struct ObjectData {
 };
 
 [[vk::binding(0, 3)]] StructuredBuffer<ObjectData> objects;
+// Per-frame instance index -> persistent ObjectData slot. Draw instance ids
+// stay dense while a renderable keeps the same slot across frames.
+[[vk::binding(4, 3)]] StructuredBuffer<uint> instanceObjects;
+
+ObjectData objectForInstance(uint instance) {
+    return objects[instanceObjects[instance]];
+}

@@ -560,6 +560,7 @@ private:
 	Result<void> ensureHdrBindGroup(const wgpu::TextureView& view);
 	Result<void> ensureObjectBuffer(uint32_t count);
 	Result<void> ensureSkinBuffer(uint32_t count);
+	Result<void> ensureInstanceIndexBuffer(uint32_t count);
 	void rebuildObjectBindGroup();
 	Result<void> ensureDefaultVertexBuffer(uint32_t vertexCount);
 	void bindVertexStreams(
@@ -651,6 +652,7 @@ private:
 	wgpu::Buffer viewBuffer_;
 	wgpu::Buffer objectBuffer_;
 	wgpu::Buffer skinBuffer_;
+	wgpu::Buffer instanceIndexBuffer_;
 	wgpu::Buffer outputBuffer_;
 	wgpu::Buffer edgeParamsBuffer_;
 	wgpu::Buffer edgeGroupBuffer_;
@@ -661,6 +663,13 @@ private:
 	std::vector<uint32_t> freeSkins_;
 	std::vector<eos::math::Mat4f> skinData_;
 	uint32_t skinCapacity_ = 0;
+	std::vector<uint32_t> instanceIndices_;
+	uint32_t instanceIndexCapacity_ = 0;
+	FlatMap<uint32_t, uint32_t> objectSlots_;
+	std::vector<uint32_t> objectSlotKeys_;
+	std::vector<uint64_t> objectSlotLastFrame_;
+	std::vector<uint32_t> freeObjectSlots_;
+	uint64_t objectFrame_ = 0;
 	wgpu::Buffer passParamsBuffer_;
 	wgpu::BindGroup passParamsBindGroup_;
 	uint32_t passParamsStride_ = 0;

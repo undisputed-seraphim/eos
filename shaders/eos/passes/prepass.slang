@@ -30,7 +30,7 @@ struct PrepassPSOut {
     // camera's world position.
     out.normal = normalize(mul(view.view, float4(projected.normal, 0.0)).xyz);
     out.uv = projected.uv0;
-    out.id = objects[instance].edgeGroup;
+    out.id = objectForInstance(instance).edgeGroup;
     return out;
 }
 

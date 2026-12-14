@@ -131,19 +131,19 @@ void buildScene(eos::render::Scene& scene, uint32_t staticMesh, uint32_t skinned
 	add(skinnedMesh, 0.7f);
 }
 
-std::string withUnconditionalOutline() {
+std::string withoutPrepassSkinningVariant() {
 	boost::json::value document = boost::json::parse(eos::generated::kFeatureVariantsMaterialJson());
 	boost::json::object& material = document.as_object()["materials"].as_array()[0].as_object();
 	boost::json::array& passes = material["passes"].as_array();
 	const boost::json::object& forward = passes[0].as_object();
-	boost::json::object outline;
-	outline["name"] = "outline";
-	outline["kind"] = "outline";
-	outline["renderState"] = forward.at("renderState");
-	boost::json::array variants;
-	variants.push_back(forward.at("variants").as_array()[0]);
-	outline["variants"] = std::move(variants);
-	passes.push_back(std::move(outline));
+	for (boost::json::value& passValue : passes) {
+		boost::json::object& pass = passValue.as_object();
+		if (pass.at("kind").as_string() != "prepass")
+			continue;
+		boost::json::array variants;
+		variants.push_back(forward.at("variants").as_array()[0]);
+		pass["variants"] = std::move(variants);
+	}
 	return boost::json::serialize(document);
 }
 
@@ -332,22 +332,25 @@ int main() {
 		return 1;
 	}
 
-	// A declared outline pass that lacks the active skinning variant must fail
+	// A declared prepass that lacks the active skinning variant must fail
 	// before the reload commits.
 	{
-		const auto outlineOnly = renderer.reloadMaterialPack(withUnconditionalOutline());
-		const bool mentionsOutline = !outlineOnly && outlineOnly.error().message.find("outline") != std::string::npos;
-		if (outlineOnly || !mentionsOutline ||
-			outlineOnly.error().message.find("missing variant") == std::string::npos) {
+		const auto missingPrepass = renderer.reloadMaterialPack(withoutPrepassSkinningVariant());
+		const bool mentionsPrepass =
+			!missingPrepass && missingPrepass.error().message.find("prepass") != std::string::npos;
+		const bool missingMessage =
+			!missingPrepass && (missingPrepass.error().message.find("missing variant") != std::string::npos ||
+								missingPrepass.error().message.find("missing a prepass") != std::string::npos);
+		if (missingPrepass || !mentionsPrepass || !missingMessage) {
 			std::fprintf(
 				stderr,
-				"missing outline variant was not rejected explicitly: %s\n",
-				outlineOnly ? "no error" : outlineOnly.error().message.c_str());
+				"missing prepass variant was not rejected explicitly: %s\n",
+				missingPrepass ? "no error" : missingPrepass.error().message.c_str());
 			return 1;
 		}
 	}
 	if (!renderer.ready(kColorFormat)) {
-		std::fprintf(stderr, "outline reload rejection invalidated the prepared scene\n");
+		std::fprintf(stderr, "prepass reload rejection invalidated the prepared scene\n");
 		return 1;
 	}
 

@@ -17,7 +17,7 @@ VSOut vsMain(
     float2 uv : UV,
     float4 tangent : TANGENT,
     uint instance : SV_InstanceID) {
-    ObjectData object = objects[instance];
+    ObjectData object = objectForInstance(instance);
     VSOut out;
     out.position = mul(pass.passViewProj, mul(object.model, float4(position, 1.0)));
     out.uv = uv;

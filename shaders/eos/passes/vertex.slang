@@ -68,7 +68,7 @@ DeformedVertex deformVertex(
     const float weightSum = dot(weights, float4(1.0, 1.0, 1.0, 1.0));
     if (weightSum > 1.0e-8)
         weights /= weightSum;
-    const uint offset = objects[instance].skinOffset;
+    const uint offset = objectForInstance(instance).skinOffset;
     const float4x4 skin = jointMatrices[offset + joints.x] * weights.x +
                           jointMatrices[offset + joints.y] * weights.y +
                           jointMatrices[offset + joints.z] * weights.z +
@@ -97,7 +97,7 @@ struct ProjectedVertex {
 };
 
 ProjectedVertex projectVertex(DeformedVertex deformed, uint instance) {
-    ObjectData object = objects[instance];
+    ObjectData object = objectForInstance(instance);
     const float4 world = mul(object.model, float4(deformed.position, 1.0));
     ProjectedVertex out;
     out.position = mul(pass.passViewProj, world);
