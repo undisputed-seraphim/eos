@@ -47,6 +47,22 @@ struct SkinHandle {
 	return handle.generation == generations[handle.index - 1] ? handle.index : 0;
 }
 
+// Dense per-character override handle. 0 uses the scene key light and material
+// values unchanged.
+struct CharacterHandle {
+	uint32_t index = 0;
+	uint32_t generation = 0;
+
+	[[nodiscard]] constexpr explicit operator bool() const noexcept { return index != 0; }
+	[[nodiscard]] friend constexpr bool operator==(const CharacterHandle&, const CharacterHandle&) noexcept = default;
+};
+
+[[nodiscard]] inline uint32_t characterIndex(CharacterHandle handle, std::span<const uint32_t> generations) noexcept {
+	if (!handle || handle.index > generations.size())
+		return 0;
+	return handle.generation == generations[handle.index - 1] ? handle.index : 0;
+}
+
 // Applies a per-renderable queue/priority override as a shift of the forward
 // base. This keeps authored per-pass offsets such as outline +450 and eyebrow
 // +500 instead of flattening every pass to the override.
@@ -71,6 +87,9 @@ struct RenderableDesc {
 	EdgeGroupHandle edgeGroup{};
 	// 0 means no joint palette; a skinned mesh falls back to the identity.
 	SkinHandle skin{};
+	CharacterHandle character{};
+	// Empty keeps the mesh's default morph weights.
+	std::span<const float> morphWeights{};
 	// UINT32_MAX keeps the material's authored stencil reference.
 	uint32_t stencilReference = UINT32_MAX;
 	bool visible = true;
@@ -83,6 +102,8 @@ struct Renderable {
 	uint32_t priority = UINT32_MAX;
 	EdgeGroupHandle edgeGroup{};
 	SkinHandle skin{};
+	CharacterHandle character{};
+	std::vector<float> morphWeights{};
 	uint32_t stencilReference = UINT32_MAX;
 	bool visible = true;
 };
@@ -99,6 +120,8 @@ struct RenderItem {
 	uint32_t priority = UINT32_MAX;
 	EdgeGroupHandle edgeGroup{};
 	SkinHandle skin{};
+	CharacterHandle character{};
+	std::span<const float> morphWeights{};
 	// UINT32_MAX keeps the material's authored stencil reference.
 	uint32_t stencilReference = UINT32_MAX;
 	// Filled by Renderer::prepare/resolvePreparedItems; callers leave them zero.

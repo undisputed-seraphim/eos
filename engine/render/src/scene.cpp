@@ -20,6 +20,8 @@ std::span<const RenderItem> Scene::buildRenderItems() {
 			renderable.priority,
 			renderable.edgeGroup,
 			renderable.skin,
+			renderable.character,
+			renderable.morphWeights,
 			renderable.stencilReference,
 		});
 	});

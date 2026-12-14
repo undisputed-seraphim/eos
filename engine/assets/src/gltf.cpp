@@ -472,8 +472,82 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 		asset.skins.push_back(std::move(skin));
 	}
 
+	for (cgltf_size animationIndex = 0; animationIndex < data.animations_count; ++animationIndex) {
+		const cgltf_animation& source = data.animations[animationIndex];
+		Animation animation;
+		animation.name = source.name != nullptr ? source.name : "";
+		animation.samplers.resize(source.samplers_count);
+		for (cgltf_size samplerIndex = 0; samplerIndex < source.samplers_count; ++samplerIndex) {
+			const cgltf_animation_sampler& sourceSampler = source.samplers[samplerIndex];
+			if (sourceSampler.input == nullptr || sourceSampler.output == nullptr)
+				return makeError("glTF animation sampler is missing input or output", "eos.assets");
+			AnimationSampler& sampler = animation.samplers[samplerIndex];
+			switch (sourceSampler.interpolation) {
+			case cgltf_interpolation_type_step:
+				sampler.interpolation = AnimationInterpolation::Step;
+				break;
+			case cgltf_interpolation_type_cubic_spline:
+				sampler.interpolation = AnimationInterpolation::CubicSpline;
+				break;
+			default:
+				sampler.interpolation = AnimationInterpolation::Linear;
+				break;
+			}
+			sampler.times.resize(sourceSampler.input->count);
+			for (cgltf_size time = 0; time < sourceSampler.input->count; ++time) {
+				if (!readAccessorFloat(*sourceSampler.input, time, &sampler.times[time], 1))
+					return makeError("failed to read an animation time", "eos.assets");
+			}
+			sampler.components = static_cast<uint32_t>(cgltf_num_components(sourceSampler.output->type));
+			sampler.values.resize(static_cast<size_t>(sourceSampler.output->count) * sampler.components);
+			if (!sampler.values.empty() &&
+				cgltf_accessor_unpack_floats(sourceSampler.output, sampler.values.data(), sampler.values.size()) !=
+					sampler.values.size()) {
+				return makeError("failed to read animation sampler values", "eos.assets");
+			}
+			if (!sampler.times.empty())
+				animation.duration = std::max(animation.duration, sampler.times.back());
+		}
+		for (cgltf_size channelIndex = 0; channelIndex < source.channels_count; ++channelIndex) {
+			const cgltf_animation_channel& sourceChannel = source.channels[channelIndex];
+			if (sourceChannel.target_node == nullptr || sourceChannel.sampler == nullptr)
+				continue;
+			AnimationChannel channel;
+			channel.node = static_cast<uint32_t>(sourceChannel.target_node - data.nodes);
+			channel.sampler = static_cast<uint32_t>(sourceChannel.sampler - source.samplers);
+			switch (sourceChannel.target_path) {
+			case cgltf_animation_path_type_translation:
+				channel.path = AnimationPath::Translation;
+				break;
+			case cgltf_animation_path_type_rotation:
+				channel.path = AnimationPath::Rotation;
+				break;
+			case cgltf_animation_path_type_scale:
+				channel.path = AnimationPath::Scale;
+				break;
+			case cgltf_animation_path_type_weights:
+				channel.path = AnimationPath::Weights;
+				break;
+			default:
+				continue;
+			}
+			AnimationSampler& sampler = animation.samplers[channel.sampler];
+			if (channel.path == AnimationPath::Weights && !sampler.times.empty())
+				sampler.weightCount =
+					static_cast<uint32_t>((sampler.values.size() / sampler.components) / sampler.times.size());
+			animation.channels.push_back(channel);
+		}
+		asset.animations.push_back(std::move(animation));
+	}
+
 	std::vector<std::vector<uint32_t>> meshPrimitives(data.meshes_count);
+	std::vector<std::vector<float>> meshWeights(data.meshes_count);
 	std::vector<uint32_t> primitiveMaterials;
+	for (cgltf_size meshIndex = 0; meshIndex < data.meshes_count; ++meshIndex) {
+		const cgltf_mesh& sourceMesh = data.meshes[meshIndex];
+		for (cgltf_size weight = 0; weight < sourceMesh.weights_count; ++weight)
+			meshWeights[static_cast<size_t>(meshIndex)].push_back(sourceMesh.weights[weight]);
+	}
 	for (cgltf_size meshIndex = 0; meshIndex < data.meshes_count; ++meshIndex) {
 		const cgltf_mesh& sourceMesh = data.meshes[meshIndex];
 		for (cgltf_size primitiveIndex = 0; primitiveIndex < sourceMesh.primitives_count; ++primitiveIndex) {
@@ -612,6 +686,60 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 					mesh.indices[index] = static_cast<uint32_t>(index);
 			}
 
+			for (cgltf_size targetIndex = 0; targetIndex < primitive.targets_count; ++targetIndex) {
+				const cgltf_morph_target& target = primitive.targets[targetIndex];
+				const cgltf_accessor* targetPositions = nullptr;
+				const cgltf_accessor* targetNormals = nullptr;
+				const cgltf_accessor* targetTangents = nullptr;
+				for (cgltf_size attributeIndex = 0; attributeIndex < target.attributes_count; ++attributeIndex) {
+					const cgltf_attribute& attribute = target.attributes[attributeIndex];
+					if (attribute.type == cgltf_attribute_type_position)
+						targetPositions = attribute.data;
+					else if (attribute.type == cgltf_attribute_type_normal)
+						targetNormals = attribute.data;
+					else if (attribute.type == cgltf_attribute_type_tangent)
+						targetTangents = attribute.data;
+				}
+				if (targetPositions == nullptr)
+					continue;
+				if (targetPositions->count != positions->count)
+					return makeError("glTF morph target vertex count does not match the primitive", "eos.assets");
+				const auto unpack = [&](const cgltf_accessor& accessor, std::vector<float>& out) {
+					out.resize(static_cast<size_t>(accessor.count) * 3);
+					if (cgltf_accessor_unpack_floats(&accessor, out.data(), out.size()) != out.size())
+						return false;
+					return true;
+				};
+				std::vector<float> positionDeltas;
+				if (!unpack(*targetPositions, positionDeltas))
+					return makeError("failed to read morph position deltas", "eos.assets");
+				std::vector<float> normalDeltas;
+				if (targetNormals != nullptr && !unpack(*targetNormals, normalDeltas))
+					return makeError("failed to read morph normal deltas", "eos.assets");
+				std::vector<float> tangentDeltas;
+				if (targetTangents != nullptr && !unpack(*targetTangents, tangentDeltas))
+					return makeError("failed to read morph tangent deltas", "eos.assets");
+				MorphTarget morph;
+				morph.positions.resize(positions->count);
+				if (targetNormals != nullptr)
+					morph.normals.resize(positions->count);
+				if (targetTangents != nullptr)
+					morph.tangents.resize(positions->count);
+				for (cgltf_size vertexIndex = 0; vertexIndex < positions->count; ++vertexIndex) {
+					const size_t offset = static_cast<size_t>(vertexIndex) * 3;
+					morph.positions[vertexIndex] = {
+						positionDeltas[offset], positionDeltas[offset + 1], positionDeltas[offset + 2]};
+					if (targetNormals != nullptr)
+						morph.normals[vertexIndex] = {
+							normalDeltas[offset], normalDeltas[offset + 1], normalDeltas[offset + 2]};
+					if (targetTangents != nullptr)
+						morph.tangents[vertexIndex] = {
+							tangentDeltas[offset], tangentDeltas[offset + 1], tangentDeltas[offset + 2]};
+				}
+				mesh.morphTargets.push_back(std::move(morph));
+			}
+			mesh.morphWeights = meshWeights[static_cast<size_t>(meshIndex)];
+
 			if (faceNormals == nullptr && loadOptions.faceNormalProvider != nullptr) {
 				auto provided =
 					loadOptions.faceNormalProvider(loadOptions.faceNormalContext, {mesh.positions, mesh.indices});
@@ -699,6 +827,13 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 			renderNode.mesh = primitive;
 			renderNode.material = primitiveMaterials[primitive];
 			renderNode.skin = skin;
+			if (node.weights_count != 0) {
+				renderNode.morphWeights.reserve(node.weights_count);
+				for (cgltf_size weight = 0; weight < node.weights_count; ++weight)
+					renderNode.morphWeights.push_back(node.weights[weight]);
+			} else {
+				renderNode.morphWeights = meshWeights[meshIndex];
+			}
 			renderNode.name = node.name != nullptr ? node.name : "";
 			asset.nodes.push_back(std::move(renderNode));
 			asset.bounds = asset.bounds.merged(eos::math::transformed(asset.meshes[primitive].bounds, transform));

@@ -9,16 +9,39 @@
 // must not require stream 2, so the entry-point parameter list is assembled
 // from these macros instead of always declaring JOINTS/WEIGHTS.
 #define EOS_SKIN_INPUTS [[vk::location(6)]] uint4 joints : JOINTS, [[vk::location(7)]] float4 weights : WEIGHTS,
-#define EOS_DEFORM(position, normal, tangent, outlineNormal, uv0, uv1, instance)                                       \
-    deformVertex(position, normal, tangent, outlineNormal, uv0, uv1, instance, joints, weights)
-#define EOS_TRANSFORM(position, normal, tangent, uv0, uv1, instance)                                                   \
-    transformVertex(position, normal, tangent, uv0, uv1, instance, joints, weights)
+#define EOS_DEFORM(position, normal, tangent, outlineNormal, uv0, uv1, vertexIndex, instance)                         \
+    deformVertex(position, normal, tangent, outlineNormal, uv0, uv1, vertexIndex, instance, joints, weights)
+#define EOS_TRANSFORM(position, normal, tangent, uv0, uv1, vertexIndex, instance)                                     \
+    transformVertex(position, normal, tangent, uv0, uv1, vertexIndex, instance, joints, weights)
 #else
 #define EOS_SKIN_INPUTS
-#define EOS_DEFORM(position, normal, tangent, outlineNormal, uv0, uv1, instance)                                       \
-    deformVertex(position, normal, tangent, outlineNormal, uv0, uv1, instance)
-#define EOS_TRANSFORM(position, normal, tangent, uv0, uv1, instance)                                                   \
-    transformVertex(position, normal, tangent, uv0, uv1, instance)
+#define EOS_DEFORM(position, normal, tangent, outlineNormal, uv0, uv1, vertexIndex, instance)                         \
+    deformVertex(position, normal, tangent, outlineNormal, uv0, uv1, vertexIndex, instance)
+#define EOS_TRANSFORM(position, normal, tangent, uv0, uv1, vertexIndex, instance)                                     \
+    transformVertex(position, normal, tangent, uv0, uv1, vertexIndex, instance)
+#endif
+
+#if EOS_MORPH
+// Morph deltas are target-major per mesh. The instance carries the delta base,
+// weight base, vertex count and target count.
+void applyMorphs(
+    uint instance,
+    uint vertexIndex,
+    inout float3 position,
+    inout float3 normal,
+    inout float3 tangent) {
+    const ObjectData object = objectForInstance(instance);
+    for (uint target = 0; target < object.morphTargetCount; ++target) {
+        const float weight = morphWeights[object.morphWeightOffset + target];
+        if (weight == 0.0)
+            continue;
+        const MorphDelta delta =
+            morphDeltas[object.morphOffset + target * object.morphVertexCount + vertexIndex];
+        position += delta.position.xyz * weight;
+        normal += delta.normal.xyz * weight;
+        tangent += delta.tangent.xyz * weight;
+    }
+}
 #endif
 
 // Object-space vertex data after skinning and morphs. Every pass calls
@@ -40,7 +63,11 @@ DeformedVertex deformVertex(
     float3 outlineNormal,
     float2 uv0,
     float2 uv1,
+    uint vertexIndex,
     uint instance) {
+#if EOS_MORPH
+    applyMorphs(instance, vertexIndex, position, normal, tangent.xyz);
+#endif
     DeformedVertex out;
     out.position = position;
     out.normal = normal;
@@ -62,9 +89,13 @@ DeformedVertex deformVertex(
     float3 outlineNormal,
     float2 uv0,
     float2 uv1,
+    uint vertexIndex,
     uint instance,
     uint4 joints,
     float4 weights) {
+#if EOS_MORPH
+    applyMorphs(instance, vertexIndex, position, normal, tangent.xyz);
+#endif
     const float weightSum = dot(weights, float4(1.0, 1.0, 1.0, 1.0));
     if (weightSum > 1.0e-8)
         weights /= weightSum;
@@ -115,9 +146,10 @@ StandardVaryings transformVertex(
     float4 tangent,
     float2 uv0,
     float2 uv1,
+    uint vertexIndex,
     uint instance) {
     const ProjectedVertex projected = projectVertex(
-        deformVertex(position, normal, tangent, float3(0.0, 0.0, 0.0), uv0, uv1, instance), instance);
+        deformVertex(position, normal, tangent, float3(0.0, 0.0, 0.0), uv0, uv1, vertexIndex, instance), instance);
     StandardVaryings out;
     out.position = projected.position;
     out.worldPosition = projected.worldPosition;
@@ -125,8 +157,9 @@ StandardVaryings transformVertex(
     out.tangent = projected.tangent;
     out.uv0 = projected.uv0;
     out.uv1 = projected.uv1;
-    out.spare0 = float4(0.0, 0.0, 0.0, 0.0);
-    out.spare1 = float4(0.0, 0.0, 0.0, 0.0);
+    const CharacterData character = characterForInstance(instance);
+    out.spare0 = character.lightDirIntensity;
+    out.spare1 = float4(character.lightColor.xyz, character.settings.x);
     return out;
 }
 
@@ -137,11 +170,13 @@ StandardVaryings transformVertex(
     float4 tangent,
     float2 uv0,
     float2 uv1,
+    uint vertexIndex,
     uint instance,
     uint4 joints,
     float4 weights) {
     const ProjectedVertex projected = projectVertex(
-        deformVertex(position, normal, tangent, float3(0.0, 0.0, 0.0), uv0, uv1, instance, joints, weights), instance);
+        deformVertex(position, normal, tangent, float3(0.0, 0.0, 0.0), uv0, uv1, vertexIndex, instance, joints, weights),
+        instance);
     StandardVaryings out;
     out.position = projected.position;
     out.worldPosition = projected.worldPosition;
@@ -149,8 +184,9 @@ StandardVaryings transformVertex(
     out.tangent = projected.tangent;
     out.uv0 = projected.uv0;
     out.uv1 = projected.uv1;
-    out.spare0 = float4(0.0, 0.0, 0.0, 0.0);
-    out.spare1 = float4(0.0, 0.0, 0.0, 0.0);
+    const CharacterData character = characterForInstance(instance);
+    out.spare0 = character.lightDirIntensity;
+    out.spare1 = float4(character.lightColor.xyz, character.settings.x);
     return out;
 }
 #endif

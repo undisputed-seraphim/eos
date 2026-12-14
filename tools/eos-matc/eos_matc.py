@@ -565,6 +565,10 @@ def parameter_type(type_info: dict) -> str:
             return f"ivec{count}"
         if scalar in ("uint8", "uint16", "uint32") and count in (2, 3, 4):
             return f"uvec{count}"
+        if scalar in ("int8", "int16", "int32") and count in (2, 3, 4):
+            return f"ivec{count}"
+        if scalar in ("uint8", "uint16", "uint32") and count in (2, 3, 4):
+            return f"uvec{count}"
     return "unknown"
 
 
@@ -770,7 +774,7 @@ def write_header(path: Path, name: str, document: dict) -> None:
         "#include <string_view>\n\n"
         "namespace eos::generated {\n"
         "namespace detail {\n\n"
-        f"inline constexpr std::string_view {chunks_variable}[] = {{\n{literals}\n}};\n\n"
+        f"inline const std::string_view {chunks_variable}[] = {{\n{literals}\n}};\n\n"
         "}  // namespace detail\n\n"
         f"inline std::string_view {variable}() {{\n"
         "    static const std::string value = [] {\n"

@@ -12,9 +12,10 @@ struct ShadowVSOut {
     [[vk::location(0)]] float3 position : POSITION,
     [[vk::location(3)]] float2 uv0 : TEXCOORD0,
     EOS_SKIN_INPUTS
+    uint vertexIndex : SV_VertexID,
     uint instance : SV_InstanceID) {
-    const DeformedVertex deformed =
-        EOS_DEFORM(position, float3(0.0, 1.0, 0.0), float4(0.0, 0.0, 0.0, 1.0), float3(0.0, 0.0, 0.0), uv0, float2(0.0, 0.0), instance);
+    const DeformedVertex deformed = EOS_DEFORM(
+        position, float3(0.0, 1.0, 0.0), float4(0.0, 0.0, 0.0, 1.0), float3(0.0, 0.0, 0.0), uv0, float2(0.0, 0.0), vertexIndex, instance);
     const ProjectedVertex projected = projectVertex(deformed, instance);
     ShadowVSOut out;
     out.position = projected.position;

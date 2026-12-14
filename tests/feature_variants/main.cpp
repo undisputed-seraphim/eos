@@ -112,6 +112,35 @@ makeSkinnedQuad(eos::render::Renderer& renderer, const eos::samples::MeshData& q
 	return renderer.addMesh(desc);
 }
 
+eos::Result<eos::render::MeshHandle>
+makeMorphQuad(eos::render::Renderer& renderer, const eos::samples::MeshData& quad) {
+	std::vector<eos::math::Vec3f> positions;
+	std::vector<eos::math::Vec3f> normals;
+	std::vector<eos::math::Vec4f> tangents;
+	std::vector<eos::math::Vec2f> uvs;
+	positions.reserve(quad.vertices.size());
+	normals.reserve(quad.vertices.size());
+	tangents.reserve(quad.vertices.size());
+	uvs.reserve(quad.vertices.size());
+	for (const eos::render::Vertex& vertex : quad.vertices) {
+		positions.push_back(vertex.position);
+		normals.push_back(vertex.normal);
+		tangents.push_back(vertex.tangent);
+		uvs.push_back(vertex.uv);
+	}
+	const std::vector<eos::math::Vec3f> offsets(positions.size(), eos::math::Vec3f{1.0f, 0.0f, 0.0f});
+	const std::array<eos::render::MorphTargetDesc, 1> targets = {{{offsets, {}, {}}}};
+	eos::render::MeshDesc desc;
+	desc.positions = positions;
+	desc.normals = normals;
+	desc.tangents = tangents;
+	desc.uvs = uvs;
+	desc.morphTargets = targets;
+	desc.indices = quad.indices;
+	desc.name = "morph_quad";
+	return renderer.addMesh(desc);
+}
+
 void buildScene(eos::render::Scene& scene, uint32_t staticMesh, uint32_t skinnedMesh, uint32_t material) {
 	scene.clear();
 	scene.camera.position = {0.0f, 0.0f, 3.0f};
@@ -171,10 +200,14 @@ bool everySkinningVariantReadsTheJointPalette() {
 		const boost::json::object& pass = passValue.as_object();
 		for (const boost::json::value& variantValue : pass.at("variants").as_array()) {
 			const boost::json::object& variant = variantValue.as_object();
-			if (variant.at("key").as_int64() == 0)
-				continue;
+			const int64_t key = variant.at("key").as_int64();
 			const std::string vertex = variant.at("vertexWgsl").as_string().c_str();
-			if (vertex.find("jointMatrices") == std::string::npos || vertex.find("skinOffset") == std::string::npos) {
+			if ((key & 1) != 0 &&
+				(vertex.find("jointMatrices") == std::string::npos || vertex.find("skinOffset") == std::string::npos)) {
+				return false;
+			}
+			if ((key & 2) != 0 &&
+				(vertex.find("morphDeltas") == std::string::npos || vertex.find("morphWeights") == std::string::npos)) {
 				return false;
 			}
 		}
@@ -444,6 +477,108 @@ int main() {
 	if (renderer.stats().forwardDraws != 1) {
 		std::fprintf(stderr, "mixed render drew %u forward passes, expected 1\n", renderer.stats().forwardDraws);
 		return 1;
+	}
+
+	// A morph target translates the quad in object space. Weight 1 moves it
+	// right; weight 0 leaves it at the origin.
+	{
+		auto morphMesh = makeMorphQuad(renderer, quad);
+		if (!morphMesh) {
+			std::fprintf(stderr, "morph mesh failed: %s\n", morphMesh.error().message.c_str());
+			return 1;
+		}
+		const std::array<float, 1> weights = {1.0f};
+		eos::render::Scene morphScene;
+		morphScene.camera = scene.camera;
+		morphScene.lights = scene.lights;
+		const eos::render::Entity entity = morphScene.create();
+		morphScene.renderables().add(
+			entity, {.mesh = morphMesh->index, .material = materialIndex, .morphWeights = weights});
+		if (auto result = renderer.prepare(morphScene, kColorFormat); !result) {
+			std::fprintf(stderr, "morph scene prepare failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer)) {
+			std::fprintf(stderr, "morph scene did not become ready\n");
+			return 1;
+		}
+		if (auto result = renderer.render(morphScene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+			std::fprintf(stderr, "morph scene render failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!capture(context, target, png) || !decode(png, pixels)) {
+			std::fprintf(stderr, "morph scene readback failed\n");
+			return 1;
+		}
+		const Pixel origin = sample(pixels, kWidth, kHeight, 56, 128);
+		const Pixel shifted = sample(pixels, kWidth, kHeight, 220, 128);
+		if (origin.r > 100 || shifted.b < 150) {
+			std::fprintf(
+				stderr,
+				"morph weight was not applied: origin=(%u,%u,%u) shifted=(%u,%u,%u)\n",
+				origin.r,
+				origin.g,
+				origin.b,
+				shifted.r,
+				shifted.g,
+				shifted.b);
+			return 1;
+		}
+	}
+
+	// Per-character key-light overrides reach the lit shading model through
+	// the vertex varyings; the quad is white under a red character light.
+	{
+		eos::render::MaterialDesc litDescription;
+		litDescription.definition = "lit_pbcel";
+		litDescription.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
+		auto litMaterial = renderer.addMaterial(litDescription);
+		if (!litMaterial) {
+			std::fprintf(stderr, "lit material setup failed: %s\n", litMaterial.error().message.c_str());
+			return 1;
+		}
+		auto character = renderer.createCharacter();
+		if (!character) {
+			std::fprintf(stderr, "character allocation failed: %s\n", character.error().message.c_str());
+			return 1;
+		}
+		eos::render::CharacterDesc characterDesc;
+		characterDesc.overrideKeyLight = true;
+		characterDesc.lightDirection = {0.0f, 0.0f, 1.0f};
+		characterDesc.lightColor = {1.0f, 0.0f, 0.0f};
+		characterDesc.illuminance = 100000.0f;
+		characterDesc.keyLightNormalization = 1.0f;
+		if (auto result = renderer.configureCharacter(*character, characterDesc); !result) {
+			std::fprintf(stderr, "character configure failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		eos::render::Scene characterScene;
+		characterScene.camera = scene.camera;
+		characterScene.lights = scene.lights;
+		const eos::render::Entity entity = characterScene.create();
+		characterScene.renderables().add(
+			entity, {.mesh = staticMesh->index, .material = litMaterial->index, .character = *character});
+		if (auto result = renderer.prepare(characterScene, kColorFormat); !result) {
+			std::fprintf(stderr, "character scene prepare failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer)) {
+			std::fprintf(stderr, "character scene did not become ready\n");
+			return 1;
+		}
+		if (auto result = renderer.render(characterScene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+			std::fprintf(stderr, "character scene render failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!capture(context, target, png) || !decode(png, pixels)) {
+			std::fprintf(stderr, "character scene readback failed\n");
+			return 1;
+		}
+		const Pixel lit = sample(pixels, kWidth, kHeight, 128, 128);
+		if (lit.r < 150 || lit.g > 100 || lit.b > 100) {
+			std::fprintf(stderr, "character light override was not applied: (%u,%u,%u)\n", lit.r, lit.g, lit.b);
+			return 1;
+		}
 	}
 
 	// A joint palette rotates the skinned quad in scene space. The skinned

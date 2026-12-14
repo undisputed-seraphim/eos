@@ -1,0 +1,88 @@
+#pragma once
+
+#include <cstdint>
+#include <span>
+#include <vector>
+
+#include "eos/core/math.h"
+#include "eos/render/entity.h"
+
+namespace eos::render {
+
+class Scene;
+
+enum class AnimationPath {
+	Translation,
+	Rotation,
+	Scale,
+	Weights,
+};
+
+enum class AnimationInterpolation {
+	Step,
+	Linear,
+	// Cubic spline is accepted by the loader but sampled linearly for now.
+	CubicSpline,
+};
+
+struct AnimationSampler {
+	std::vector<float> times;
+	// TRS values use components; weight values are flat key * weightCount.
+	std::vector<float> values;
+	uint32_t components = 0;
+	uint32_t weightCount = 0;
+	AnimationInterpolation interpolation = AnimationInterpolation::Linear;
+};
+
+struct AnimationChannel {
+	uint32_t node = UINT32_MAX;
+	uint32_t sampler = 0;
+	AnimationPath path = AnimationPath::Translation;
+};
+
+struct AnimationClip {
+	std::vector<AnimationSampler> samplers;
+	std::vector<AnimationChannel> channels;
+	float duration = 0.0f;
+};
+
+struct AnimationSample {
+	uint32_t node = UINT32_MAX;
+	AnimationPath path = AnimationPath::Translation;
+	eos::math::Vec4f value{};
+	// For Weights samples, the interpolated values live in weights().
+	uint32_t weightOffset = 0;
+	uint32_t weightCount = 0;
+};
+
+// Minimal looping-capable player: one clip, a time cursor and per-channel
+// samples. No blending or state machine.
+class AnimationPlayer {
+public:
+	void setClip(AnimationClip clip);
+	[[nodiscard]] const AnimationClip& clip() const noexcept { return clip_; }
+	void setPlaying(bool playing) noexcept { playing_ = playing; }
+	[[nodiscard]] bool playing() const noexcept { return playing_; }
+	void setLooping(bool looping) noexcept { looping_ = looping; }
+	[[nodiscard]] bool looping() const noexcept { return looping_; }
+	void setTime(float seconds) noexcept;
+	[[nodiscard]] float time() const noexcept { return time_; }
+	void advance(float deltaSeconds) noexcept;
+
+	[[nodiscard]] std::span<const AnimationSample> sample();
+	[[nodiscard]] std::span<const float> weights() const noexcept { return weights_; }
+
+	// Applies sampled TRS channels to scene entities by node index. Weight
+	// channels are available through weights() for the caller to upload.
+	void apply(Scene& scene, std::span<const Entity> nodes);
+
+private:
+	AnimationClip clip_;
+	float time_ = 0.0f;
+	bool playing_ = false;
+	bool looping_ = true;
+	std::vector<AnimationSample> samples_;
+	std::vector<float> weights_;
+};
+
+} // namespace eos::render

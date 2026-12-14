@@ -13,6 +13,13 @@
 
 namespace eos::assets {
 
+struct MorphTarget {
+	// Object-space deltas.
+	std::vector<eos::math::Vec3f> positions;
+	std::vector<eos::math::Vec3f> normals;
+	std::vector<eos::math::Vec3f> tangents;
+};
+
 struct Mesh {
 	std::vector<eos::math::Vec3f> positions;
 	std::vector<eos::math::Vec3f> normals;
@@ -24,6 +31,8 @@ struct Mesh {
 	// Unorm16x4 streams. The joint values index the owning skin's joint list.
 	std::vector<std::array<uint16_t, 4>> joints;
 	std::vector<std::array<uint16_t, 4>> weights;
+	std::vector<MorphTarget> morphTargets;
+	std::vector<float> morphWeights;
 	bool hasNormals = false;
 	bool authoredOutlineNormals = false;
 	std::vector<uint32_t> indices;
@@ -35,6 +44,41 @@ struct Skin {
 	std::string name;
 	std::vector<uint32_t> joints;
 	std::vector<eos::math::Mat4f> inverseBindMatrices;
+};
+
+enum class AnimationInterpolation {
+	Step,
+	Linear,
+	CubicSpline,
+};
+
+enum class AnimationPath {
+	Translation,
+	Rotation,
+	Scale,
+	Weights,
+};
+
+struct AnimationSampler {
+	std::vector<float> times;
+	// TRS values are components-wide; weight values are flat key * weight.
+	std::vector<float> values;
+	uint32_t components = 0;
+	uint32_t weightCount = 0;
+	AnimationInterpolation interpolation = AnimationInterpolation::Linear;
+};
+
+struct AnimationChannel {
+	uint32_t node = UINT32_MAX;
+	uint32_t sampler = 0;
+	AnimationPath path = AnimationPath::Translation;
+};
+
+struct Animation {
+	std::string name;
+	std::vector<AnimationSampler> samplers;
+	std::vector<AnimationChannel> channels;
+	float duration = 0.0f;
 };
 
 // glTF node hierarchy, retained for joint traversal and future humanoid
@@ -94,6 +138,8 @@ struct RenderNode {
 	uint32_t material = UINT32_MAX;
 	// UINT32_MAX means the primitive is not skinned.
 	uint32_t skin = UINT32_MAX;
+	// Node weights override the mesh weights when non-empty.
+	std::vector<float> morphWeights;
 	std::string name;
 };
 
@@ -103,6 +149,7 @@ struct GltfAsset {
 	std::vector<Texture> textures;
 	std::vector<Node> nodeHierarchy;
 	std::vector<Skin> skins;
+	std::vector<Animation> animations;
 	std::vector<RenderNode> nodes;
 	eos::math::AABB bounds = eos::math::AABB::empty();
 };

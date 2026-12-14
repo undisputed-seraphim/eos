@@ -487,7 +487,7 @@ BOOST_AUTO_TEST_CASE(validates_engine_bindings_as_a_subset) {
 		desc.readOnly = readOnly;
 		desc.minBindingSize = kind == eos::material::BindingKind::UniformBuffer
 								  ? 192
-								  : (kind == eos::material::BindingKind::StorageBuffer ? 144 : 0);
+								  : (kind == eos::material::BindingKind::StorageBuffer ? 160 : 0);
 		material.bindings.push_back(desc);
 	};
 	add(0, 0, eos::material::BindingKind::UniformBuffer);
@@ -536,11 +536,11 @@ BOOST_AUTO_TEST_CASE(validates_engine_bindings_as_a_subset) {
 
 	// A shader ObjectData struct that grows beyond the engine stride is rejected.
 	eos::material::MaterialDesc largerObjects = material;
-	largerObjects.bindings[1].minBindingSize = 160;
+	largerObjects.bindings[1].minBindingSize = 176;
 	BOOST_CHECK(!eos::material::validateGroupLayout(largerObjects, 3, group3));
 
 	eos::material::MaterialDesc smallerObjects = material;
-	smallerObjects.bindings[1].minBindingSize = 128;
+	smallerObjects.bindings[1].minBindingSize = 144;
 	BOOST_CHECK(!eos::material::validateGroupLayout(smallerObjects, 3, group3));
 
 	// Group 1 is engine-owned and empty.

@@ -18,6 +18,11 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 	std::vector<eos::render::MeshHandle> meshes;
 	meshes.reserve(asset.meshes.size());
 	for (const eos::assets::Mesh& mesh : asset.meshes) {
+		std::vector<eos::render::MorphTargetDesc> morphTargets;
+		morphTargets.reserve(mesh.morphTargets.size());
+		for (const eos::assets::MorphTarget& target : mesh.morphTargets) {
+			morphTargets.push_back({target.positions, target.normals, target.tangents});
+		}
 		eos::render::MeshDesc desc;
 		desc.positions = mesh.positions;
 		desc.normals = mesh.normals;
@@ -27,6 +32,8 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 		desc.colors = mesh.colors;
 		desc.joints = mesh.joints;
 		desc.weights = mesh.weights;
+		desc.morphTargets = morphTargets;
+		desc.morphWeights = mesh.morphWeights;
 		desc.indices = mesh.indices;
 		auto handle = renderer.addMesh(desc);
 		if (!handle)
@@ -165,7 +172,8 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 		const eos::render::RenderableDesc desc{
 			.mesh = node.mesh,
 			.material = material.index,
-			.skin = node.skin < skins.size() ? skins[node.skin] : eos::render::SkinHandle{}};
+			.skin = node.skin < skins.size() ? skins[node.skin] : eos::render::SkinHandle{},
+			.morphWeights = node.morphWeights};
 		if (auto valid = renderer.validateRenderable(desc); !valid)
 			return eos::makeError(valid.error().message, valid.error().code);
 		const eos::render::Entity entity = result.scene.create();

@@ -11,8 +11,17 @@ float4 forwardShade<T : IMaterial>(StandardVaryings input, bool isFrontFace) {
 
     T.Model model = {};
     const float3 geometricNormal = normalize(input.normal) * (isFrontFace ? 1.0 : -1.0);
-    const float shadow = sampleShadow(input.worldPosition, geometricNormal, T.receiveShadow(surface));
-    return float4(T.finish(surface, shade(model, surface, T.shadingNormal(surface), shadow)), alpha);
+    return float4(
+        T.finish(
+            surface,
+            shade(
+                model,
+                surface,
+                T.shadingNormal(surface),
+                input.worldPosition,
+                geometricNormal,
+                T.receiveShadow(surface))),
+        alpha);
 }
 
 #ifndef EOS_MATC_PROBE
@@ -23,8 +32,9 @@ float4 forwardShade<T : IMaterial>(StandardVaryings input, bool isFrontFace) {
     [[vk::location(3)]] float2 uv0 : TEXCOORD0,
     [[vk::location(4)]] float2 uv1 : TEXCOORD1,
     EOS_SKIN_INPUTS
+    uint vertexIndex : SV_VertexID,
     uint instance : SV_InstanceID) {
-    return EOS_TRANSFORM(position, normal, tangent, uv0, uv1, instance);
+    return EOS_TRANSFORM(position, normal, tangent, uv0, uv1, vertexIndex, instance);
 }
 
 [shader("fragment")] float4 fsForward<T : IMaterial>(
@@ -40,8 +50,9 @@ float4 forwardShade<T : IMaterial>(StandardVaryings input, bool isFrontFace) {
     [[vk::location(3)]] float2 uv0 : TEXCOORD0,
     [[vk::location(4)]] float2 uv1 : TEXCOORD1,
     EOS_SKIN_INPUTS
+    uint vertexIndex : SV_VertexID,
     uint instance : SV_InstanceID) {
-    return EOS_TRANSFORM(position, normal, tangent, uv0, uv1, instance);
+    return EOS_TRANSFORM(position, normal, tangent, uv0, uv1, vertexIndex, instance);
 }
 
 [shader("fragment")] float4 fsOverlay<T : IMaterial>(
@@ -57,13 +68,15 @@ float4 forwardShade<T : IMaterial>(StandardVaryings input, bool isFrontFace) {
     [[vk::location(3)]] float2 uv0 : TEXCOORD0,
     [[vk::location(4)]] float2 uv1 : TEXCOORD1,
     EOS_SKIN_INPUTS
+    uint vertexIndex : SV_VertexID,
     uint instance : SV_InstanceID) {
-    StandardVaryings out = EOS_TRANSFORM(position, normal, tangent, uv0, uv1, instance);
+    StandardVaryings out = EOS_TRANSFORM(position, normal, tangent, uv0, uv1, vertexIndex, instance);
     // A bounded, depth-only nudge. Keeping the shading position unmodified
     // avoids changing view-dependent shading, and the cap prevents an authored
     // value from pushing the eyebrow through the skull or past the camera.
     const float kMaxEyebrowDepthPush = 0.1;
-    const float push = clamp(T.eyebrowDepthPush(), 0.0, kMaxEyebrowDepthPush);
+    const CharacterData character = characterForInstance(instance);
+    const float push = clamp(T.eyebrowDepthPush() + character.settings.y, 0.0, kMaxEyebrowDepthPush);
     const float3 toCamera = view.cameraPosExposure.xyz - out.worldPosition;
     if (push > 0.0 && dot(toCamera, toCamera) > 1.0e-8) {
         const float4 pushed = mul(pass.passViewProj, float4(out.worldPosition + normalize(toCamera) * push, 1.0));

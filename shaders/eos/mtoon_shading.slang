@@ -27,6 +27,8 @@ struct MToonSurface {
     float receiveShadow;
     float selfShadow;
     float outlineWidth;
+    float4 lightDirIntensity;
+    float4 lightColor;
 };
 
 float mtoonLinearStep(float a, float b, float t) {
@@ -38,6 +40,9 @@ float mtoonLinearStep(float a, float b, float t) {
 
 struct MToon : IShadingModel {
     typealias Surface = MToonSurface;
+
+    float4 lightDirectionIntensity(MToonSurface surface) { return surface.lightDirIntensity; }
+    float4 lightColor(MToonSurface surface) { return surface.lightColor; }
 
     float3 directLight(MToonSurface surface, LightSample light) {
         const float3 N = normalize(surface.normal);
@@ -61,16 +66,7 @@ struct MToon : IShadingModel {
             : light.color * (light.illuminance * light.attenuation / 3.141592653589793) *
                   view.cameraPosExposure.w;
 
-        // Parametric rim plus matcap, multiplied by the rim mask and mixed
-        // between unlit white and the lighting term.
-        const float ndv = saturate(dot(N, V));
-        const float parametricRim =
-            pow(saturate(1.0 - ndv + surface.rimLift), max(surface.rimFresnelPower, 1.0e-3));
-        const float3 rim = surface.rimColor * parametricRim +
-                           surface.matcapColor * surface.matcapIntensity;
-        const float3 rimMix = lerp(float3(1.0), lightFactor, saturate(surface.rimLightingMix));
-
-        return toon * lightFactor + rim * rimMix;
+        return toon * lightFactor;
     }
 
     float3 indirect(MToonSurface surface, AmbientSample ambient) {
@@ -87,6 +83,20 @@ struct MToon : IShadingModel {
     }
 
     float3 finish(MToonSurface surface, float3 accum) {
-        return accum + surface.emissive;
+        const bool normalized = surface.nonPhysical > 0.5 || surface.keyLightNormalization > 0.5;
+        const float3 lightFactor = normalized
+            ? surface.lightColor.rgb
+            : surface.lightColor.rgb * (surface.lightDirIntensity.w / 3.141592653589793) *
+                  view.cameraPosExposure.w;
+        const float3 N = normalize(surface.normal);
+        const float3 V = normalize(surface.viewDir);
+        const float ndv = saturate(dot(N, V));
+        const float parametricRim =
+            pow(saturate(1.0 - ndv + surface.rimLift), max(surface.rimFresnelPower, 1.0e-3));
+        // The rim multiply texture is already folded into rimColor by the
+        // material surface. Matcap stays outside the rim lighting mix.
+        const float3 rim = surface.rimColor * parametricRim;
+        const float3 rimMix = lerp(float3(1.0), lightFactor, saturate(surface.rimLightingMix));
+        return accum + surface.emissive + surface.matcapColor * surface.matcapIntensity + rim * rimMix;
     }
 };

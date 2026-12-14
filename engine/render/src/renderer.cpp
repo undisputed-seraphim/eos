@@ -883,8 +883,17 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		return result;
 	if (auto result = ensureSkinBuffer(1); !result)
 		return result;
+	if (auto result = ensureMorphBuffer(1); !result)
+		return result;
+	if (auto result = ensureMorphWeightBuffer(1); !result)
+		return result;
+	if (auto result = ensureCharacterBuffer(1); !result)
+		return result;
 	if (auto result = ensureInstanceIndexBuffer(1); !result)
 		return result;
+	rebuildObjectBindGroup();
+	if (!objectBindGroup_)
+		return makeError("failed to create object bind group", "eos.render");
 
 	{
 		wgpu::SamplerDescriptor descriptor{};
@@ -1055,7 +1064,7 @@ Result<void> Renderer::createEngineLayouts() {
 		passLayout_ = device_.CreateBindGroupLayout(&descriptor);
 	}
 	{
-		wgpu::BindGroupLayoutEntry entries[3]{};
+		wgpu::BindGroupLayoutEntry entries[6]{};
 		entries[0].binding = 0;
 		entries[0].visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
 		entries[0].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
@@ -1064,13 +1073,25 @@ Result<void> Renderer::createEngineLayouts() {
 		entries[1].visibility = wgpu::ShaderStage::Vertex;
 		entries[1].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
 		entries[1].buffer.minBindingSize = sizeof(eos::math::Mat4f);
-		entries[2].binding = 4;
+		entries[2].binding = 2;
 		entries[2].visibility = wgpu::ShaderStage::Vertex;
 		entries[2].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
-		entries[2].buffer.minBindingSize = sizeof(uint32_t);
+		entries[2].buffer.minBindingSize = sizeof(MorphDeltaVertex);
+		entries[3].binding = 3;
+		entries[3].visibility = wgpu::ShaderStage::Vertex;
+		entries[3].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
+		entries[3].buffer.minBindingSize = sizeof(float);
+		entries[4].binding = 4;
+		entries[4].visibility = wgpu::ShaderStage::Vertex;
+		entries[4].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
+		entries[4].buffer.minBindingSize = sizeof(uint32_t);
+		entries[5].binding = 5;
+		entries[5].visibility = wgpu::ShaderStage::Vertex;
+		entries[5].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
+		entries[5].buffer.minBindingSize = sizeof(CharacterData);
 		wgpu::BindGroupLayoutDescriptor descriptor{};
 		descriptor.label = "engine object layout";
-		descriptor.entryCount = 3;
+		descriptor.entryCount = 6;
 		descriptor.entries = entries;
 		objectLayout_ = device_.CreateBindGroupLayout(&descriptor);
 	}
@@ -1334,10 +1355,6 @@ Result<void> Renderer::ensureObjectBuffer(uint32_t count) {
 		return makeError("failed to grow the object buffer", "eos.render");
 	objectCapacity_ = capacity;
 	rebuildObjectBindGroup();
-	// During startup the palette and instance buffers are created after the
-	// object buffer; the bind group is completed by the last one.
-	if (skinBuffer_ && instanceIndexBuffer_ && !objectBindGroup_)
-		return makeError("failed to create object bind group", "eos.render");
 	return {};
 }
 
@@ -1356,9 +1373,6 @@ Result<void> Renderer::ensureSkinBuffer(uint32_t count) {
 		return makeError("failed to grow the skin palette buffer", "eos.render");
 	skinCapacity_ = capacity;
 	rebuildObjectBindGroup();
-	// The instance-index buffer may still be missing during startup.
-	if (objectBuffer_ && instanceIndexBuffer_ && !objectBindGroup_)
-		return makeError("failed to create object bind group", "eos.render");
 	return {};
 }
 
@@ -1377,28 +1391,88 @@ Result<void> Renderer::ensureInstanceIndexBuffer(uint32_t count) {
 		return makeError("failed to grow the instance index buffer", "eos.render");
 	instanceIndexCapacity_ = capacity;
 	rebuildObjectBindGroup();
-	if (!objectBindGroup_)
-		return makeError("failed to create object bind group", "eos.render");
+	return {};
+}
+
+Result<void> Renderer::ensureMorphBuffer(uint32_t count) {
+	const uint32_t required = std::max(1u, count);
+	if (required <= morphCapacity_ && morphBuffer_)
+		return {};
+	const uint32_t capacity = std::max(required, morphCapacity_ * 2);
+	wgpu::BufferDescriptor descriptor{};
+	descriptor.label = "morph deltas";
+	descriptor.size = static_cast<uint64_t>(capacity) * sizeof(MorphDeltaVertex);
+	descriptor.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst;
+	morphBuffer_ = device_.CreateBuffer(&descriptor);
+	if (!morphBuffer_)
+		return makeError("failed to grow the morph delta buffer", "eos.render");
+	morphCapacity_ = capacity;
+	rebuildObjectBindGroup();
+	return {};
+}
+
+Result<void> Renderer::ensureMorphWeightBuffer(uint32_t count) {
+	const uint32_t required = std::max(1u, count);
+	if (required <= morphWeightCapacity_ && morphWeightBuffer_)
+		return {};
+	const uint32_t capacity = std::max(required, morphWeightCapacity_ * 2);
+	wgpu::BufferDescriptor descriptor{};
+	descriptor.label = "morph weights";
+	descriptor.size = static_cast<uint64_t>(capacity) * sizeof(float);
+	descriptor.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst;
+	morphWeightBuffer_ = device_.CreateBuffer(&descriptor);
+	if (!morphWeightBuffer_)
+		return makeError("failed to grow the morph weight buffer", "eos.render");
+	morphWeightCapacity_ = capacity;
+	rebuildObjectBindGroup();
+	return {};
+}
+
+Result<void> Renderer::ensureCharacterBuffer(uint32_t count) {
+	const uint32_t required = std::max(1u, count);
+	if (required <= characterCapacity_ && characterBuffer_)
+		return {};
+	const uint32_t capacity = std::max(required, characterCapacity_ * 2);
+	wgpu::BufferDescriptor descriptor{};
+	descriptor.label = "characters";
+	descriptor.size = static_cast<uint64_t>(capacity) * sizeof(CharacterData);
+	descriptor.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst;
+	characterBuffer_ = device_.CreateBuffer(&descriptor);
+	if (!characterBuffer_)
+		return makeError("failed to grow the character buffer", "eos.render");
+	characterCapacity_ = capacity;
+	rebuildObjectBindGroup();
 	return {};
 }
 
 void Renderer::rebuildObjectBindGroup() {
-	if (!objectLayout_ || !objectBuffer_ || !skinBuffer_ || !instanceIndexBuffer_)
+	if (!objectLayout_ || !objectBuffer_ || !skinBuffer_ || !morphBuffer_ || !morphWeightBuffer_ || !characterBuffer_ ||
+		!instanceIndexBuffer_) {
 		return;
-	wgpu::BindGroupEntry entries[3]{};
+	}
+	wgpu::BindGroupEntry entries[6]{};
 	entries[0].binding = 0;
 	entries[0].buffer = objectBuffer_;
 	entries[0].size = wgpu::kWholeSize;
 	entries[1].binding = 1;
 	entries[1].buffer = skinBuffer_;
 	entries[1].size = wgpu::kWholeSize;
-	entries[2].binding = 4;
-	entries[2].buffer = instanceIndexBuffer_;
+	entries[2].binding = 2;
+	entries[2].buffer = morphBuffer_;
 	entries[2].size = wgpu::kWholeSize;
+	entries[3].binding = 3;
+	entries[3].buffer = morphWeightBuffer_;
+	entries[3].size = wgpu::kWholeSize;
+	entries[4].binding = 4;
+	entries[4].buffer = instanceIndexBuffer_;
+	entries[4].size = wgpu::kWholeSize;
+	entries[5].binding = 5;
+	entries[5].buffer = characterBuffer_;
+	entries[5].size = wgpu::kWholeSize;
 	wgpu::BindGroupDescriptor descriptor{};
 	descriptor.label = "object bind group";
 	descriptor.layout = objectLayout_;
-	descriptor.entryCount = 3;
+	descriptor.entryCount = 6;
 	descriptor.entries = entries;
 	objectBindGroup_ = device_.CreateBindGroup(&descriptor);
 }
@@ -1457,11 +1531,23 @@ Result<MeshHandle> Renderer::addMesh(const MeshDesc& desc) {
 		return makeError(result.error().message, result.error().code);
 	if (auto result = validateMeshDeformationAttributes(!desc.joints.empty(), !desc.weights.empty()); !result)
 		return makeError(result.error().message, result.error().code);
+	if (desc.morphTargets.size() > 64)
+		return makeError("mesh has too many morph targets (limit 64)", "eos.render");
+	for (const MorphTargetDesc& target : desc.morphTargets) {
+		if (target.positions.size() != vertexCount)
+			return makeError("morph target position count does not match positions", "eos.render");
+		if (!target.normals.empty() && target.normals.size() != vertexCount)
+			return makeError("morph target normal count does not match positions", "eos.render");
+		if (!target.tangents.empty() && target.tangents.size() != vertexCount)
+			return makeError("morph target tangent count does not match positions", "eos.render");
+	}
 
 	Mesh mesh;
 	mesh.name = std::string(desc.name);
 	if (!desc.joints.empty() && !desc.weights.empty())
 		mesh.featureMask |= eos::material::featureBit(eos::material::Feature::Skinning);
+	if (!desc.morphTargets.empty())
+		mesh.featureMask |= eos::material::featureBit(eos::material::Feature::Morph);
 	const auto createStream = [&](uint32_t stream, const void* data, size_t bytes, uint32_t stride) -> Result<void> {
 		auto buffer =
 			createBuffer(device_, bytes, wgpu::BufferUsage::Vertex | wgpu::BufferUsage::CopyDst, "mesh vertex stream");
@@ -1545,6 +1631,35 @@ Result<MeshHandle> Renderer::addMesh(const MeshDesc& desc) {
 	mesh.bounds = eos::math::AABB::empty();
 	for (const eos::math::Vec3f& position : desc.positions)
 		mesh.bounds = mesh.bounds.merged({position, position});
+
+	if (!desc.morphTargets.empty()) {
+		mesh.morphVertexCount = static_cast<uint32_t>(vertexCount);
+		mesh.morphTargetCount = static_cast<uint32_t>(desc.morphTargets.size());
+		mesh.morphOffset = static_cast<uint32_t>(morphData_.size());
+		mesh.morphWeights.assign(mesh.morphTargetCount, 0.0f);
+		const size_t copyCount = std::min(mesh.morphWeights.size(), desc.morphWeights.size());
+		std::copy_n(desc.morphWeights.begin(), copyCount, mesh.morphWeights.begin());
+		morphData_.resize(morphData_.size() + static_cast<size_t>(mesh.morphTargetCount) * vertexCount);
+		for (size_t target = 0; target < desc.morphTargets.size(); ++target) {
+			const MorphTargetDesc& source = desc.morphTargets[target];
+			for (size_t vertex = 0; vertex < vertexCount; ++vertex) {
+				MorphDeltaVertex& delta =
+					morphData_[static_cast<size_t>(mesh.morphOffset) + target * vertexCount + vertex];
+				delta.position = {source.positions[vertex], 0.0f};
+				if (!source.normals.empty())
+					delta.normal = {source.normals[vertex], 0.0f};
+				if (!source.tangents.empty())
+					delta.tangent = {source.tangents[vertex], 0.0f};
+			}
+		}
+		if (auto result = ensureMorphBuffer(static_cast<uint32_t>(morphData_.size())); !result)
+			return makeError(result.error().message, result.error().code);
+		if (auto result =
+				upload_.write(morphBuffer_, 0, morphData_.data(), morphData_.size() * sizeof(MorphDeltaVertex));
+			!result) {
+			return makeError(result.error().message, result.error().code);
+		}
+	}
 
 	if (auto result = ensureDefaultVertexBuffer(static_cast<uint32_t>(vertexCount)); !result)
 		return makeError(result.error().message, result.error().code);
@@ -2241,6 +2356,46 @@ Result<void> Renderer::destroySkin(SkinHandle handle) {
 	return {};
 }
 
+Result<CharacterHandle> Renderer::createCharacter() {
+	if (!device_)
+		return makeError("renderer is not initialized", "eos.render");
+	uint32_t index = UINT32_MAX;
+	if (!freeCharacters_.empty()) {
+		index = freeCharacters_.back();
+		freeCharacters_.pop_back();
+		++characterGenerations_[index];
+		characters_[index] = {};
+	} else {
+		index = static_cast<uint32_t>(characters_.size());
+		characters_.push_back({});
+		characterGenerations_.push_back(1);
+	}
+	return CharacterHandle{index + 1, characterGenerations_[index]};
+}
+
+Result<void> Renderer::configureCharacter(CharacterHandle handle, const CharacterDesc& desc) {
+	if (!device_)
+		return makeError("renderer is not initialized", "eos.render");
+	if (!handle || handle.index > characters_.size() || handle.generation != characterGenerations_[handle.index - 1]) {
+		return makeError("invalid character handle", "eos.render");
+	}
+	characters_[handle.index - 1].desc = desc;
+	return {};
+}
+
+Result<void> Renderer::destroyCharacter(CharacterHandle handle) {
+	if (!device_)
+		return makeError("renderer is not initialized", "eos.render");
+	if (!handle || handle.index > characters_.size() || handle.generation != characterGenerations_[handle.index - 1]) {
+		return makeError("invalid character handle", "eos.render");
+	}
+	const uint32_t index = handle.index - 1;
+	characters_[index] = {};
+	++characterGenerations_[index];
+	freeCharacters_.push_back(index);
+	return {};
+}
+
 Result<void> Renderer::requestOutputPipeline(wgpu::TextureFormat format, PipelineRef& out) {
 	PipelineDesc desc;
 	desc.definition = UINT32_MAX;
@@ -2902,6 +3057,15 @@ void Renderer::sortRenderItems(std::span<const RenderItem> items, const Camera& 
 		renderItems_.push_back(items[entry.index]);
 }
 
+uint32_t Renderer::resolvedStencilReference(const RenderItem& item) const noexcept {
+	if (item.stencilReference != UINT32_MAX)
+		return item.stencilReference;
+	const uint32_t character = characterIndex(item.character, characterGenerations_);
+	if (character != 0 && characters_[character - 1].desc.stencilReference != UINT32_MAX)
+		return characters_[character - 1].desc.stencilReference;
+	return UINT32_MAX;
+}
+
 void Renderer::buildBatches(const Camera& camera) {
 	prepassBatches_.clear();
 	forwardDraws_.clear();
@@ -2924,22 +3088,18 @@ void Renderer::buildBatches(const Camera& camera) {
 				haveLast = false;
 				continue;
 			}
+			const uint32_t stencilReference = resolvedStencilReference(item);
 			if (haveLast && lastMesh == item.mesh && lastMaterial == item.material && lastMask == item.featureMask &&
-				lastStencil == item.stencilReference) {
+				lastStencil == stencilReference) {
 				++out.back().instanceCount;
 			} else {
 				out.push_back(
-					{item.mesh,
-					 item.material,
-					 static_cast<uint32_t>(index),
-					 1,
-					 item.featureMask,
-					 item.stencilReference});
+					{item.mesh, item.material, static_cast<uint32_t>(index), 1, item.featureMask, stencilReference});
 				haveLast = true;
 				lastMesh = item.mesh;
 				lastMaterial = item.material;
 				lastMask = item.featureMask;
-				lastStencil = item.stencilReference;
+				lastStencil = stencilReference;
 			}
 		}
 	};
@@ -3008,15 +3168,15 @@ void Renderer::buildBatches(const Camera& camera) {
 
 			// Opaque draws batch while their sort key is unchanged. Transparent
 			// draws stay one instance per batch so their depth order survives.
+			const uint32_t stencilReference = resolvedStencilReference(item);
 			if (!transparentDraw && haveLast && lastMesh == item.mesh && lastMaterial == item.material &&
-				lastQueue == queue && lastPriority == priority && lastMask == mask &&
-				lastStencil == item.stencilReference) {
+				lastQueue == queue && lastPriority == priority && lastMask == mask && lastStencil == stencilReference) {
 				++forwardDraws_.back().batch.instanceCount;
 				continue;
 			}
 
 			ForwardDraw draw;
-			draw.batch = {item.mesh, item.material, static_cast<uint32_t>(index), 1, mask, item.stencilReference};
+			draw.batch = {item.mesh, item.material, static_cast<uint32_t>(index), 1, mask, stencilReference};
 			draw.kind = kind;
 			draw.key = {
 				queue,
@@ -3033,7 +3193,7 @@ void Renderer::buildBatches(const Camera& camera) {
 			lastQueue = queue;
 			lastPriority = priority;
 			lastMask = mask;
-			lastStencil = item.stencilReference;
+			lastStencil = stencilReference;
 		}
 	};
 
@@ -3109,6 +3269,36 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 			return result;
 	}
 
+	characterData_.clear();
+	characterData_.reserve(characters_.size());
+	const DirectionalLight& keyLight = scene.lights.keyLight();
+	for (const CharacterResource& character : characters_) {
+		const CharacterDesc& source = character.desc;
+		CharacterData data;
+		if (source.overrideKeyLight) {
+			data.lightDirIntensity = {source.lightDirection, source.illuminance};
+			data.lightColor = {source.lightColor, 1.0f};
+		} else {
+			data.lightDirIntensity = {eos::math::normalize(keyLight.direction), keyLight.illuminance};
+			data.lightColor = {keyLight.color, 0.0f};
+		}
+		data.settings = {
+			source.keyLightNormalization,
+			source.eyebrowDepthPush,
+			source.outlineWidthScale,
+			source.overrideKeyLight ? 1.0f : 0.0f};
+		characterData_.push_back(data);
+	}
+	if (auto result = ensureCharacterBuffer(static_cast<uint32_t>(characterData_.size())); !result)
+		return result;
+	if (!characterData_.empty()) {
+		if (auto result = upload_.write(
+				characterBuffer_, 0, characterData_.data(), characterData_.size() * sizeof(CharacterData));
+			!result) {
+			return result;
+		}
+	}
+
 	// Persistent object slots are keyed by the scene object id. The sorted draw
 	// list changes between frames, so draw instances go through a per-frame
 	// instance-index table instead of using their list position as the storage
@@ -3118,6 +3308,7 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 	// Palette 0 is always the identity matrix. A missing or stale skin handle
 	// points here, so a skinned draw can never read an unrelated character.
 	skinData_.assign(1, eos::math::Mat4f::identity());
+	morphWeightData_.assign(1, 0.0f);
 	for (size_t index = 0; index < renderItems_.size(); ++index) {
 		const RenderItem& item = renderItems_[index];
 		uint32_t slot = 0;
@@ -3153,13 +3344,31 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 		object.normalMatrix = skinned ? eos::math::Mat4f::identity() : eos::math::normalMatrix4(item.transform);
 		object.id = item.objectId;
 		object.edgeGroup = edgeGroupIndex(item.edgeGroup, edgeGroupGenerations_);
+		object.characterIndex = characterIndex(item.character, characterGenerations_);
 		if (skinned) {
 			object.skinOffset = static_cast<uint32_t>(skinData_.size());
 			const std::span<const eos::math::Mat4f> palette = skins_[skin - 1].palette;
 			skinData_.insert(skinData_.end(), palette.begin(), palette.end());
 		} else {
-			object.characterIndex = 0;
 			object.skinOffset = 0;
+		}
+
+		object.morphOffset = 0;
+		object.morphWeightOffset = 0;
+		object.morphVertexCount = 0;
+		object.morphTargetCount = 0;
+		if (item.mesh < meshes_.size()) {
+			const Mesh& mesh = meshes_[item.mesh];
+			if (mesh.morphTargetCount != 0) {
+				const std::span<const float> weights =
+					item.morphWeights.empty() ? std::span<const float>(mesh.morphWeights) : item.morphWeights;
+				const uint32_t targetCount = std::min(mesh.morphTargetCount, static_cast<uint32_t>(weights.size()));
+				object.morphOffset = mesh.morphOffset;
+				object.morphVertexCount = mesh.morphVertexCount;
+				object.morphTargetCount = targetCount;
+				object.morphWeightOffset = static_cast<uint32_t>(morphWeightData_.size());
+				morphWeightData_.insert(morphWeightData_.end(), weights.begin(), weights.begin() + targetCount);
+			}
 		}
 	}
 	for (size_t slot = 0; slot < objectSlotKeys_.size(); ++slot) {
@@ -3176,12 +3385,21 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 		return result;
 	if (auto result = ensureSkinBuffer(static_cast<uint32_t>(skinData_.size())); !result)
 		return result;
+	if (auto result = ensureMorphWeightBuffer(static_cast<uint32_t>(morphWeightData_.size())); !result)
+		return result;
 	if (auto result = ensureInstanceIndexBuffer(static_cast<uint32_t>(instanceIndices_.size())); !result)
 		return result;
 	if (!skinData_.empty()) {
 		if (auto result = upload_.write(skinBuffer_, 0, skinData_.data(), skinData_.size() * sizeof(eos::math::Mat4f));
 			!result)
 			return result;
+	}
+	if (!morphWeightData_.empty()) {
+		if (auto result =
+				upload_.write(morphWeightBuffer_, 0, morphWeightData_.data(), morphWeightData_.size() * sizeof(float));
+			!result) {
+			return result;
+		}
 	}
 	if (!instanceIndices_.empty()) {
 		if (auto result = upload_.write(
@@ -3271,6 +3489,8 @@ Result<void> Renderer::render(
 		return makeError("no drawable render items", "eos.render");
 	if (auto result = updateFrameData(scene, view, width, height); !result)
 		return result;
+	if (!objectBindGroup_)
+		return makeError("object bind group is not ready", "eos.render");
 	frameGraph_.beginFrame();
 
 	const auto createTexture = [&](uint64_t key,
@@ -3682,7 +3902,7 @@ Result<void> Renderer::ensureEdgeMaskBindGroup(
 	edgeNormalView_ = normal;
 	edgeIdView_ = id;
 
-	wgpu::BindGroupEntry entries[5]{};
+	wgpu::BindGroupEntry entries[6]{};
 	entries[0].binding = 0;
 	entries[0].buffer = edgeParamsBuffer_;
 	entries[0].size = sizeof(EdgeParams);
@@ -4068,6 +4288,18 @@ void Renderer::shutdown() {
 	instanceIndices_.clear();
 	instanceIndexBuffer_ = {};
 	instanceIndexCapacity_ = 0;
+	morphData_.clear();
+	morphBuffer_ = {};
+	morphCapacity_ = 0;
+	morphWeightData_.clear();
+	morphWeightBuffer_ = {};
+	morphWeightCapacity_ = 0;
+	characterData_.clear();
+	characterBuffer_ = {};
+	characterCapacity_ = 0;
+	characters_.clear();
+	characterGenerations_.clear();
+	freeCharacters_.clear();
 	objectSlots_.clear();
 	objectSlotKeys_.clear();
 	objectSlotLastFrame_.clear();

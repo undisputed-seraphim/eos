@@ -1,4 +1,5 @@
 add_library(eos_render STATIC
+  src/animation.cpp
   src/entity.cpp
   src/frame_data.cpp
   src/frame_graph.cpp

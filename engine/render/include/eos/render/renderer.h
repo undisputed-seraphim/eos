@@ -55,6 +55,14 @@ struct MeshSubmesh {
 	uint32_t material = UINT32_MAX;
 };
 
+// One glTF morph target. Deltas are object-space and all spans must either be
+// empty or match the mesh vertex count.
+struct MorphTargetDesc {
+	std::span<const eos::math::Vec3f> positions;
+	std::span<const eos::math::Vec3f> normals;
+	std::span<const eos::math::Vec3f> tangents;
+};
+
 // One span per attribute. Missing optional spans are filled with zeros or read
 // from the shared default stream at draw time.
 struct MeshDesc {
@@ -67,6 +75,9 @@ struct MeshDesc {
 	std::span<const eos::math::Vec3f> outlineNormals;
 	std::span<const std::array<uint16_t, 4>> joints;
 	std::span<const std::array<uint16_t, 4>> weights;
+	std::span<const MorphTargetDesc> morphTargets;
+	// Optional initial weights. Missing values default to zero.
+	std::span<const float> morphWeights;
 	std::span<const uint32_t> indices;
 	std::span<const MeshSubmesh> submeshes;
 	// Optional debug name for feature-resolution errors. The handle is always
@@ -244,6 +255,22 @@ struct MaterialDesc {
 [[nodiscard]] Result<void>
 applyMaterialParameters(std::span<const MaterialParameter> parameters, eos::material::ParameterBlock& block);
 
+struct CharacterDesc {
+	// Multiplies the material's physical light before the toon ramp.
+	float keyLightNormalization = 0.0f;
+	// Extra outline width scale; 1 keeps the material value.
+	float outlineWidthScale = 1.0f;
+	// Added to the material's eyebrow depth push.
+	float eyebrowDepthPush = 0.0f;
+	// UINT32_MAX keeps the material/renderable stencil reference.
+	uint32_t stencilReference = UINT32_MAX;
+	// Optional key-light override. Shadows continue to use the scene light.
+	bool overrideKeyLight = false;
+	eos::math::Vec3f lightDirection{0.0f, 1.0f, 0.0f};
+	eos::math::Vec3f lightColor{1.0f, 1.0f, 1.0f};
+	float illuminance = 100000.0f;
+};
+
 struct ShadowFlags {
 	bool cast = true;
 	bool receive = true;
@@ -294,11 +321,18 @@ struct ObjectData {
 	eos::math::Mat4f normalMatrix;
 	uint32_t id = 1;
 	uint32_t edgeGroup = 0;
+	// 0 = no character override.
 	uint32_t characterIndex = 0;
+	// 0 = identity joint palette.
 	uint32_t skinOffset = 0;
+	// Target-major morph delta base and per-instance weight base.
+	uint32_t morphOffset = 0;
+	uint32_t morphWeightOffset = 0;
+	uint32_t morphVertexCount = 0;
+	uint32_t morphTargetCount = 0;
 };
 
-static_assert(sizeof(ObjectData) == 144);
+static_assert(sizeof(ObjectData) == 160);
 
 // Engine renderer: instanced forward rendering with a material-definition
 // registry, mesh registry, depth/normal/ID prepass, 4x MSAA and an explicit
@@ -346,6 +380,11 @@ public:
 	Result<void> setSkinPalette(SkinHandle handle, std::span<const eos::math::Mat4f> palette);
 	Result<void> destroySkin(SkinHandle handle);
 
+	// Per-character light and pass overrides read from group 3.
+	Result<CharacterHandle> createCharacter();
+	Result<void> configureCharacter(CharacterHandle handle, const CharacterDesc& desc);
+	Result<void> destroyCharacter(CharacterHandle handle);
+
 	// The forward depth-stencil format chosen for this device.
 	[[nodiscard]] wgpu::TextureFormat depthStencilFormat() const noexcept { return depthStencilFormat_; }
 	[[nodiscard]] bool uses32BitDepth() const noexcept {
@@ -383,6 +422,13 @@ private:
 		uint32_t count = 0;
 	};
 
+	struct MorphDeltaVertex {
+		eos::math::Vec4f position;
+		eos::math::Vec4f normal;
+		eos::math::Vec4f tangent;
+	};
+	static_assert(sizeof(MorphDeltaVertex) == 48);
+
 	struct Mesh {
 		std::string name;
 		std::array<VertexStream, kVertexStreamCount> streams;
@@ -391,6 +437,10 @@ private:
 		std::vector<MeshSubmesh> submeshes;
 		eos::math::AABB bounds = eos::math::AABB::empty();
 		uint32_t featureMask = 0;
+		uint32_t morphOffset = 0;
+		uint32_t morphVertexCount = 0;
+		uint32_t morphTargetCount = 0;
+		std::vector<float> morphWeights;
 	};
 
 	struct TextureResource {
@@ -407,6 +457,18 @@ private:
 	struct SkinResource {
 		std::vector<eos::math::Mat4f> palette;
 	};
+
+	struct CharacterResource {
+		CharacterDesc desc;
+	};
+
+	struct CharacterData {
+		eos::math::Vec4f lightDirIntensity{0.0f, 1.0f, 0.0f, 100000.0f};
+		eos::math::Vec4f lightColor{1.0f, 1.0f, 1.0f, 0.0f};
+		// x: key-light normalization, y: eyebrow push, z: outline scale, w: override flag.
+		eos::math::Vec4f settings{0.0f, 0.0f, 1.0f, 0.0f};
+	};
+	static_assert(sizeof(CharacterData) == 48);
 
 	struct MaterialInstance {
 		uint32_t definition = UINT32_MAX;
@@ -535,6 +597,7 @@ private:
 	[[nodiscard]] uint32_t
 	variantMaskFor(const MaterialDefinition& definition, eos::material::PassKind kind) const noexcept;
 	[[nodiscard]] static std::string meshDiagnostic(const Mesh* mesh, uint32_t meshIndex);
+	[[nodiscard]] uint32_t resolvedStencilReference(const RenderItem& item) const noexcept;
 	Result<void> prepareScene(Scene& scene, wgpu::TextureFormat format, bool failFast = true);
 	Result<void> resolvePreparedItems(Scene& scene, bool failFast);
 	Result<void> requestPreparedPipelines();
@@ -566,6 +629,9 @@ private:
 	Result<void> ensureObjectBuffer(uint32_t count);
 	Result<void> ensureSkinBuffer(uint32_t count);
 	Result<void> ensureInstanceIndexBuffer(uint32_t count);
+	Result<void> ensureMorphBuffer(uint32_t count);
+	Result<void> ensureMorphWeightBuffer(uint32_t count);
+	Result<void> ensureCharacterBuffer(uint32_t count);
 	void rebuildObjectBindGroup();
 	Result<void> ensureDefaultVertexBuffer(uint32_t vertexCount);
 	void bindVertexStreams(
@@ -658,6 +724,9 @@ private:
 	wgpu::Buffer objectBuffer_;
 	wgpu::Buffer skinBuffer_;
 	wgpu::Buffer instanceIndexBuffer_;
+	wgpu::Buffer morphBuffer_;
+	wgpu::Buffer morphWeightBuffer_;
+	wgpu::Buffer characterBuffer_;
 	wgpu::Buffer outputBuffer_;
 	wgpu::Buffer edgeParamsBuffer_;
 	wgpu::Buffer edgeGroupBuffer_;
@@ -665,6 +734,11 @@ private:
 	std::vector<EdgeGroupParams> edgeGroupData_;
 	std::vector<SkinResource> skins_;
 	std::vector<uint32_t> skinGenerations_;
+	std::vector<CharacterResource> characters_;
+	std::vector<uint32_t> characterGenerations_;
+	std::vector<uint32_t> freeCharacters_;
+	std::vector<CharacterData> characterData_;
+	uint32_t characterCapacity_ = 0;
 	std::vector<uint32_t> freeSkins_;
 	std::vector<eos::math::Mat4f> skinData_;
 	uint32_t skinCapacity_ = 0;
@@ -675,6 +749,10 @@ private:
 	std::vector<uint64_t> objectSlotLastFrame_;
 	std::vector<uint32_t> freeObjectSlots_;
 	uint64_t objectFrame_ = 0;
+	std::vector<MorphDeltaVertex> morphData_;
+	uint32_t morphCapacity_ = 0;
+	std::vector<float> morphWeightData_;
+	uint32_t morphWeightCapacity_ = 0;
 	wgpu::Buffer passParamsBuffer_;
 	wgpu::BindGroup passParamsBindGroup_;
 	uint32_t passParamsStride_ = 0;

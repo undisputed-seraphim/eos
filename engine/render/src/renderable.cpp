@@ -22,6 +22,8 @@ void RenderableManager::add(Entity entity, const RenderableDesc& desc) {
 		desc.priority,
 		desc.edgeGroup,
 		desc.skin,
+		desc.character,
+		{desc.morphWeights.begin(), desc.morphWeights.end()},
 		desc.stencilReference,
 		desc.visible,
 	};

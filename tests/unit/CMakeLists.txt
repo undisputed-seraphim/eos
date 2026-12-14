@@ -12,6 +12,7 @@ eos_add_shader_pack(test_pass_state
 
 add_executable(eos_unit_tests
   main.cpp
+  animation_test.cpp
   math_test.cpp
   handle_test.cpp
   log_test.cpp

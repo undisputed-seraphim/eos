@@ -153,11 +153,13 @@ SurfaceData toonSurface(StandardVaryings input, bool isFrontFace, out float alph
     surface.hairIntensity = params.hairIntensity;
     surface.hairShift = params.hairShift;
     surface.nonPhysical = params.nonPhysical;
-    surface.keyLightNormalization = params.keyLightNormalization;
     surface.receiveShadow = params.receiveShadow;
     surface.selfShadow = params.selfShadow;
     surface.rampMode = params.rampMode;
     surface.rampSteps = params.rampSteps;
+    surface.keyLightNormalization = max(params.keyLightNormalization, input.spare1.w);
+    surface.lightDirIntensity = input.spare0;
+    surface.lightColor = input.spare1;
     return surface;
 }
 

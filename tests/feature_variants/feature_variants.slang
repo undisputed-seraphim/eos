@@ -14,7 +14,7 @@ struct FeatureVariantParams {
 #define EOS_FEATURE_MATERIAL_ATTRIBUTES                                                                                \
     [eosMaterial("FeatureVariantMaterial")] [eosPass("main", "forward")] [eosPass("prepass", "prepass")]                \
         [eosPass("shadow", "shadow")] [eosPass("outline", "outline")]                                                \
-            [eosPassEnable("outline", "outlineWidth")] [eosVariants("skinning")] [eosShadow(1, 1, 1)]
+            [eosPassEnable("outline", "outlineWidth")] [eosVariants("skinning,morph")] [eosShadow(1, 1, 1)]
 
 EOS_FEATURE_MATERIAL_ATTRIBUTES [[vk::binding(0, 2)]] ConstantBuffer<FeatureVariantParams> params;
 

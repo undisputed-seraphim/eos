@@ -13,8 +13,9 @@
     [[vk::location(4)]] float2 uv1 : TEXCOORD1,
     [[vk::location(5)]] float3 outlineNormal : OUTLINE_NORMAL,
     EOS_SKIN_INPUTS
+    uint vertexIndex : SV_VertexID,
     uint instance : SV_InstanceID) {
-    const DeformedVertex deformed = EOS_DEFORM(position, normal, tangent, outlineNormal, uv0, uv1, instance);
+    const DeformedVertex deformed = EOS_DEFORM(position, normal, tangent, outlineNormal, uv0, uv1, vertexIndex, instance);
     const ProjectedVertex projected = projectVertex(deformed, instance);
     StandardVaryings out;
     out.position = projected.position;
@@ -23,9 +24,10 @@
     out.tangent = projected.tangent;
     out.uv0 = projected.uv0;
     out.uv1 = projected.uv1;
-    out.spare0 = float4(0.0, 0.0, 0.0, 0.0);
-    out.spare1 = float4(0.0, 0.0, 0.0, 0.0);
-    const float width = max(T.outlineWidth(out), 0.0);
+    const CharacterData character = characterForInstance(instance);
+    out.spare0 = character.lightDirIntensity;
+    out.spare1 = float4(character.lightColor.xyz, character.settings.x);
+    const float width = max(T.outlineWidth(out), 0.0) * max(character.settings.z, 0.0);
     if (width <= 0.0)
         return out;
 
@@ -83,8 +85,15 @@
 
     T.Model model = {};
     const float3 geometricNormal = normalize(input.normal) * (isFrontFace ? 1.0 : -1.0);
-    const float shadow = sampleShadow(input.worldPosition, geometricNormal, T.receiveShadow(surface));
-    const float3 lit = T.finish(surface, shade(model, surface, T.shadingNormal(surface), shadow));
+    const float3 lit = T.finish(
+        surface,
+        shade(
+            model,
+            surface,
+            T.shadingNormal(surface),
+            input.worldPosition,
+            geometricNormal,
+            T.receiveShadow(surface)));
     return float4(outline * lerp(float3(1.0, 1.0, 1.0), lit, mix), alpha);
 }
 #endif

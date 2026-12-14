@@ -3,7 +3,7 @@
 #define EOS_MATERIAL_ATTRIBUTES                                                                                        \
     [eosMaterial("PBCelMaterial")] [eosPass("main", "forward")] [eosPass("prepass", "prepass")]                        \
         [eosPass("shadow", "shadow")] [eosPass("outline", "outline")] [eosPassEnable("outline", "outlineWidth")]       \
-            [eosVariants("skinning")] [eosShadow(1, 1, 1)]
+            [eosVariants("skinning,morph")] [eosShadow(1, 1, 1)]
 
 #include "eos/toon_material.slang"
 #include "eos/passes.slang"
