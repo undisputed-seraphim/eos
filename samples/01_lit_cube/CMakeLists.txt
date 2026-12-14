@@ -42,6 +42,13 @@ eos_add_shader_pack(lit_edges
   PASS_NAME edges
   PASS_KIND custom
   INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
+eos_add_shader_pack(lit_edge_mask
+  SOURCE "${CMAKE_SOURCE_DIR}/shaders/eos/edge_mask.slang"
+  VARIANTS 1
+  LEGACY_PASS_SPEC
+  PASS_NAME edge_mask
+  PASS_KIND custom
+  INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
 eos_add_shader_pack(lit_hair
   SOURCE "${CMAKE_SOURCE_DIR}/materials/hair.slang"
   VARIANTS 1
@@ -65,6 +72,7 @@ target_include_directories(eos_lit_cube_content PUBLIC
   "${EOS_SHADER_lit_flat_OUT_DIR}"
   "${EOS_SHADER_lit_mtoon_OUT_DIR}"
   "${EOS_SHADER_lit_edges_OUT_DIR}"
+  "${EOS_SHADER_lit_edge_mask_OUT_DIR}"
   "${EOS_SHADER_lit_hair_OUT_DIR}"
   "${EOS_SHADER_lit_eyebrow_OUT_DIR}")
 target_link_libraries(eos_lit_cube_content PUBLIC
@@ -78,6 +86,7 @@ add_dependencies(eos_lit_cube_content
   eos_shader_pack_lit_flat
   eos_shader_pack_lit_mtoon
   eos_shader_pack_lit_edges
+  eos_shader_pack_lit_edge_mask
   eos_shader_pack_lit_hair
   eos_shader_pack_lit_eyebrow)
 

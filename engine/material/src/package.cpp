@@ -372,6 +372,20 @@ Result<Library> Library::fromJson(std::string_view json) {
 				}
 				pass.kind = PassKind::Forward;
 				pass.enableParameter = getString(passObject, "enableParameter");
+				if (const boost::json::value* maskValue = passObject.if_contains("variantMask")) {
+					if (!maskValue->is_int64()) {
+						return makeError(
+							"material '" + material.name + "' pass '" + pass.name + "' has a non-integer variantMask",
+							"eos.material");
+					}
+					const int64_t mask = maskValue->as_int64();
+					if (mask < 0 || (static_cast<uint64_t>(mask) & ~static_cast<uint64_t>(kKnownFeatureMask)) != 0) {
+						return makeError(
+							"material '" + material.name + "' pass '" + pass.name + "' uses unknown feature bits",
+							"eos.material");
+					}
+					pass.variantMask = static_cast<uint32_t>(mask);
+				}
 				const std::string passContext = "material '" + material.name + "' pass '" + pass.name + "'";
 				if (auto result = parseOptionalEnum(passObject, "kind", passContext, pass.kind, parsePassKind); !result)
 					return makeError(result.error().message, result.error().code);
@@ -448,6 +462,27 @@ Result<Library> Library::fromJson(std::string_view json) {
 		}
 		if (material.passes.empty())
 			return makeError("material '" + material.name + "' has no passes", "eos.material");
+
+		for (PassDesc& pass : material.passes) {
+			if (pass.variantMask == UINT32_MAX) {
+				pass.variantMask = pass.kind == PassKind::Forward
+									   ? material.declaredFeatureMask
+									   : material.declaredFeatureMask & kDeformationFeatureMask;
+			}
+			if ((pass.variantMask & ~material.declaredFeatureMask) != 0) {
+				return makeError(
+					"material '" + material.name + "' pass '" + pass.name + "' uses axes the material does not declare",
+					"eos.material");
+			}
+			for (const VariantDesc& variant : pass.variants) {
+				if ((variant.key & ~pass.variantMask) != 0) {
+					return makeError(
+						"material '" + material.name + "' pass '" + pass.name + "' variant " +
+							formatFeatureMaskHex(variant.key) + " is outside the pass variantMask",
+						"eos.material");
+				}
+			}
+		}
 
 		if (const boost::json::array* bindings = getArray(object, "bindings")) {
 			for (const boost::json::value& bindingValue : *bindings) {
@@ -691,6 +726,10 @@ Result<void> validateDeformationMaterial(const MaterialDesc& material) {
 				"eos.material");
 		}
 		for (const VariantDesc& variant : forward->variants) {
+			// Forward may specialize alpha-mask or shadow-receive; those are
+			// forward-only axes and are not required in prepass or shadow.
+			if ((variant.key & ~kDeformationFeatureMask) != 0)
+				continue;
 			if (pass->findVariant(variant.key) == nullptr) {
 				return makeError(
 					"deforming material '" + material.name + "' is missing a prepass or shadow variant",

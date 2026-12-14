@@ -471,6 +471,24 @@ def pass_enable_parameters(attributes: list[dict]) -> dict[str, str]:
     return result
 
 
+def pass_variant_axes(attributes: list[dict]) -> dict[str, list[str]]:
+    result: dict[str, list[str]] = {}
+    for arguments in attributes_named(attributes, "eosPassVariants"):
+        if len(arguments) < 2:
+            raise MatcError("eosPassVariants requires a pass name and an axis list")
+        pass_name = str(arguments[0])
+        for name in str(arguments[1]).split(","):
+            name = name.strip()
+            if not name:
+                continue
+            if name not in VARIANT_BITS:
+                raise MatcError(f"unknown eosPassVariants axis: {name}")
+            axes = result.setdefault(pass_name, [])
+            if name not in axes:
+                axes.append(name)
+    return result
+
+
 def pass_state_overrides(attributes: list[dict]) -> dict[str, dict]:
     result: dict[str, dict] = {}
     for arguments in attributes_named(attributes, "eosPassState"):
@@ -864,6 +882,10 @@ def compile_pack(args: argparse.Namespace) -> None:
     axes = declared_axes_from_attributes(block_user_attributes)
     declared_feature_mask = sum(1 << VARIANT_BITS[axis] for axis in axes)
     state_overrides = pass_state_overrides(block_user_attributes)
+    pass_axes_overrides = pass_variant_axes(block_user_attributes)
+    for pass_name in pass_axes_overrides:
+        if pass_name not in pass_names:
+            raise MatcError(f"eosPassVariants refers to unknown pass '{pass_name}'")
     shadow_state = shadow_flags_from_attributes(block_user_attributes)
 
     forward_name = next((name for (name, kind, _, _) in specs if kind == "forward"), None)
@@ -883,12 +905,25 @@ def compile_pack(args: argparse.Namespace) -> None:
         vertex_arg = f"{vertex_entry}<{material_type}>" if material_type else vertex_entry
         fragment_arg = f"{fragment_entry}<{material_type}>" if material_type else fragment_entry
 
-        if args.variants > 1 and not axes:
+        pass_axes = list(axes)
+        if pass_kind != "forward":
+            pass_axes = [axis for axis in axes if axis in ("skinning", "morph")]
+        for extra in pass_axes_overrides.get(pass_name, []):
+            if extra not in axes:
+                raise MatcError(
+                    f"pass '{pass_name}' widens to undeclared axis '{extra}'"
+                )
+            if extra not in pass_axes:
+                pass_axes.append(extra)
+        pass_axes.sort(key=lambda axis: VARIANT_BITS[axis])
+        pass_variant_mask = sum(1 << VARIANT_BITS[axis] for axis in pass_axes)
+
+        if args.variants > 1 and not pass_axes:
             raise MatcError(
                 f"pass '{pass_name}' requests --variants {args.variants} without "
                 "declaring [eosVariants(...)]"
             )
-        combinations = variant_combinations(axes)
+        combinations = variant_combinations(pass_axes)
 
         for key, defines in combinations:
             vertex_wgsl, vertex_reflection = compile_stage(
@@ -950,6 +985,7 @@ def compile_pack(args: argparse.Namespace) -> None:
         pass_entry = {
             "name": pass_name,
             "kind": pass_kind,
+            "variantMask": pass_variant_mask,
             "renderState": render_state,
             "variants": variant_entries,
         }

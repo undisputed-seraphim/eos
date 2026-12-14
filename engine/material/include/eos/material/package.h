@@ -168,6 +168,10 @@ struct PassDesc {
 	// Optional material parameter that enables this pass at runtime. An empty
 	// name means the pass is unconditional.
 	std::string enableParameter;
+	// Feature axes this pass compiles and accepts at runtime. UINT32_MAX means
+	// "resolve from kind and declaredFeatureMask": forward uses every declared
+	// axis, other passes use only deformation axes.
+	uint32_t variantMask = UINT32_MAX;
 	RenderState renderState;
 	std::vector<VariantDesc> variants;
 

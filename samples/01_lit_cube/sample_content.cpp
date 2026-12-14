@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 
+#include "lit_edge_mask_material.h"
 #include "lit_edges_material.h"
 #include "lit_eyebrow_material.h"
 #include "lit_flat_material.h"
@@ -80,6 +81,7 @@ MaterialAssets materialAssets() {
 		eos::generated::kLitPrepassMaterialJson(),
 		eos::generated::kLitShadowMaterialJson(),
 		eos::generated::kLitEdgesMaterialJson(),
+		eos::generated::kLitEdgeMaskMaterialJson(),
 	};
 }
 
@@ -717,6 +719,30 @@ void configureOutlineLitScene(eos::render::Scene& scene, uint32_t mesh, uint32_t
 	};
 	add(unlitMaterial, -1.15f);
 	add(litMaterial, 1.15f);
+}
+
+void configureBlendOutlineScene(
+	eos::render::Scene& scene,
+	uint32_t mesh,
+	uint32_t blendedMaterial,
+	uint32_t zWriteMaterial) {
+	scene.clear();
+	scene.camera.position = {0.0f, 0.0f, 6.0f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.camera.fovYRadians = eos::math::radians(45.0f);
+	scene.camera.ev100 = 14.0f;
+	scene.lights.keyLight().direction = {0.35f, 0.75f, 0.55f};
+	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
+	scene.lights.keyLight().illuminance = 100000.0f;
+
+	const auto add = [&](uint32_t material, float x) {
+		const eos::render::Entity entity = scene.create();
+		scene.transforms().setLocal(
+			entity, eos::math::translationMatrix({x, 0.0f, 0.0f}) * eos::math::scaleMatrix({1.25f, 1.25f, 1.25f}));
+		scene.renderables().add(entity, {.mesh = mesh, .material = material});
+	};
+	add(blendedMaterial, -1.2f);
+	add(zWriteMaterial, 1.2f);
 }
 
 void configureEdgeScene(

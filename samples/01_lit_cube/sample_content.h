@@ -27,6 +27,7 @@ struct MaterialAssets {
 	std::string_view prepassJson;
 	std::string_view shadowJson;
 	std::string_view edgeJson;
+	std::string_view edgeMaskJson;
 };
 
 [[nodiscard]] MaterialAssets materialAssets();
@@ -118,6 +119,14 @@ void configureOutlineScene(eos::render::Scene& scene, uint32_t mesh, uint32_t ma
 
 // Lit-outline test: two spheres with outlineLightingMix 0 and 1.
 void configureOutlineLitScene(eos::render::Scene& scene, uint32_t mesh, uint32_t unlitMaterial, uint32_t litMaterial);
+
+// Blended-outline test: left sphere is BLEND without depth write, right sphere
+// is transparentWithZWrite. Both use screen-space outlines.
+void configureBlendOutlineScene(
+	eos::render::Scene& scene,
+	uint32_t mesh,
+	uint32_t blendedMaterial,
+	uint32_t zWriteMaterial);
 
 // Screen-space edge test: two overlapping cubes with different edge groups.
 void configureEdgeScene(

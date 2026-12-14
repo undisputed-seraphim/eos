@@ -188,6 +188,7 @@ public:
 			config.prepassJson = assets.prepassJson;
 			config.shadowJson = assets.shadowJson;
 			config.edgeJson = assets.edgeJson;
+			config.edgeMaskJson = assets.edgeMaskJson;
 			if (auto result = renderer_.initialize(context_, config); !result) {
 				std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;

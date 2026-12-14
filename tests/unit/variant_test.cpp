@@ -17,6 +17,7 @@ BOOST_AUTO_TEST_CASE(matc_enumerates_declared_feature_bits) {
 	BOOST_CHECK_EQUAL(material->declaredFeatureMask, 12u);
 	const eos::material::PassDesc* pass = material->findForwardPass();
 	BOOST_REQUIRE(pass != nullptr);
+	BOOST_CHECK_EQUAL(pass->variantMask, 12u);
 
 	// alphaMask = bit 2, shadowReceive = bit 3. Keys are a bitmask, not an index.
 	BOOST_CHECK_EQUAL(pass->variants.size(), 4u);
@@ -41,6 +42,14 @@ BOOST_AUTO_TEST_CASE(matc_enumerates_declared_feature_bits) {
 	BOOST_CHECK(hasSemantic("POSITION"));
 	BOOST_CHECK(hasSemantic("OUTLINE_NORMAL"));
 	BOOST_CHECK(hasSemantic("COLOR"));
+
+	// Non-forward passes default to deformation axes; alpha-mask and
+	// shadow-receive stay forward-only.
+	const eos::material::PassDesc* prepass = material->findPass(eos::material::PassKind::Prepass);
+	BOOST_REQUIRE(prepass != nullptr);
+	BOOST_CHECK_EQUAL(prepass->variantMask, 0u);
+	BOOST_CHECK_EQUAL(prepass->variants.size(), 1u);
+	BOOST_CHECK(prepass->findVariant(0) != nullptr);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

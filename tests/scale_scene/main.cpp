@@ -158,6 +158,7 @@ int main(int argc, char** argv) {
 	config.prepassJson = assets.prepassJson;
 	config.shadowJson = assets.shadowJson;
 	config.edgeJson = assets.edgeJson;
+	config.edgeMaskJson = assets.edgeMaskJson;
 
 	eos::render::Renderer renderer;
 	if (auto result = renderer.initialize(context, config); !result) {

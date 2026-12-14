@@ -78,12 +78,12 @@
     // Unlit outlines skip the entire lighting path. This is a runtime branch,
     // not a separate shader variant, so materials can animate the mix.
     if (mix <= 0.0)
-        return float4(outline, 1.0);
+        return float4(outline, alpha);
 
     T.Model model = {};
     const float3 geometricNormal = normalize(input.normal) * (isFrontFace ? 1.0 : -1.0);
     const float shadow = sampleShadow(input.worldPosition, geometricNormal, T.receiveShadow(surface));
     const float3 lit = T.finish(surface, shade(model, surface, T.shadingNormal(surface), shadow));
-    return float4(outline * lerp(float3(1.0, 1.0, 1.0), lit, mix), 1.0);
+    return float4(outline * lerp(float3(1.0, 1.0, 1.0), lit, mix), alpha);
 }
 #endif

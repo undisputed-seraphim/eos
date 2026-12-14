@@ -276,6 +276,22 @@ if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
     TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info;VK_ICD_FILENAMES=${EOS_TEST_ICD};VK_DRIVER_FILES=${EOS_TEST_ICD}")
 
+  add_test(NAME blend_outline_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/blend_outline_${EOS_GOLDEN_BACKEND}_256.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/blend_outline_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -DHEIGHT=256
+      "-DEXTRA=--blend-outline --tonemap 0"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(blend_outline_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
   add_test(NAME outline_lit_native
     COMMAND ${CMAKE_COMMAND}
       -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
@@ -304,6 +320,22 @@ if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
       "-DEXTRA=--eyebrow --tonemap 0"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
   set_tests_properties(eyebrow_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME edges_wide_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/edges_wide_${EOS_GOLDEN_BACKEND}_256.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/edges_wide_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -DHEIGHT=256
+      "-DEXTRA=--edges-wide --tonemap 0"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(edges_wide_native PROPERTIES
     LABELS "image;native"
     TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")

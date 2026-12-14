@@ -12,6 +12,7 @@
 #include <stb_image.h>
 #include <webgpu/webgpu_cpp.h>
 
+#include "alpha_only_material.h"
 #include "capture.h"
 #include "eos/core/log.h"
 #include "eos/gpu/context.h"
@@ -193,10 +194,12 @@ int main() {
 	for (const eos::samples::MaterialPack& pack : assets.materialPacks)
 		config.materialPacks.push_back({std::string(pack.name), pack.json});
 	config.materialPacks.push_back({"feature_variants", eos::generated::kFeatureVariantsMaterialJson()});
+	config.materialPacks.push_back({"alpha_only", eos::generated::kAlphaOnlyMaterialJson()});
 	config.outputJson = assets.outputJson;
 	config.prepassJson = assets.prepassJson;
 	config.shadowJson = assets.shadowJson;
 	config.edgeJson = assets.edgeJson;
+	config.edgeMaskJson = assets.edgeMaskJson;
 
 	eos::render::Renderer renderer;
 	if (auto result = renderer.initialize(context, config); !result) {
@@ -355,6 +358,54 @@ int main() {
 			afterRight.r,
 			afterRight.g,
 			afterRight.b);
+		return 1;
+	}
+
+	// A forward-only alpha-mask specialization must leave the shared prepass and
+	// shadow fallbacks at mask 0 instead of failing the draw.
+	eos::render::MaterialDesc alphaOnly;
+	alphaOnly.definition = "alpha_only";
+	alphaOnly.alphaCutoff = 0.5f;
+	auto alphaMaterial = renderer.addMaterial(alphaOnly);
+	if (!alphaMaterial) {
+		std::fprintf(stderr, "alpha-only material setup failed: %s\n", alphaMaterial.error().message.c_str());
+		return 1;
+	}
+	eos::render::Scene alphaScene;
+	alphaScene.camera = scene.camera;
+	alphaScene.lights = scene.lights;
+	const eos::render::Entity alphaEntity = alphaScene.create();
+	alphaScene.transforms().setLocal(alphaEntity, eos::math::translationMatrix({0.0f, 0.0f, 0.0f}));
+	alphaScene.renderables().add(alphaEntity, {.mesh = staticMesh->index, .material = alphaMaterial->index});
+	if (auto result = renderer.prepare(alphaScene, kColorFormat); !result) {
+		std::fprintf(stderr, "alpha-only prepare failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	if (!waitUntilReady(context, renderer)) {
+		std::fprintf(stderr, "alpha-only pipelines did not become ready\n");
+		return 1;
+	}
+	if (auto result = renderer.render(alphaScene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+		std::fprintf(stderr, "alpha-only render failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+
+	// render() skips one unsupported pair and still draws the valid item.
+	eos::render::Scene mixedScene;
+	mixedScene.camera = scene.camera;
+	mixedScene.lights = scene.lights;
+	const eos::render::Entity validEntity = mixedScene.create();
+	mixedScene.transforms().setLocal(validEntity, eos::math::translationMatrix({-0.7f, 0.0f, 0.0f}));
+	mixedScene.renderables().add(validEntity, {.mesh = staticMesh->index, .material = materialIndex});
+	const eos::render::Entity invalidEntity = mixedScene.create();
+	mixedScene.transforms().setLocal(invalidEntity, eos::math::translationMatrix({0.7f, 0.0f, 0.0f}));
+	mixedScene.renderables().add(invalidEntity, {.mesh = skinnedMesh->index, .material = unsupportedMaterial->index});
+	if (auto result = renderer.render(mixedScene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+		std::fprintf(stderr, "mixed valid/invalid render failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	if (renderer.stats().forwardDraws != 1) {
+		std::fprintf(stderr, "mixed render drew %u forward passes, expected 1\n", renderer.stats().forwardDraws);
 		return 1;
 	}
 

@@ -8,7 +8,9 @@ struct VariantParams {
     float unused;
 };
 
-[eosVariants("alphaMask,shadowReceive")] [[vk::binding(0, 2)]] ConstantBuffer<VariantParams> params;
+[eosVariants("alphaMask,shadowReceive")] [eosPassEntry("main", "forward", "vsMain", "fsMain")]
+[eosPassEntry("prepass", "prepass", "vsMain", "fsMain")]
+[[vk::binding(0, 2)]] ConstantBuffer<VariantParams> params;
 
 [shader("vertex")] float4 vsMain(
     float3 position : POSITION,

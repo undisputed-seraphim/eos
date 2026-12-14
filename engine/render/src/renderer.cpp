@@ -383,6 +383,10 @@ uint32_t resolveFeatureMask(uint32_t required, uint32_t declared, uint32_t speci
 	return required | (specializations & declared);
 }
 
+uint32_t resolvePassFeatureMask(uint32_t required, uint32_t specializations, uint32_t variantMask) noexcept {
+	return required | (specializations & variantMask);
+}
+
 std::string featureMaskLabel(uint32_t mask) {
 	if (mask == 0)
 		return "none";
@@ -645,6 +649,19 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		edgePass_ = &edge_->passes.front();
 		if (edgePass_->variants.empty())
 			return makeError("edge pass has no variant", "eos.render");
+
+		if (config.edgeMaskJson.empty())
+			return makeError("edge pass requires an edge mask pack", "eos.render");
+		auto edgeMaskLibrary = eos::material::Library::fromJson(config.edgeMaskJson);
+		if (!edgeMaskLibrary)
+			return makeError(edgeMaskLibrary.error().message, edgeMaskLibrary.error().code);
+		edgeMaskLibrary_ = std::move(*edgeMaskLibrary);
+		edgeMask_ = edgeMaskLibrary_.find(config.edgeMaskName);
+		if (edgeMask_ == nullptr || edgeMask_->passes.empty())
+			return makeError("edge mask pack is missing the requested material or pass", "eos.render");
+		edgeMaskPass_ = &edgeMask_->passes.front();
+		if (edgeMaskPass_->variants.empty())
+			return makeError("edge mask pass has no variant", "eos.render");
 	}
 
 	if (auto result = createEngineLayouts(); !result)
@@ -724,6 +741,17 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 			return makeError(fragmentModule.error().message, fragmentModule.error().code);
 		edgeVertexModules_.push_back(std::move(*vertexModule));
 		edgeFragmentModules_.push_back(std::move(*fragmentModule));
+
+		const eos::material::VariantDesc& maskVariant = edgeMaskPass_->variants.front();
+		auto maskVertexModule = eos::material::createShaderModule(device_, "edge mask vertex", maskVariant.vertexWgsl);
+		if (!maskVertexModule)
+			return makeError(maskVertexModule.error().message, maskVertexModule.error().code);
+		auto maskFragmentModule =
+			eos::material::createShaderModule(device_, "edge mask fragment", maskVariant.fragmentWgsl);
+		if (!maskFragmentModule)
+			return makeError(maskFragmentModule.error().message, maskFragmentModule.error().code);
+		edgeMaskVertexModules_.push_back(std::move(*maskVertexModule));
+		edgeMaskFragmentModules_.push_back(std::move(*maskFragmentModule));
 	}
 
 	auto outputGroup0 = eos::material::createBindGroupLayout(device_, *output_, 0);
@@ -753,6 +781,19 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		edgePipelineLayout_ = device_.CreatePipelineLayout(&descriptor);
 		if (!edgePipelineLayout_)
 			return makeError("failed to create the edge pipeline layout", "eos.render");
+
+		auto edgeMaskGroup = eos::material::createBindGroupLayout(device_, *edgeMask_, 0);
+		if (!edgeMaskGroup)
+			return makeError(edgeMaskGroup.error().message, edgeMaskGroup.error().code);
+		edgeMaskGroupLayout_ = *edgeMaskGroup;
+		wgpu::BindGroupLayout maskLayouts[1] = {edgeMaskGroupLayout_};
+		wgpu::PipelineLayoutDescriptor maskDescriptor{};
+		maskDescriptor.label = "edge mask pipeline layout";
+		maskDescriptor.bindGroupLayoutCount = 1;
+		maskDescriptor.bindGroupLayouts = maskLayouts;
+		edgeMaskPipelineLayout_ = device_.CreatePipelineLayout(&maskDescriptor);
+		if (!edgeMaskPipelineLayout_)
+			return makeError("failed to create the edge mask pipeline layout", "eos.render");
 	}
 
 	{
@@ -1193,10 +1234,10 @@ Renderer::resolveInstanceState(const MaterialDefinition& definition, MaterialIns
 	if (material.overrideBlend) {
 		material.renderState.blend = material.blend;
 		// Content-driven BLEND uses the safe default: depth-test against opaque
-		// geometry but do not write depth. Packs that declare blend themselves
-		// keep their authored depth state.
+		// geometry but do not write depth. transparentWithZWrite keeps depth
+		// writes, matching VRM's material variant.
 		if (material.blend != eos::material::BlendMode::Opaque) {
-			material.renderState.depthWrite = false;
+			material.renderState.depthWrite = material.transparentWithZWrite;
 			material.renderState.depthTest = true;
 		}
 	}
@@ -1206,7 +1247,7 @@ Renderer::resolveInstanceState(const MaterialDefinition& definition, MaterialIns
 	if (material.overrideBlend) {
 		material.prepassState.blend = material.blend;
 		if (material.blend != eos::material::BlendMode::Opaque)
-			material.prepassState.depthWrite = false;
+			material.prepassState.depthWrite = material.transparentWithZWrite;
 	}
 
 	const eos::material::PassDesc* shadow = definition.desc->findPass(eos::material::PassKind::Shadow);
@@ -1220,6 +1261,12 @@ Renderer::resolveInstanceState(const MaterialDefinition& definition, MaterialIns
 	const eos::material::PassDesc* outline = definition.desc->findPass(eos::material::PassKind::Outline);
 	if (outline != nullptr)
 		material.outlineState = outline->renderState;
+	if (outline != nullptr && material.overrideBlend && material.blend != eos::material::BlendMode::Opaque) {
+		// A blended object's hull must blend exactly like its surface. Keeping
+		// the authored cull and queue offset is intentional.
+		material.outlineState.blend = material.renderState.blend;
+		material.outlineState.depthWrite = material.renderState.depthWrite;
+	}
 	const eos::material::PassDesc* overlay = definition.desc->findPass(eos::material::PassKind::Overlay);
 	if (overlay != nullptr)
 		material.overlayState = overlay->renderState;
@@ -1552,6 +1599,7 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 	material.receiveShadowOverride = desc.receiveShadow;
 	material.selfShadowOverride = desc.selfShadow;
 	material.overrideBlend = desc.overrideBlend;
+	material.transparentWithZWrite = desc.transparentWithZWrite;
 	material.blend = desc.overrideBlend ? desc.blend : eos::material::BlendMode::Opaque;
 	material.baseColor = desc.baseColor;
 	material = resolveInstanceState(definition, std::move(material));
@@ -1591,6 +1639,8 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 					: materialFloatParameter(
 						  material.parameters, *definition.desc, material.outlineEnableParameter, 0.0f);
 		}
+		material.specializations =
+			materialSpecializations(material.parameters, *definition.desc, material.receiveShadow);
 	}
 
 	for (const MaterialTexture& texture : desc.textures) {
@@ -1963,6 +2013,7 @@ Renderer::setMaterialParameter(MaterialHandle handle, std::string_view name, con
 		std::memcpy(&width, bytes->data(), sizeof(width));
 		material.outlineWidth = width;
 	}
+	material.specializations = materialSpecializations(material.parameters, description, material.receiveShadow);
 	return uploadMaterialUniform(material);
 }
 
@@ -2160,6 +2211,56 @@ Result<void> Renderer::requestEdgePipeline(wgpu::TextureFormat format, PipelineR
 	return {};
 }
 
+Result<void> Renderer::requestEdgeMaskPipeline(wgpu::TextureFormat format, PipelineRef& out) {
+	if (edgeMask_ == nullptr || edgeMaskPass_ == nullptr) {
+		out = {};
+		return {};
+	}
+	PipelineDesc desc;
+	desc.definition = UINT32_MAX;
+	desc.owner = PipelineOwner::Edges;
+	desc.passKind = eos::material::PassKind::Custom;
+	desc.renderPass = RenderPassType::Edges;
+	desc.colorFormat = format;
+	desc.depthFormat = wgpu::TextureFormat::Undefined;
+	desc.sampleCount = 1;
+	desc.cull = wgpu::CullMode::None;
+	desc.depthTest = false;
+	desc.depthWrite = false;
+	desc.blend = eos::material::BlendMode::Opaque;
+	const PipelineRegistry::Entry entry = pipelineRegistry_.intern(desc);
+	out = {entry.id, entry.generation};
+	if (pipelines_.get(entry.id) || pipelines_.pending(entry.id))
+		return {};
+	if (pipelines_.failed(entry.id))
+		return makeError("edge mask pipeline failed to compile", "eos.render");
+
+	const eos::material::VariantDesc& variant = edgeMaskPass_->variants.front();
+	if (variant.vertexEntry.empty() || variant.fragmentEntry.empty())
+		return makeError("edge mask variant has no entry point names", "eos.render");
+
+	wgpu::ColorTargetState target{};
+	target.format = format;
+	wgpu::FragmentState fragment{};
+	fragment.module = edgeMaskFragmentModules_.front();
+	fragment.entryPoint = wgpu::StringView(variant.fragmentEntry);
+	fragment.targetCount = 1;
+	fragment.targets = &target;
+
+	wgpu::RenderPipelineDescriptor descriptor{};
+	descriptor.label = "edge mask pipeline";
+	descriptor.layout = edgeMaskPipelineLayout_;
+	descriptor.vertex.module = edgeMaskVertexModules_.front();
+	descriptor.vertex.entryPoint = wgpu::StringView(variant.vertexEntry);
+	descriptor.primitive.topology = wgpu::PrimitiveTopology::TriangleList;
+	descriptor.primitive.frontFace = wgpu::FrontFace::CCW;
+	descriptor.primitive.cullMode = wgpu::CullMode::None;
+	descriptor.multisample.count = 1;
+	descriptor.fragment = &fragment;
+	pipelines_.request(device_, entry.id, descriptor);
+	return {};
+}
+
 std::string Renderer::meshDiagnostic(const Mesh* mesh, uint32_t meshIndex) {
 	if (mesh == nullptr || meshIndex == UINT32_MAX)
 		return {};
@@ -2223,9 +2324,17 @@ Result<uint32_t> Renderer::resolveDrawFeatureMask(
 				": required=" + featureMaskHex(required) + ", declared=" + featureMaskHex(declared),
 			"eos.render");
 	}
-	const uint32_t specializations =
-		materialSpecializations(material.parameters, *definition.desc, material.receiveShadow);
-	return resolveFeatureMask(required, declared, specializations);
+	return resolveFeatureMask(required, declared, material.specializations);
+}
+
+uint32_t Renderer::variantMaskFor(const MaterialDefinition& definition, eos::material::PassKind kind) const noexcept {
+	if (definition.desc != nullptr) {
+		if (const eos::material::PassDesc* pass = definition.desc->findPass(kind))
+			return pass->variantMask;
+		if (kind == eos::material::PassKind::Forward)
+			return definition.desc->declaredFeatureMask;
+	}
+	return eos::material::kDeformationFeatureMask;
 }
 
 std::vector<eos::material::PassKind>
@@ -2486,12 +2595,13 @@ Result<PipelineRef> Renderer::requestPassPipeline(
 	return ref;
 }
 
-Result<void> Renderer::resolvePreparedItems(Scene& scene) {
+Result<void> Renderer::resolvePreparedItems(Scene& scene, bool failFast) {
 	const std::span<const RenderItem> items = scene.buildRenderItems();
 	preparedItems_.assign(items.begin(), items.end());
 	// Unique requirements per material and pass variant. Every additional render
 	// item that shares a variant only needs the cached reference and a draw.
 	FlatMap<uint32_t, FlatMap<PassVariantKey, PipelineRef>> resolved;
+	FlatMap<uint32_t, std::vector<eos::material::PassKind>> materialPasses;
 	for (RenderItem& item : preparedItems_) {
 		if (item.mesh >= meshes_.size() || item.material >= materials_.size())
 			continue;
@@ -2499,19 +2609,34 @@ Result<void> Renderer::resolvePreparedItems(Scene& scene) {
 		MaterialInstance& material = materials_[item.material];
 		const MaterialDefinition& definition = definitions_[material.definition];
 		auto featureMask = resolveDrawFeatureMask(definition, material, mesh.featureMask, &mesh, item.mesh);
-		if (!featureMask)
-			return makeError(featureMask.error().message, featureMask.error().code);
+		if (!featureMask) {
+			if (failFast)
+				return makeError(featureMask.error().message, featureMask.error().code);
+			const uint64_t pair = (static_cast<uint64_t>(item.material) << 32) | item.mesh;
+			if (reportedInvalidPairs_.insert(pair).second)
+				EOS_LOG_ERROR("eos.render", "{}", featureMask.error().message);
+			item.drawable = false;
+			continue;
+		}
 		item.featureMask = *featureMask;
+		item.requiredFeatureMask = mesh.featureMask;
+		item.specializationMask = material.specializations;
 
+		auto foundPasses = materialPasses.find(item.material);
+		if (foundPasses == materialPasses.end()) {
+			foundPasses = materialPasses.emplace(item.material, requiredPasses(definition, material)).first;
+		}
 		auto& materialRefs = resolved[item.material];
 		const auto request = [&](eos::material::PassKind kind) -> Result<void> {
-			const PassVariantKey key{kind, item.featureMask};
+			const uint32_t passMask = resolvePassFeatureMask(
+				item.requiredFeatureMask, item.specializationMask, variantMaskFor(definition, kind));
+			const PassVariantKey key{kind, passMask};
 			PipelineRef ref;
 			const auto found = materialRefs.find(key);
 			if (found != materialRefs.end()) {
 				ref = found->second;
 			} else {
-				auto requested = requestPassPipeline(material, kind, item.featureMask, &mesh, item.mesh);
+				auto requested = requestPassPipeline(material, kind, passMask, &mesh, item.mesh);
 				if (!requested)
 					return makeError(requested.error().message, requested.error().code);
 				ref = *requested;
@@ -2523,9 +2648,16 @@ Result<void> Renderer::resolvePreparedItems(Scene& scene) {
 			return {};
 		};
 
-		for (const eos::material::PassKind kind : requiredPasses(definition, material)) {
-			if (auto result = request(kind); !result)
-				return result;
+		for (const eos::material::PassKind kind : foundPasses->second) {
+			if (auto result = request(kind); !result) {
+				if (failFast)
+					return result;
+				const uint64_t pair = (static_cast<uint64_t>(item.material) << 32) | item.mesh;
+				if (reportedInvalidPairs_.insert(pair).second)
+					EOS_LOG_ERROR("eos.render", "{}", result.error().message);
+				item.drawable = false;
+				break;
+			}
 		}
 	}
 	return {};
@@ -2543,19 +2675,22 @@ Result<void> Renderer::requestPreparedPipelines() {
 	return {};
 }
 
-Result<void> Renderer::prepareScene(Scene& scene, wgpu::TextureFormat format) {
+Result<void> Renderer::prepareScene(Scene& scene, wgpu::TextureFormat format, bool failFast) {
 	preparedFormat_ = format;
 	preparedItems_.clear();
 	preparedRequirements_.clear();
 	preparedOutput_ = {};
 	preparedEdge_ = {};
+	preparedEdgeMask_ = {};
 	if (auto result = requestOutputPipeline(format, preparedOutput_); !result)
 		return result;
 	if (edge_ != nullptr) {
 		if (auto result = requestEdgePipeline(wgpu::TextureFormat::RGBA16Float, preparedEdge_); !result)
 			return result;
+		if (auto result = requestEdgeMaskPipeline(wgpu::TextureFormat::R32Uint, preparedEdgeMask_); !result)
+			return result;
 	}
-	if (auto result = resolvePreparedItems(scene); !result)
+	if (auto result = resolvePreparedItems(scene, failFast); !result)
 		return result;
 	stats_.preparedItems = static_cast<uint32_t>(preparedItems_.size());
 	stats_.preparedRequirements = static_cast<uint32_t>(preparedRequirements_.size());
@@ -2573,7 +2708,8 @@ bool Renderer::ready(wgpu::TextureFormat targetFormat) const {
 		return false;
 	if (!preparedOutput_ || !pipelines_.get(preparedOutput_.pipelineId))
 		return false;
-	if (edge_ != nullptr && (!preparedEdge_ || !pipelines_.get(preparedEdge_.pipelineId)))
+	if (edge_ != nullptr && (!preparedEdge_ || !pipelines_.get(preparedEdge_.pipelineId) || !preparedEdgeMask_ ||
+							 !pipelines_.get(preparedEdgeMask_.pipelineId)))
 		return false;
 	for (const PreparedRequirement& requirement : preparedRequirements_) {
 		if (requirement.material >= materials_.size())
@@ -2681,28 +2817,31 @@ void Renderer::buildBatches(const Camera& camera) {
 			return stateFor(material, eos::material::PassKind::Forward);
 		return stateFor(material, kind);
 	};
-	const auto queueFor = [&sortState](
+	const auto queueFor = [this, &sortState](
 							  const RenderItem& item,
 							  const MaterialInstance& material,
 							  eos::material::PassKind kind,
 							  bool transparentDraw) {
-		if (item.queue != UINT32_MAX)
-			return item.queue;
+		const eos::material::RenderState& forward = stateFor(material, eos::material::PassKind::Forward);
 		const eos::material::RenderState& state = sortState(material, kind, transparentDraw);
+		if (item.queue != UINT32_MAX)
+			return offsetOrderValue(item.queue, state.queue, forward.queue);
 		if (transparentDraw && material.overrideBlend && material.blend != eos::material::BlendMode::Opaque &&
 			state.queue == 2000) {
 			return 3000u;
 		}
 		return state.queue;
 	};
-	const auto priorityFor = [&sortState](
+	const auto priorityFor = [this, &sortState](
 								 const RenderItem& item,
 								 const MaterialInstance& material,
 								 eos::material::PassKind kind,
 								 bool transparentDraw) {
+		const eos::material::RenderState& forward = stateFor(material, eos::material::PassKind::Forward);
+		const eos::material::RenderState& state = sortState(material, kind, transparentDraw);
 		if (item.priority != UINT32_MAX)
-			return item.priority;
-		return sortState(material, kind, transparentDraw).priority;
+			return offsetOrderValue(item.priority, state.priority, forward.priority);
+		return state.priority;
 	};
 
 	const auto appendPass = [&](eos::material::PassKind kind, const auto& eligible, bool transparentPass) {
@@ -2720,10 +2859,13 @@ void Renderer::buildBatches(const Camera& camera) {
 				continue;
 			}
 			const MaterialInstance& material = materials_[item.material];
-			if (!eligible(material)) {
+			if (!eligible(material) || !item.drawable) {
 				haveLast = false;
 				continue;
 			}
+			const MaterialDefinition& definition = definitions_[material.definition];
+			const uint32_t mask = resolvePassFeatureMask(
+				item.requiredFeatureMask, item.specializationMask, variantMaskFor(definition, kind));
 			const bool transparentDraw = transparentPass && transparent(material);
 			const uint32_t queue = queueFor(item, material, kind, transparentDraw);
 			const uint32_t priority = priorityFor(item, material, kind, transparentDraw);
@@ -2731,15 +2873,14 @@ void Renderer::buildBatches(const Camera& camera) {
 			// Opaque draws batch while their sort key is unchanged. Transparent
 			// draws stay one instance per batch so their depth order survives.
 			if (!transparentDraw && haveLast && lastMesh == item.mesh && lastMaterial == item.material &&
-				lastQueue == queue && lastPriority == priority && lastMask == item.featureMask &&
+				lastQueue == queue && lastPriority == priority && lastMask == mask &&
 				lastStencil == item.stencilReference) {
 				++forwardDraws_.back().batch.instanceCount;
 				continue;
 			}
 
 			ForwardDraw draw;
-			draw.batch = {
-				item.mesh, item.material, static_cast<uint32_t>(index), 1, item.featureMask, item.stencilReference};
+			draw.batch = {item.mesh, item.material, static_cast<uint32_t>(index), 1, mask, item.stencilReference};
 			draw.kind = kind;
 			draw.key = {
 				queue,
@@ -2755,7 +2896,7 @@ void Renderer::buildBatches(const Camera& camera) {
 			lastMaterial = item.material;
 			lastQueue = queue;
 			lastPriority = priority;
-			lastMask = item.featureMask;
+			lastMask = mask;
 			lastStencil = item.stencilReference;
 		}
 	};
@@ -2857,10 +2998,17 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 
 	if (edge_ != nullptr && !edgeGroups_.empty()) {
 		EdgeParams edges{};
+		float maxRadiusPixels = 0.0f;
+		for (const EdgeGroupDesc& group : edgeGroups_) {
+			if (!group.enabled)
+				continue;
+			const float thickness = std::max(1.0f, std::round(group.width * static_cast<float>(height) * 0.5f));
+			maxRadiusPixels = std::max(maxRadiusPixels, std::floor((thickness - 1.0f) * 0.5f));
+		}
 		edges.viewport = {
 			static_cast<float>(width),
 			static_cast<float>(height),
-			1.0f / static_cast<float>(width),
+			std::min(maxRadiusPixels, 31.0f),
 			1.0f / static_cast<float>(height)};
 		edges.groupCount = static_cast<uint32_t>(edgeGroups_.size());
 		if (auto result = upload_.write(edgeParamsBuffer_, 0, &edges, sizeof(edges)); !result)
@@ -2903,13 +3051,14 @@ Result<void> Renderer::render(
 		return makeError("no materials were added", "eos.render");
 
 	stats_.reset();
-	if (auto result = prepareScene(scene, targetFormat); !result)
+	if (auto result = prepareScene(scene, targetFormat, false); !result)
 		return result;
 	const wgpu::RenderPipeline outputPipeline =
 		preparedOutput_ ? pipelines_.get(preparedOutput_.pipelineId) : wgpu::RenderPipeline{};
 	if (!outputPipeline)
 		return makeError("output pipeline is not ready", "eos.render");
-	if (edge_ != nullptr && (!preparedEdge_ || !pipelines_.get(preparedEdge_.pipelineId)))
+	if (edge_ != nullptr && (!preparedEdge_ || !pipelines_.get(preparedEdge_.pipelineId) || !preparedEdgeMask_ ||
+							 !pipelines_.get(preparedEdgeMask_.pipelineId)))
 		return makeError("edge pipeline is not ready", "eos.render");
 	sortRenderItems(preparedItems_, scene.camera);
 	buildBatches(scene.camera);
@@ -2975,6 +3124,14 @@ Result<void> Renderer::render(
 	const auto depthMsaa =
 		createTexture(6, depthStencilFormat_, width, height, 4, wgpu::TextureUsage::RenderAttachment, "depth msaa");
 	const auto finalTarget = frameGraph_.importTexture(7, {}, target, "final");
+	const auto edgeMask = createTexture(
+		8,
+		wgpu::TextureFormat::R32Uint,
+		width,
+		height,
+		1,
+		wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
+		"edge mask");
 
 	frameGraph_.preserve(prepassNormal);
 	frameGraph_.preserve(prepassId);
@@ -3000,11 +3157,15 @@ Result<void> Renderer::render(
 		edge_ != nullptr && !edgeGroups_.empty() &&
 		std::any_of(edgeGroups_.begin(), edgeGroups_.end(), [](const EdgeGroupDesc& group) { return group.enabled; });
 	if (edgesActive) {
-		frameGraph_.addPass("edges")
-			.read(hdrResolved)
+		frameGraph_.addPass("edge mask")
 			.read(prepassDepth)
 			.read(prepassNormal)
 			.read(prepassId)
+			.write(edgeMask)
+			.execute([this, edgeMask](eos::render::PassContext& context) { renderEdgeMask(context, edgeMask); });
+		frameGraph_.addPass("edges")
+			.read(hdrResolved)
+			.read(edgeMask)
 			.write(hdrResolved)
 			.execute([this, hdrResolved](eos::render::PassContext& context) { renderEdges(context, hdrResolved); });
 	}
@@ -3019,13 +3180,15 @@ Result<void> Renderer::render(
 	if (auto result = ensureHdrBindGroup(frameGraph_.textureView(hdrResolved)); !result)
 		return result;
 	if (edgesActive) {
-		if (auto result = ensureEdgeBindGroup(
+		if (auto result = ensureEdgeMaskBindGroup(
 				frameGraph_.textureView(prepassDepth),
 				frameGraph_.textureView(prepassNormal),
 				frameGraph_.textureView(prepassId));
 			!result) {
 			return result;
 		}
+		if (auto result = ensureEdgeBindGroup(frameGraph_.textureView(edgeMask)); !result)
+			return result;
 	}
 
 	wgpu::CommandEncoder encoder = device_.CreateCommandEncoder();
@@ -3194,6 +3357,36 @@ void Renderer::renderForward(
 	pass.End();
 }
 
+void Renderer::renderEdgeMask(eos::render::PassContext& context, eos::render::TextureHandle target) {
+	wgpu::RenderPassColorAttachment colorAttachment{};
+	colorAttachment.view = context.view(target);
+	colorAttachment.loadOp = wgpu::LoadOp::Clear;
+	colorAttachment.storeOp = wgpu::StoreOp::Store;
+	colorAttachment.clearValue = {0.0, 0.0, 0.0, 0.0};
+
+	wgpu::RenderPassDescriptor descriptor{};
+	descriptor.label = "edge mask";
+	descriptor.colorAttachmentCount = 1;
+	descriptor.colorAttachments = &colorAttachment;
+
+	const wgpu::RenderPipeline pipeline =
+		preparedEdgeMask_ ? pipelines_.get(preparedEdgeMask_.pipelineId) : wgpu::RenderPipeline{};
+	if (!pipeline || !edgeMaskBindGroup_) {
+		++stats_.passes;
+		return;
+	}
+	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
+	pass.SetPipeline(pipeline);
+	pass.SetBindGroup(0, edgeMaskBindGroup_);
+	pass.Draw(3);
+	pass.End();
+
+	++stats_.passes;
+	++stats_.draws;
+	stats_.bindGroups += 1;
+	++stats_.pipelineBinds;
+}
+
 void Renderer::renderEdges(eos::render::PassContext& context, eos::render::TextureHandle target) {
 	wgpu::RenderPassColorAttachment colorAttachment{};
 	colorAttachment.view = context.view(target);
@@ -3237,18 +3430,47 @@ Result<void> Renderer::ensureEdgeGroupBuffer(uint32_t count) {
 		return makeError(buffer.error().message, buffer.error().code);
 	edgeGroupBuffer_ = *buffer;
 	edgeGroupCapacity_ = capacity;
-	// The bind group holds the old buffer handle.
+	// Both bind groups hold the old buffer handle.
 	edgeBindGroup_ = {};
+	edgeMaskBindGroup_ = {};
 	return {};
 }
 
-Result<void> Renderer::ensureEdgeBindGroup(
+Result<void> Renderer::ensureEdgeBindGroup(const wgpu::TextureView& mask) {
+	if (!mask)
+		return makeError("edge mask view is null", "eos.render");
+	if (edgeBindGroup_ && edgeMaskView_.Get() == mask.Get())
+		return {};
+	edgeMaskView_ = mask;
+
+	wgpu::BindGroupEntry entries[3]{};
+	entries[0].binding = 0;
+	entries[0].buffer = edgeParamsBuffer_;
+	entries[0].size = sizeof(EdgeParams);
+	entries[1].binding = 1;
+	entries[1].textureView = edgeMaskView_;
+	entries[2].binding = 2;
+	entries[2].buffer = edgeGroupBuffer_;
+	entries[2].size = wgpu::kWholeSize;
+
+	wgpu::BindGroupDescriptor descriptor{};
+	descriptor.label = "edge bind group";
+	descriptor.layout = edgeGroupLayout_;
+	descriptor.entryCount = 3;
+	descriptor.entries = entries;
+	edgeBindGroup_ = device_.CreateBindGroup(&descriptor);
+	if (!edgeBindGroup_)
+		return makeError("failed to create the edge bind group", "eos.render");
+	return {};
+}
+
+Result<void> Renderer::ensureEdgeMaskBindGroup(
 	const wgpu::TextureView& depth,
 	const wgpu::TextureView& normal,
 	const wgpu::TextureView& id) {
 	if (!depth || !normal || !id)
 		return makeError("edge pass input view is null", "eos.render");
-	if (edgeBindGroup_ && edgeDepthView_.Get() == depth.Get() && edgeNormalView_.Get() == normal.Get() &&
+	if (edgeMaskBindGroup_ && edgeDepthView_.Get() == depth.Get() && edgeNormalView_.Get() == normal.Get() &&
 		edgeIdView_.Get() == id.Get()) {
 		return {};
 	}
@@ -3272,13 +3494,13 @@ Result<void> Renderer::ensureEdgeBindGroup(
 	entries[4].size = wgpu::kWholeSize;
 
 	wgpu::BindGroupDescriptor descriptor{};
-	descriptor.label = "edge bind group";
-	descriptor.layout = edgeGroupLayout_;
+	descriptor.label = "edge mask bind group";
+	descriptor.layout = edgeMaskGroupLayout_;
 	descriptor.entryCount = 5;
 	descriptor.entries = entries;
-	edgeBindGroup_ = device_.CreateBindGroup(&descriptor);
-	if (!edgeBindGroup_)
-		return makeError("failed to create the edge bind group", "eos.render");
+	edgeMaskBindGroup_ = device_.CreateBindGroup(&descriptor);
+	if (!edgeMaskBindGroup_)
+		return makeError("failed to create the edge mask bind group", "eos.render");
 	return {};
 }
 
@@ -3479,6 +3701,7 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 			candidate.outlineEnableParameter.empty()
 				? (outlinePass != nullptr ? 1.0f : 0.0f)
 				: materialFloatParameter(candidate.parameters, description, candidate.outlineEnableParameter, 0.0f);
+		candidate.specializations = materialSpecializations(candidate.parameters, description, candidate.receiveShadow);
 
 		PendingMaterial entry;
 		entry.index = materialIndex;
@@ -3514,9 +3737,11 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 		if (!featureMask)
 			return makeError(featureMask.error().message, featureMask.error().code);
 		for (const eos::material::PassKind kind : requiredPasses(definition, instance)) {
-			if (auto result = validatePassRequirement(definition, kind, *featureMask, &mesh, item.mesh); !result)
+			const uint32_t passMask =
+				resolvePassFeatureMask(mesh.featureMask, instance.specializations, variantMaskFor(definition, kind));
+			if (auto result = validatePassRequirement(definition, kind, passMask, &mesh, item.mesh); !result)
 				return makeError(result.error().message, result.error().code);
-			const PassVariantKey key{kind, *featureMask};
+			const PassVariantKey key{kind, passMask};
 			if (requirementKeys[item.material].insert(key).second)
 				nextRequirements.push_back({item.material, key});
 		}
@@ -3630,16 +3855,26 @@ void Renderer::shutdown() {
 	edgeGroupCapacity_ = 0;
 	edgeGroupData_.clear();
 	edgeBindGroup_ = {};
+	edgeMaskBindGroup_ = {};
 	edgeGroupLayout_ = {};
+	edgeMaskGroupLayout_ = {};
 	edgePipelineLayout_ = {};
+	edgeMaskPipelineLayout_ = {};
 	edgeDepthView_ = {};
 	edgeNormalView_ = {};
 	edgeIdView_ = {};
+	edgeMaskView_ = {};
 	edgeVertexModules_.clear();
 	edgeFragmentModules_.clear();
+	edgeMaskVertexModules_.clear();
+	edgeMaskFragmentModules_.clear();
 	edgeLibrary_ = {};
+	edgeMaskLibrary_ = {};
 	edge_ = nullptr;
 	edgePass_ = nullptr;
+	edgeMask_ = nullptr;
+	edgeMaskPass_ = nullptr;
+	preparedEdgeMask_ = {};
 	requestedOutputFormats_.clear();
 	meshes_.clear();
 	materials_.clear();

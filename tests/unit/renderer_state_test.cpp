@@ -71,6 +71,21 @@ BOOST_AUTO_TEST_CASE(feature_mask_resolution_keeps_required_bits) {
 	BOOST_CHECK_EQUAL(eos::render::featureMaskLabel(skinning | morph), "skinning | morph");
 }
 
+BOOST_AUTO_TEST_CASE(per_pass_masks_keep_specializations_forward_only) {
+	using eos::material::Feature;
+	using eos::material::featureBit;
+	const uint32_t skinning = featureBit(Feature::Skinning);
+	const uint32_t alphaMask = featureBit(Feature::AlphaMask);
+	const uint32_t shadowReceive = featureBit(Feature::ShadowReceive);
+
+	BOOST_CHECK_EQUAL(eos::render::resolvePassFeatureMask(0, alphaMask, alphaMask), alphaMask);
+	BOOST_CHECK_EQUAL(eos::render::resolvePassFeatureMask(0, alphaMask, 0), 0u);
+	BOOST_CHECK_EQUAL(eos::render::resolvePassFeatureMask(skinning, alphaMask | shadowReceive, skinning), skinning);
+	BOOST_CHECK_EQUAL(
+		eos::render::resolvePassFeatureMask(skinning, alphaMask | shadowReceive, skinning | alphaMask | shadowReceive),
+		skinning | alphaMask | shadowReceive);
+}
+
 BOOST_AUTO_TEST_CASE(joints_and_weights_are_a_pair) {
 	BOOST_CHECK(eos::render::validateMeshDeformationAttributes(false, false));
 	BOOST_CHECK(eos::render::validateMeshDeformationAttributes(true, true));

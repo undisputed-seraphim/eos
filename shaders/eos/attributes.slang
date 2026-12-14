@@ -58,6 +58,14 @@ struct eosVariants {
     string value;
 };
 
+// Widen one pass beyond the default axes (deformation for non-forward passes).
+// The value is a comma-separated axis list.
+[__AttributeUsage(_AttributeTargets.Var)]
+struct eosPassVariants {
+    string pass;
+    string axes;
+};
+
 // Legacy entry-point render-state attributes, used by hand-written packs and
 // the engine-owned output/prepass/shadow packs.
 [__AttributeUsage(_AttributeTargets.Function)]

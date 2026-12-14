@@ -29,6 +29,19 @@ struct EdgeGroupHandle {
 	return handle.generation == generations[handle.index - 1] ? handle.index : 0;
 }
 
+// Applies a per-renderable queue/priority override as a shift of the forward
+// base. This keeps authored per-pass offsets such as outline +450 and eyebrow
+// +500 instead of flattening every pass to the override.
+[[nodiscard]] constexpr uint32_t offsetOrderValue(uint32_t base, uint32_t passValue, uint32_t forwardValue) noexcept {
+	const int64_t shifted =
+		static_cast<int64_t>(base) + static_cast<int64_t>(passValue) - static_cast<int64_t>(forwardValue);
+	if (shifted < 0)
+		return 0;
+	if (shifted > static_cast<int64_t>(UINT32_MAX))
+		return UINT32_MAX;
+	return static_cast<uint32_t>(shifted);
+}
+
 // A renderable may override the material's queue/priority. UINT32_MAX means
 // "use the material value"; any other value is an explicit override.
 struct RenderableDesc {
@@ -67,8 +80,13 @@ struct RenderItem {
 	// UINT32_MAX keeps the material's authored stencil reference.
 	uint32_t stencilReference = UINT32_MAX;
 	// Filled by Renderer::prepare/resolvePreparedItems; callers leave them zero.
+	// featureMask is the forward-pass mask. requiredFeatureMask and
+	// specializationMask feed the per-pass mask resolver.
 	uint32_t featureMask = 0;
+	uint32_t requiredFeatureMask = 0;
+	uint32_t specializationMask = 0;
 	uint32_t forwardPipeline = UINT32_MAX;
+	bool drawable = true;
 };
 
 // Distance from the active camera to the world-space mesh-bounds centre. A
@@ -83,10 +101,10 @@ struct RenderItem {
 	return eos::math::length(origin - cameraPosition);
 }
 
-// Blend mode selects the opaque or transparent bucket. Queue and priority only
-// order within a bucket, so an opaque item at queue 3000 still draws before
-// every transparent item. Keeping the fields unpacked avoids artificial field
-// widths; the comparator supplies the direction for each pass.
+// Queue and priority order draws across the whole pass. Blend mode breaks ties
+// within an equal queue so opaque geometry stays ahead of transparent geometry.
+// Keeping the fields unpacked avoids artificial field widths; the comparator
+// supplies the direction for each pass.
 struct SortKey {
 	uint32_t queue = 0;
 	uint32_t priority = 0;
@@ -97,7 +115,8 @@ struct SortKey {
 };
 
 // Opaque order: queue, priority, pipeline, material, mesh, then front-to-back
-// depth. Lower queues sort first; higher priorities sort first.
+// depth. Lower queues sort first; higher priorities sort first. This is the
+// bucket-local order used before the final queue-first forward sort.
 [[nodiscard]] constexpr bool opaqueLess(const SortKey& a, const SortKey& b) noexcept {
 	if (a.queue != b.queue)
 		return a.queue < b.queue;

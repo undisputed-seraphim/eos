@@ -11,6 +11,7 @@ namespace {
 using eos::Entity;
 using eos::render::ForwardSortKey;
 using eos::render::forwardSortLess;
+using eos::render::offsetOrderValue;
 using eos::render::opaqueLess;
 using eos::render::SortKey;
 using eos::render::transparentLess;
@@ -213,6 +214,28 @@ BOOST_AUTO_TEST_CASE(forward_sort_keeps_item_queues_and_interleaves_outlines) {
 
 	// Opaque stays ahead of transparent at the same queue.
 	BOOST_CHECK(forwardSortLess(key(3000, 0, 10.0f, 1, 0, false), key(3000, 0, 20.0f, 2, 0, true)));
+}
+
+BOOST_AUTO_TEST_CASE(pass_offsets_survive_renderable_queue_overrides) {
+	const auto key = [](uint32_t queue, uint32_t priority, uint32_t item, uint32_t pass, bool transparent) {
+		return ForwardSortKey{queue, priority, 10.0f, item, pass, transparent};
+	};
+
+	// Override 2000 on both objects. The eyebrow pass keeps its +500 offset, so
+	// it still draws after the overridden hair forward pass at 2100.
+	const uint32_t hair = offsetOrderValue(2100, 2000, 2000);
+	const uint32_t eyebrow = offsetOrderValue(2000, 2500, 2000);
+	BOOST_CHECK_EQUAL(hair, 2100u);
+	BOOST_CHECK_EQUAL(eyebrow, 2500u);
+	BOOST_CHECK(offsetOrderValue(2000, 2450, 2000) == 2450u);
+	BOOST_CHECK(forwardSortLess(key(hair, 0, 1, 0, true), key(eyebrow, 0, 2, 1, false)));
+
+	// Priority overrides shift by the same per-pass delta.
+	BOOST_CHECK_EQUAL(offsetOrderValue(5, 7, 2), 10u);
+	BOOST_CHECK_EQUAL(offsetOrderValue(0, 0, 5), 0u);
+
+	// Queue order is global; blend mode only breaks ties.
+	BOOST_CHECK(forwardSortLess(key(2000, 0, 1, 0, false), key(3000, 0, 2, 0, true)));
 }
 
 BOOST_AUTO_TEST_CASE(scene_builds_visible_items) {

@@ -41,7 +41,9 @@ struct Options {
 	bool outlineWorld = false;
 	bool outlineScreen = false;
 	bool outlineLit = false;
+	bool blendOutline = false;
 	bool edges = false;
+	bool edgesWide = false;
 	bool eyebrow = false;
 	bool eyebrowDeepOccluder = false;
 	bool measureOutline = false;
@@ -104,6 +106,11 @@ bool parseArgs(int argc, char** argv, Options& options) {
 			options.outlineLit = true;
 		} else if (arg == "--edges") {
 			options.edges = true;
+		} else if (arg == "--edges-wide") {
+			options.edges = true;
+			options.edgesWide = true;
+		} else if (arg == "--blend-outline") {
+			options.blendOutline = true;
 		} else if (arg == "--eyebrow") {
 			options.eyebrow = true;
 		} else if (arg == "--eyebrow-deep-occluder") {
@@ -219,7 +226,8 @@ int main(int argc, char** argv) {
 			"usage: eos_lit_cube_headless [--output FILE] [--width N] [--height N] "
 			"[--variant N] [--tonemap N] [--gain F] [--multi-material] "
 			"[--multi-definition] [--mtoon-cards] [--mtoon-normalized] [--shadows] "
-			"[--shadows-low] [--outline-world] [--outline-screen] [--outline-lit] [--edges] [--eyebrow] "
+			"[--shadows-low] [--outline-world] [--outline-screen] [--outline-lit] [--blend-outline] [--edges] "
+			"[--eyebrow] "
 			"[--eyebrow-deep-occluder] [--measure-outline] "
 			"[--illuminance F] [--ambient-fraction F] [--reload-material-path FILE]\n");
 		return 2;
@@ -256,6 +264,7 @@ int main(int argc, char** argv) {
 	config.prepassJson = assets.prepassJson;
 	config.shadowJson = assets.shadowJson;
 	config.edgeJson = assets.edgeJson;
+	config.edgeMaskJson = assets.edgeMaskJson;
 	if (auto result = renderer.initialize(context, config); !result) {
 		std::fprintf(stderr, "renderer init failed: %s\n", result.error().message.c_str());
 		return 1;
@@ -385,6 +394,41 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 		eos::samples::configureOutlineScene(scene, sphereMesh->index, material->index, options.outlineScreen);
+	} else if (options.blendOutline) {
+		auto sphere = eos::samples::makeSphereMesh();
+		auto sphereMesh = eos::samples::addSampleMesh(renderer, sphere);
+		if (!sphereMesh) {
+			std::fprintf(stderr, "blend outline mesh setup failed: %s\n", sphereMesh.error().message.c_str());
+			return 1;
+		}
+		const uint8_t translucent[4] = {230, 160, 200, 150};
+		const eos::render::TextureLevelView level{translucent, 1, 1};
+		const eos::render::MaterialTexture texture{
+			"albedoTex", std::span<const eos::render::TextureLevelView>(&level, 1), true};
+		const auto make = [&](bool zWrite) -> eos::Result<eos::render::MaterialHandle> {
+			eos::samples::ToonSettings settings;
+			settings.shadeColor = {0.16f, 0.07f, 0.10f, 1.0f};
+			settings.outlineColor = {0.02f, 0.02f, 0.02f, 1.0f};
+			settings.outlineWidth = 0.018f;
+			settings.outlineWidthMode = 1.0f;
+			auto parameters = eos::samples::toonParameters(settings);
+			eos::render::MaterialDesc description;
+			description.definition = "lit_pbcel";
+			description.baseColor = {0.86f, 0.48f, 0.32f, 1.0f};
+			description.parameters = parameters.span();
+			description.textures = std::span<const eos::render::MaterialTexture>(&texture, 1);
+			description.overrideBlend = true;
+			description.blend = eos::material::BlendMode::Alpha;
+			description.transparentWithZWrite = zWrite;
+			return renderer.addMaterial(description);
+		};
+		auto blended = make(false);
+		auto zWrite = make(true);
+		if (!blended || !zWrite) {
+			std::fprintf(stderr, "blend outline material setup failed\n");
+			return 1;
+		}
+		eos::samples::configureBlendOutlineScene(scene, sphereMesh->index, blended->index, zWrite->index);
 	} else if (options.outlineLit) {
 		auto sphere = eos::samples::makeSphereMesh();
 		auto sphereMesh = eos::samples::addSampleMesh(renderer, sphere);
@@ -437,14 +481,15 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "edge group setup failed\n");
 			return 1;
 		}
+		const float edgeWidth = options.edgesWide ? 0.02f : 0.0078125f;
 		if (auto result = renderer.configureEdgeGroup(
-				*first, {.color = {0.95f, 0.20f, 0.12f, 1.0f}, .width = 0.0078125f, .threshold = 0.015f});
+				*first, {.color = {0.95f, 0.20f, 0.12f, 1.0f}, .width = edgeWidth, .threshold = 0.015f});
 			!result) {
 			std::fprintf(stderr, "edge group setup failed: %s\n", result.error().message.c_str());
 			return 1;
 		}
 		if (auto result = renderer.configureEdgeGroup(
-				*second, {.color = {0.10f, 0.75f, 0.95f, 1.0f}, .width = 0.0078125f, .threshold = 0.015f});
+				*second, {.color = {0.10f, 0.75f, 0.95f, 1.0f}, .width = edgeWidth, .threshold = 0.015f});
 			!result) {
 			std::fprintf(stderr, "edge group setup failed: %s\n", result.error().message.c_str());
 			return 1;

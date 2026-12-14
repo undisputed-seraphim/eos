@@ -236,6 +236,7 @@ BOOST_AUTO_TEST_CASE(parses_multiple_materials_in_one_pack) {
       "passes": [{
         "name": "prepass",
         "kind": "prepass",
+        "variantMask": 12,
         "variants": [{
           "key": 12,
           "vertexEntry": "vsPrepass",
