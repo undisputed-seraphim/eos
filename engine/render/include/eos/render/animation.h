@@ -55,6 +55,12 @@ struct AnimationSample {
 	uint32_t weightCount = 0;
 };
 
+struct AnimationBasePose {
+	eos::math::Vec3f translation{0.0f, 0.0f, 0.0f};
+	eos::math::Quat rotation = eos::math::Quat::identity();
+	eos::math::Vec3f scale{1.0f, 1.0f, 1.0f};
+};
+
 // Minimal looping-capable player: one clip, a time cursor and per-channel
 // samples. No blending or state machine.
 class AnimationPlayer {
@@ -72,6 +78,11 @@ public:
 	[[nodiscard]] std::span<const AnimationSample> sample();
 	[[nodiscard]] std::span<const float> weights() const noexcept { return weights_; }
 
+	// Captures the authored local TRS once. apply() starts from this pose rather
+	// than from the previous animated frame.
+	void bind(Scene& scene, std::span<const Entity> nodes);
+	[[nodiscard]] bool bound() const noexcept { return bound_; }
+
 	// Applies sampled TRS channels to scene entities by node index. Weight
 	// channels are available through weights() for the caller to upload.
 	void apply(Scene& scene, std::span<const Entity> nodes);
@@ -83,6 +94,8 @@ private:
 	bool looping_ = true;
 	std::vector<AnimationSample> samples_;
 	std::vector<float> weights_;
+	std::vector<AnimationBasePose> basePose_;
+	bool bound_ = false;
 };
 
 } // namespace eos::render

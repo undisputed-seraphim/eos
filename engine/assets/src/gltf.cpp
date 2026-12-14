@@ -505,6 +505,18 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 					sampler.values.size()) {
 				return makeError("failed to read animation sampler values", "eos.assets");
 			}
+			if (sampler.interpolation == AnimationInterpolation::CubicSpline) {
+				const size_t keys = sampler.times.size();
+				if (keys == 0 || sampler.values.size() != keys * 3 * sampler.components)
+					return makeError("glTF cubic animation sampler has an invalid value count", "eos.assets");
+				std::vector<float> values(keys * sampler.components);
+				for (size_t key = 0; key < keys; ++key)
+					for (uint32_t component = 0; component < sampler.components; ++component)
+						values[key * sampler.components + component] =
+							sampler.values[(key * 3 + 1) * sampler.components + component];
+				sampler.values = std::move(values);
+				sampler.interpolation = AnimationInterpolation::Linear;
+			}
 			if (!sampler.times.empty())
 				animation.duration = std::max(animation.duration, sampler.times.back());
 		}
@@ -700,9 +712,7 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 					else if (attribute.type == cgltf_attribute_type_tangent)
 						targetTangents = attribute.data;
 				}
-				if (targetPositions == nullptr)
-					continue;
-				if (targetPositions->count != positions->count)
+				if (targetPositions != nullptr && targetPositions->count != positions->count)
 					return makeError("glTF morph target vertex count does not match the primitive", "eos.assets");
 				const auto unpack = [&](const cgltf_accessor& accessor, std::vector<float>& out) {
 					out.resize(static_cast<size_t>(accessor.count) * 3);
@@ -710,15 +720,19 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 						return false;
 					return true;
 				};
-				std::vector<float> positionDeltas;
-				if (!unpack(*targetPositions, positionDeltas))
+				std::vector<float> positionDeltas(static_cast<size_t>(positions->count) * 3, 0.0f);
+				if (targetPositions != nullptr && !unpack(*targetPositions, positionDeltas))
 					return makeError("failed to read morph position deltas", "eos.assets");
 				std::vector<float> normalDeltas;
-				if (targetNormals != nullptr && !unpack(*targetNormals, normalDeltas))
-					return makeError("failed to read morph normal deltas", "eos.assets");
+				if (targetNormals != nullptr &&
+					(targetNormals->count != positions->count || !unpack(*targetNormals, normalDeltas))) {
+					return makeError("glTF morph normal target is invalid", "eos.assets");
+				}
 				std::vector<float> tangentDeltas;
-				if (targetTangents != nullptr && !unpack(*targetTangents, tangentDeltas))
-					return makeError("failed to read morph tangent deltas", "eos.assets");
+				if (targetTangents != nullptr &&
+					(targetTangents->count != positions->count || !unpack(*targetTangents, tangentDeltas))) {
+					return makeError("glTF morph tangent target is invalid", "eos.assets");
+				}
 				MorphTarget morph;
 				morph.positions.resize(positions->count);
 				if (targetNormals != nullptr)

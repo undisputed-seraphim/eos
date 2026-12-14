@@ -441,6 +441,7 @@ private:
 		uint32_t morphVertexCount = 0;
 		uint32_t morphTargetCount = 0;
 		std::vector<float> morphWeights;
+		uint32_t maxJointIndex = 0;
 	};
 
 	struct TextureResource {

@@ -10,7 +10,7 @@ struct AlphaOnlyParams {
 };
 
 #define EOS_ALPHA_ONLY_ATTRIBUTES                                                                                      \
-    [eosMaterial("AlphaOnlyMaterial")] [eosPass("main", "forward")] [eosVariants("alphaMask")] [eosShadow(0, 0, 0)]
+    [eosMaterial("AlphaOnlyMaterial")] [eosPass("main", "forward")] [eosVariants("alphaMask")] [eosShadow(1, 1, 1)]
 
 EOS_ALPHA_ONLY_ATTRIBUTES [[vk::binding(0, 2)]] ConstantBuffer<AlphaOnlyParams> params;
 // Shared fallback prepass resources.

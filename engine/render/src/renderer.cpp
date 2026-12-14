@@ -1398,7 +1398,12 @@ Result<void> Renderer::ensureMorphBuffer(uint32_t count) {
 	const uint32_t required = std::max(1u, count);
 	if (required <= morphCapacity_ && morphBuffer_)
 		return {};
-	const uint32_t capacity = std::max(required, morphCapacity_ * 2);
+	const uint64_t maxBytes = capabilities_.maxStorageBufferBindingSize;
+	const uint64_t maxEntries = maxBytes / sizeof(MorphDeltaVertex);
+	if (required > maxEntries)
+		return makeError("morph delta data exceeds the storage buffer binding limit", "eos.render");
+	const uint32_t capacity = static_cast<uint32_t>(
+		std::min<uint64_t>(static_cast<uint64_t>(std::max(required, morphCapacity_ * 2)), maxEntries));
 	wgpu::BufferDescriptor descriptor{};
 	descriptor.label = "morph deltas";
 	descriptor.size = static_cast<uint64_t>(capacity) * sizeof(MorphDeltaVertex);
@@ -1544,8 +1549,12 @@ Result<MeshHandle> Renderer::addMesh(const MeshDesc& desc) {
 
 	Mesh mesh;
 	mesh.name = std::string(desc.name);
-	if (!desc.joints.empty() && !desc.weights.empty())
+	if (!desc.joints.empty() && !desc.weights.empty()) {
 		mesh.featureMask |= eos::material::featureBit(eos::material::Feature::Skinning);
+		for (const std::array<uint16_t, 4>& joint : desc.joints)
+			for (const uint16_t index : joint)
+				mesh.maxJointIndex = std::max(mesh.maxJointIndex, static_cast<uint32_t>(index));
+	}
 	if (!desc.morphTargets.empty())
 		mesh.featureMask |= eos::material::featureBit(eos::material::Feature::Morph);
 	const auto createStream = [&](uint32_t stream, const void* data, size_t bytes, uint32_t stride) -> Result<void> {
@@ -1639,7 +1648,12 @@ Result<MeshHandle> Renderer::addMesh(const MeshDesc& desc) {
 		mesh.morphWeights.assign(mesh.morphTargetCount, 0.0f);
 		const size_t copyCount = std::min(mesh.morphWeights.size(), desc.morphWeights.size());
 		std::copy_n(desc.morphWeights.begin(), copyCount, mesh.morphWeights.begin());
-		morphData_.resize(morphData_.size() + static_cast<size_t>(mesh.morphTargetCount) * vertexCount);
+		const size_t added = static_cast<size_t>(mesh.morphTargetCount) * vertexCount;
+		const uint64_t requiredBytes = static_cast<uint64_t>(morphData_.size() + added) * sizeof(MorphDeltaVertex);
+		if (requiredBytes > capabilities_.maxStorageBufferBindingSize)
+			return makeError("mesh morph deltas exceed the storage buffer binding limit", "eos.render");
+		const size_t previousSize = morphData_.size();
+		morphData_.resize(previousSize + added);
 		for (size_t target = 0; target < desc.morphTargets.size(); ++target) {
 			const MorphTargetDesc& source = desc.morphTargets[target];
 			for (size_t vertex = 0; vertex < vertexCount; ++vertex) {
@@ -3024,7 +3038,7 @@ void Renderer::sortRenderItems(std::span<const RenderItem> items, const Camera& 
 	transparentItems.reserve(items.size());
 	for (size_t index = 0; index < items.size(); ++index) {
 		const RenderItem& item = items[index];
-		if (item.material >= materials_.size() || item.mesh >= meshes_.size())
+		if (!item.drawable || item.material >= materials_.size() || item.mesh >= meshes_.size())
 			continue;
 		const MaterialInstance& material = materials_[item.material];
 		const Mesh& mesh = meshes_[item.mesh];
@@ -3071,7 +3085,7 @@ void Renderer::buildBatches(const Camera& camera) {
 	forwardDraws_.clear();
 	shadowBatches_.clear();
 
-	const auto addBatches = [&](std::vector<Batch>& out, const auto& eligible) {
+	const auto addBatches = [&](std::vector<Batch>& out, eos::material::PassKind kind, const auto& eligible) {
 		bool haveLast = false;
 		uint32_t lastMesh = UINT32_MAX;
 		uint32_t lastMaterial = UINT32_MAX;
@@ -3084,28 +3098,34 @@ void Renderer::buildBatches(const Camera& camera) {
 				continue;
 			}
 			const MaterialInstance& material = materials_[item.material];
-			if (!eligible(material)) {
+			if (!item.drawable || !eligible(material)) {
 				haveLast = false;
 				continue;
 			}
+			const MaterialDefinition& definition = definitions_[material.definition];
+			const uint32_t mask = resolvePassFeatureMask(
+				item.requiredFeatureMask, item.specializationMask, variantMaskFor(definition, kind));
 			const uint32_t stencilReference = resolvedStencilReference(item);
-			if (haveLast && lastMesh == item.mesh && lastMaterial == item.material && lastMask == item.featureMask &&
+			if (haveLast && lastMesh == item.mesh && lastMaterial == item.material && lastMask == mask &&
 				lastStencil == stencilReference) {
 				++out.back().instanceCount;
 			} else {
-				out.push_back(
-					{item.mesh, item.material, static_cast<uint32_t>(index), 1, item.featureMask, stencilReference});
+				out.push_back({item.mesh, item.material, static_cast<uint32_t>(index), 1, mask, stencilReference});
 				haveLast = true;
 				lastMesh = item.mesh;
 				lastMaterial = item.material;
-				lastMask = item.featureMask;
+				lastMask = mask;
 				lastStencil = stencilReference;
 			}
 		}
 	};
 
-	addBatches(prepassBatches_, [](const MaterialInstance& material) { return prepassEligible(material); });
-	addBatches(shadowBatches_, [](const MaterialInstance& material) { return material.castShadow; });
+	addBatches(prepassBatches_, eos::material::PassKind::Prepass, [](const MaterialInstance& material) {
+		return prepassEligible(material);
+	});
+	addBatches(shadowBatches_, eos::material::PassKind::Shadow, [](const MaterialInstance& material) {
+		return material.castShadow;
+	});
 
 	const auto sortState = [this](const MaterialInstance& material, eos::material::PassKind kind, bool transparentDraw)
 		-> const eos::material::RenderState& {
@@ -3230,7 +3250,7 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 	std::vector<eos::math::AABB> casterBounds;
 	casterBounds.reserve(renderItems_.size());
 	for (const RenderItem& item : renderItems_) {
-		if (item.material >= materials_.size() || !materials_[item.material].castShadow)
+		if (!item.drawable || item.material >= materials_.size() || !materials_[item.material].castShadow)
 			continue;
 		if (item.mesh >= meshes_.size())
 			continue;
@@ -3337,7 +3357,9 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 		const bool meshSkinned =
 			item.mesh < meshes_.size() &&
 			(meshes_[item.mesh].featureMask & eos::material::featureBit(eos::material::Feature::Skinning)) != 0;
-		const bool skinned = meshSkinned && skin != 0 && !skins_[skin - 1].palette.empty();
+		const bool paletteUsable = skin != 0 && !skins_[skin - 1].palette.empty() &&
+								   meshes_[item.mesh].maxJointIndex < skins_[skin - 1].palette.size();
+		const bool skinned = meshSkinned && paletteUsable;
 		// Joint palettes already contain the full scene transform, matching the
 		// glTF rule that a skinned node's own transform is ignored.
 		object.model = skinned ? eos::math::Mat4f::identity() : item.transform;
@@ -4193,6 +4215,7 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 		material.hasOutline = entry.instance.hasOutline;
 		material.outlineEnableParameter = std::move(entry.instance.outlineEnableParameter);
 		material.outlineWidth = entry.instance.outlineWidth;
+		material.specializations = entry.instance.specializations;
 		material.parameters = std::move(entry.instance.parameters);
 		material.bindGroup = entry.bindGroup;
 		material.prepassBindGroup = entry.prepassBindGroup;

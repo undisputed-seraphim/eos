@@ -100,12 +100,23 @@ DeformedVertex deformVertex(
     if (weightSum > 1.0e-8)
         weights /= weightSum;
     const uint offset = objectForInstance(instance).skinOffset;
+    DeformedVertex out;
+    if (offset == 0) {
+        // No usable palette: morphs already ran, so keep the bind pose rather
+        // than reading another character's matrices.
+        out.position = position;
+        out.normal = normal;
+        out.tangent = tangent;
+        out.outlineNormal = outlineNormal;
+        out.uv0 = uv0;
+        out.uv1 = uv1;
+        return out;
+    }
     const float4x4 skin = jointMatrices[offset + joints.x] * weights.x +
                           jointMatrices[offset + joints.y] * weights.y +
                           jointMatrices[offset + joints.z] * weights.z +
                           jointMatrices[offset + joints.w] * weights.w;
 
-    DeformedVertex out;
     out.position = mul(skin, float4(position, 1.0)).xyz;
     out.normal = mul(skin, float4(normal, 0.0)).xyz;
     out.tangent = float4(mul(skin, float4(tangent.xyz, 0.0)).xyz, tangent.w);

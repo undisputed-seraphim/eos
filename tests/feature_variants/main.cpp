@@ -78,8 +78,11 @@ bool decode(const std::vector<uint8_t>& png, std::vector<uint8_t>& pixels) {
 	return true;
 }
 
-eos::Result<eos::render::MeshHandle>
-makeSkinnedQuad(eos::render::Renderer& renderer, const eos::samples::MeshData& quad) {
+eos::Result<eos::render::MeshHandle> makeSkinnedQuad(
+	eos::render::Renderer& renderer,
+	const eos::samples::MeshData& quad,
+	uint16_t joint = 0,
+	bool withMorph = false) {
 	std::vector<eos::math::Vec3f> positions;
 	std::vector<eos::math::Vec3f> normals;
 	std::vector<eos::math::Vec4f> tangents;
@@ -97,7 +100,7 @@ makeSkinnedQuad(eos::render::Renderer& renderer, const eos::samples::MeshData& q
 		normals.push_back(vertex.normal);
 		tangents.push_back(vertex.tangent);
 		uvs.push_back(vertex.uv);
-		joints.push_back({0, 0, 0, 0});
+		joints.push_back({joint, 0, 0, 0});
 		weights.push_back({65535, 0, 0, 0});
 	}
 	eos::render::MeshDesc desc;
@@ -105,10 +108,14 @@ makeSkinnedQuad(eos::render::Renderer& renderer, const eos::samples::MeshData& q
 	desc.normals = normals;
 	desc.tangents = tangents;
 	desc.uvs = uvs;
+	const std::vector<eos::math::Vec3f> offsets(positions.size(), eos::math::Vec3f{0.5f, 0.0f, 0.0f});
+	const std::array<eos::render::MorphTargetDesc, 1> morphTargets = {{{offsets, {}, {}}}};
 	desc.joints = joints;
 	desc.weights = weights;
+	if (withMorph)
+		desc.morphTargets = morphTargets;
 	desc.indices = quad.indices;
-	desc.name = "skinned_quad";
+	desc.name = withMorph ? "deform_quad" : "skinned_quad";
 	return renderer.addMesh(desc);
 }
 
@@ -459,6 +466,14 @@ int main() {
 		std::fprintf(stderr, "alpha-only render failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
+	if (renderer.stats().prepassInstances != 1 || renderer.stats().shadowInstances != 4) {
+		std::fprintf(
+			stderr,
+			"alpha-only depth passes used the wrong mask: prepass=%u shadow=%u\n",
+			renderer.stats().prepassInstances,
+			renderer.stats().shadowInstances);
+		return 1;
+	}
 
 	// render() skips one unsupported pair and still draws the valid item.
 	eos::render::Scene mixedScene;
@@ -474,8 +489,14 @@ int main() {
 		std::fprintf(stderr, "mixed valid/invalid render failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
-	if (renderer.stats().forwardDraws != 1) {
-		std::fprintf(stderr, "mixed render drew %u forward passes, expected 1\n", renderer.stats().forwardDraws);
+	if (renderer.stats().forwardDraws != 1 || renderer.stats().prepassInstances != 1 ||
+		renderer.stats().shadowInstances != 4) {
+		std::fprintf(
+			stderr,
+			"rejected mixed item leaked into a pass: forward=%u prepass=%u shadow=%u\n",
+			renderer.stats().forwardDraws,
+			renderer.stats().prepassInstances,
+			renderer.stats().shadowInstances);
 		return 1;
 	}
 
@@ -629,6 +650,139 @@ int main() {
 				side.r,
 				side.g,
 				side.b);
+			return 1;
+		}
+	}
+
+	// One mesh with both morph and skin: morph +X then joint-1 rotation +90
+	// puts the quad above the origin. Reversing the order would put it to the
+	// right instead.
+	{
+		auto deformMesh = makeSkinnedQuad(renderer, quad, 1, true);
+		if (!deformMesh) {
+			std::fprintf(stderr, "deform mesh failed: %s\n", deformMesh.error().message.c_str());
+			return 1;
+		}
+		auto deformSkin = renderer.createSkin();
+		if (!deformSkin) {
+			std::fprintf(stderr, "deform skin failed\n");
+			return 1;
+		}
+		const std::array<eos::math::Mat4f, 2> deformPalette = {
+			eos::math::Mat4f::identity(),
+			eos::math::rotationMatrix(eos::math::fromAxisAngle({0.0f, 0.0f, 1.0f}, eos::math::radians(90.0f)))};
+		if (auto result = renderer.setSkinPalette(*deformSkin, deformPalette); !result) {
+			std::fprintf(stderr, "deform palette failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		const std::array<float, 1> weights = {1.0f};
+		eos::render::Scene deformScene;
+		deformScene.camera = scene.camera;
+		deformScene.lights = scene.lights;
+		const eos::render::Entity entity = deformScene.create();
+		deformScene.renderables().add(
+			entity,
+			{.mesh = deformMesh->index, .material = materialIndex, .skin = *deformSkin, .morphWeights = weights});
+		if (auto result = renderer.prepare(deformScene, kColorFormat); !result) {
+			std::fprintf(stderr, "deform scene prepare failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer)) {
+			std::fprintf(stderr, "deform scene did not become ready\n");
+			return 1;
+		}
+		if (auto result = renderer.render(deformScene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+			std::fprintf(stderr, "deform scene render failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!capture(context, target, png) || !decode(png, pixels)) {
+			std::fprintf(stderr, "deform scene readback failed\n");
+			return 1;
+		}
+		const Pixel above = sample(pixels, kWidth, kHeight, 128, 64);
+		const Pixel side = sample(pixels, kWidth, kHeight, 200, 128);
+		if (above.r < 150 || side.r > 100) {
+			std::fprintf(
+				stderr,
+				"morph/skin order mismatch: above=(%u,%u,%u) side=(%u,%u,%u)\n",
+				above.r,
+				above.g,
+				above.b,
+				side.r,
+				side.g,
+				side.b);
+			return 1;
+		}
+	}
+
+	// Missing, stale and too-short palettes must fall back to the bind pose
+	// without reading another character's matrices.
+	{
+		auto jointOneMesh = makeSkinnedQuad(renderer, quad, 1);
+		if (!jointOneMesh) {
+			std::fprintf(stderr, "joint-one mesh failed: %s\n", jointOneMesh.error().message.c_str());
+			return 1;
+		}
+		auto liveSkin = renderer.createSkin();
+		auto destroyedSkin = renderer.createSkin();
+		auto shortSkin = renderer.createSkin();
+		if (!liveSkin || !destroyedSkin || !shortSkin) {
+			std::fprintf(stderr, "palette allocation failed\n");
+			return 1;
+		}
+		const std::array<eos::math::Mat4f, 2> livePalette = {
+			eos::math::translationMatrix({-0.7f, 0.0f, 0.0f}), eos::math::translationMatrix({-0.7f, 0.0f, 0.0f})};
+		const std::array<eos::math::Mat4f, 1> shortPalette = {eos::math::translationMatrix({0.7f, 0.0f, 0.0f})};
+		if (auto result = renderer.setSkinPalette(*liveSkin, livePalette); !result) {
+			std::fprintf(stderr, "live palette failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (auto result = renderer.setSkinPalette(*shortSkin, shortPalette); !result) {
+			std::fprintf(stderr, "short palette failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (auto result = renderer.destroySkin(*destroyedSkin); !result) {
+			std::fprintf(stderr, "skin destroy failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		eos::render::Scene paletteScene;
+		paletteScene.camera = scene.camera;
+		paletteScene.lights = scene.lights;
+		const auto addPaletteQuad = [&](uint32_t mesh, eos::render::SkinHandle skin) {
+			const eos::render::Entity entity = paletteScene.create();
+			paletteScene.renderables().add(entity, {.mesh = mesh, .material = materialIndex, .skin = skin});
+		};
+		addPaletteQuad(skinnedMesh->index, *liveSkin);
+		addPaletteQuad(jointOneMesh->index, *destroyedSkin);
+		addPaletteQuad(jointOneMesh->index, *shortSkin);
+		if (auto result = renderer.prepare(paletteScene, kColorFormat); !result) {
+			std::fprintf(stderr, "palette scene prepare failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer)) {
+			std::fprintf(stderr, "palette scene did not become ready\n");
+			return 1;
+		}
+		if (auto result = renderer.render(paletteScene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+			std::fprintf(stderr, "palette scene render failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!capture(context, target, png) || !decode(png, pixels)) {
+			std::fprintf(stderr, "palette scene readback failed\n");
+			return 1;
+		}
+		const Pixel shifted = sample(pixels, kWidth, kHeight, 56, 128);
+		const Pixel fallback = sample(pixels, kWidth, kHeight, 128, 128);
+		if (shifted.r < 150 || fallback.r < 150) {
+			std::fprintf(
+				stderr,
+				"skin fallback read the wrong palette: shifted=(%u,%u,%u) fallback=(%u,%u,%u)\n",
+				shifted.r,
+				shifted.g,
+				shifted.b,
+				fallback.r,
+				fallback.g,
+				fallback.b);
 			return 1;
 		}
 	}

@@ -73,6 +73,68 @@ BOOST_AUTO_TEST_CASE(samples_morph_weights_per_target) {
 	BOOST_CHECK_CLOSE(weights[1], 0.5f, 0.001f);
 }
 
+BOOST_AUTO_TEST_CASE(rotation_only_tracks_preserve_translation_and_scale) {
+	eos::render::Scene scene;
+	const eos::render::Entity node = scene.create();
+	const eos::math::Mat4f authored =
+		eos::math::compose({1.0f, 2.0f, 3.0f}, eos::math::Quat::identity(), {2.0f, 2.0f, 2.0f});
+	scene.transforms().setLocal(node, authored);
+
+	eos::render::AnimationClip clip;
+	eos::render::AnimationSampler sampler;
+	sampler.times = {0.0f, 1.0f};
+	const eos::math::Quat turn = eos::math::fromAxisAngle({0.0f, 0.0f, 1.0f}, eos::math::radians(90.0f));
+	sampler.values = {0.0f, 0.0f, 0.0f, 1.0f, turn.x, turn.y, turn.z, turn.w};
+	sampler.components = 4;
+	sampler.interpolation = eos::render::AnimationInterpolation::Step;
+	clip.samplers.push_back(std::move(sampler));
+	clip.channels.push_back({0, 0, eos::render::AnimationPath::Rotation});
+	clip.duration = 1.0f;
+
+	eos::render::AnimationPlayer player;
+	player.setClip(std::move(clip));
+	const std::array<eos::render::Entity, 1> nodes = {node};
+	player.bind(scene, nodes);
+	player.setTime(0.5f);
+	player.apply(scene, nodes);
+	const eos::math::Mat4f animated = scene.transforms().local(node);
+	BOOST_CHECK_CLOSE(animated(3, 0), 1.0f, 0.001f);
+	BOOST_CHECK_CLOSE(animated(3, 1), 2.0f, 0.001f);
+	BOOST_CHECK_CLOSE(animated(3, 2), 3.0f, 0.001f);
+	BOOST_CHECK_CLOSE(
+		eos::math::length(eos::math::Vec3f{animated(0, 0), animated(0, 1), animated(0, 2)}), 2.0f, 0.001f);
+	BOOST_CHECK_CLOSE(
+		eos::math::length(eos::math::Vec3f{animated(1, 0), animated(1, 1), animated(1, 2)}), 2.0f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(weights_only_tracks_do_not_touch_node_transforms) {
+	eos::render::Scene scene;
+	const eos::render::Entity node = scene.create();
+	scene.transforms().setLocal(node, eos::math::translationMatrix({4.0f, 5.0f, 6.0f}));
+
+	eos::render::AnimationClip clip;
+	eos::render::AnimationSampler sampler;
+	sampler.times = {0.0f, 1.0f};
+	sampler.values = {0.0f, 1.0f};
+	sampler.components = 1;
+	sampler.weightCount = 1;
+	clip.samplers.push_back(std::move(sampler));
+	clip.channels.push_back({0, 0, eos::render::AnimationPath::Weights});
+	clip.duration = 1.0f;
+
+	eos::render::AnimationPlayer player;
+	player.setClip(std::move(clip));
+	const std::array<eos::render::Entity, 1> nodes = {node};
+	player.bind(scene, nodes);
+	const uint64_t revision = scene.transforms().revision();
+	player.setTime(0.5f);
+	player.apply(scene, nodes);
+	BOOST_CHECK_EQUAL(scene.transforms().revision(), revision);
+	BOOST_CHECK_EQUAL(scene.transforms().local(node).data[3 * 4 + 1], 5.0f);
+	BOOST_REQUIRE_EQUAL(player.weights().size(), 1u);
+	BOOST_CHECK_CLOSE(player.weights()[0], 0.5f, 0.001f);
+}
+
 BOOST_AUTO_TEST_CASE(animation_triggers_skeleton_dirty_updates) {
 	eos::render::Scene scene;
 	const eos::render::Entity joint = scene.create();
