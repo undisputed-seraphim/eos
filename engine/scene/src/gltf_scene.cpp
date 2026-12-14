@@ -1,6 +1,9 @@
 #include "eos/scene/gltf_scene.h"
 
+#include "eos/core/log.h"
+
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <string>
 #include <vector>
@@ -9,6 +12,39 @@ namespace eos::scene {
 namespace {
 
 constexpr uint8_t kWhite[4] = {255, 255, 255, 255};
+
+[[nodiscard]] eos::math::Quat decomposeRotation(const eos::math::Mat4f& matrix) noexcept {
+	eos::math::Vec3f x{matrix(0, 0), matrix(0, 1), matrix(0, 2)};
+	eos::math::Vec3f y{matrix(1, 0), matrix(1, 1), matrix(1, 2)};
+	eos::math::Vec3f z{matrix(2, 0), matrix(2, 1), matrix(2, 2)};
+	const float sx = eos::math::length(x);
+	const float sy = eos::math::length(y);
+	const float sz = eos::math::length(z);
+	if (sx > 1.0e-8f)
+		x = x / sx;
+	if (sy > 1.0e-8f)
+		y = y / sy;
+	if (sz > 1.0e-8f)
+		z = z / sz;
+	if (eos::math::dot(eos::math::cross(x, y), z) < 0.0f)
+		x = x * -1.0f;
+	const float trace = x.x + y.y + z.z;
+	eos::math::Quat rotation;
+	if (trace > 0.0f) {
+		const float s = std::sqrt(trace + 1.0f) * 2.0f;
+		rotation = {(y.z - z.y) / s, (z.x - x.z) / s, (x.y - y.x) / s, 0.25f * s};
+	} else if (x.x > y.y && x.x > z.z) {
+		const float s = std::sqrt(1.0f + x.x - y.y - z.z) * 2.0f;
+		rotation = {0.25f * s, (y.x + x.y) / s, (z.x + x.z) / s, (y.z - z.y) / s};
+	} else if (y.y > z.z) {
+		const float s = std::sqrt(1.0f + y.y - x.x - z.z) * 2.0f;
+		rotation = {(y.x + x.y) / s, 0.25f * s, (z.y + y.z) / s, (z.x - x.z) / s};
+	} else {
+		const float s = std::sqrt(1.0f + z.z - x.x - y.y) * 2.0f;
+		rotation = {(z.x + x.z) / s, (z.y + y.z) / s, 0.25f * s, (x.y - y.x) / s};
+	}
+	return eos::math::normalize(rotation);
+}
 
 struct TextureCache {
 	eos::render::Renderer* renderer = nullptr;
@@ -37,6 +73,15 @@ void setUvParameters(
 }
 
 } // namespace
+
+int32_t
+vrmQueueOffset(eos::assets::AlphaMode alphaMode, bool transparentWithZWrite, int32_t renderQueueOffsetNumber) noexcept {
+	if (alphaMode != eos::assets::AlphaMode::Blend)
+		return 0;
+	if (transparentWithZWrite)
+		return std::clamp(renderQueueOffsetNumber, 0, 9);
+	return std::clamp(renderQueueOffsetNumber, -9, 0);
+}
 
 eos::Result<GltfScene>
 instantiateGltf(eos::render::Renderer& renderer, const eos::assets::GltfAsset& asset, float ev100) {
@@ -145,7 +190,8 @@ eos::Result<GltfScene> instantiateGltf(
 		description.alphaCutoff = source.alphaMode == eos::assets::AlphaMode::Mask ? source.alphaCutoff : 0.0f;
 		description.doubleSided = source.doubleSided;
 		if (isMtoon) {
-			description.queueOffset = source.mtoon.renderQueueOffsetNumber;
+			description.queueOffset = vrmQueueOffset(
+				source.alphaMode, source.mtoon.transparentWithZWrite, source.mtoon.renderQueueOffsetNumber);
 			description.transparentWithZWrite = source.mtoon.transparentWithZWrite;
 		}
 		if (source.alphaMode == eos::assets::AlphaMode::Blend) {
@@ -211,7 +257,7 @@ eos::Result<GltfScene> instantiateGltf(
 				return eos::makeError(result.error().message, result.error().code);
 			if (auto result = bindSlot("shadeMultiplyTex", mtoon.shadeMultiplyTexture, true); !result)
 				return eos::makeError(result.error().message, result.error().code);
-			if (auto result = bindSlot("shadingShiftTex", mtoon.shadingShiftTexture, true); !result)
+			if (auto result = bindSlot("shadingShiftTex", mtoon.shadingShiftTexture, false); !result)
 				return eos::makeError(result.error().message, result.error().code);
 			if (auto result = bindSlot("rimMultiplyTex", mtoon.rimMultiplyTexture, true); !result)
 				return eos::makeError(result.error().message, result.error().code);
@@ -258,7 +304,9 @@ eos::Result<GltfScene> instantiateGltf(
 	}
 
 	eos::render::MaterialHandle defaultMaterial;
-	if (asset.materials.empty()) {
+	const auto ensureDefaultMaterial = [&]() -> eos::Result<eos::render::MaterialHandle> {
+		if (defaultMaterial)
+			return defaultMaterial;
 		const eos::render::TextureLevelView level{kWhite, 1, 1};
 		const eos::render::MaterialTexture texture{
 			"albedoTex", std::span<const eos::render::TextureLevelView>(&level, 1), true};
@@ -269,7 +317,8 @@ eos::Result<GltfScene> instantiateGltf(
 		if (!handle)
 			return eos::makeError(handle.error().message, handle.error().code);
 		defaultMaterial = *handle;
-	}
+		return defaultMaterial;
+	};
 
 	std::vector<eos::render::SkinHandle> skins;
 	skins.reserve(asset.skins.size());
@@ -324,6 +373,10 @@ eos::Result<GltfScene> instantiateGltf(
 		if (bone.name == "head")
 			result.headEntity_ = result.nodeEntities[bone.node];
 	}
+	result.scene.transforms().update();
+	if (result.headEntity_) {
+		result.headRestWorldRotation_ = decomposeRotation(result.scene.transforms().world(result.headEntity_));
+	}
 
 	for (size_t index = 0; index < asset.skins.size(); ++index) {
 		const eos::assets::Skin& skin = asset.skins[index];
@@ -341,16 +394,29 @@ eos::Result<GltfScene> instantiateGltf(
 	}
 
 	for (const eos::assets::RenderNode& node : asset.nodes) {
-		const eos::render::MaterialHandle material =
-			node.material < materials.size() ? materials[node.material] : defaultMaterial;
-		if (node.mesh >= meshes.size() || !material)
+		if (node.mesh >= meshes.size()) {
+			EOS_LOG_WARN("eos.scene.gltf", "skipping primitive '{}': mesh #{} does not exist", node.name, node.mesh);
 			continue;
+		}
+		eos::render::MaterialHandle material;
+		if (node.material < materials.size()) {
+			material = materials[node.material];
+		} else if (node.material == UINT32_MAX) {
+			auto ensured = ensureDefaultMaterial();
+			if (!ensured)
+				return eos::makeError(ensured.error().message, ensured.error().code);
+			material = *ensured;
+		} else {
+			EOS_LOG_WARN(
+				"eos.scene.gltf", "skipping primitive '{}': material #{} does not exist", node.name, node.material);
+			continue;
+		}
 		const bool needsSkin = !asset.meshes[node.mesh].joints.empty();
 		if (needsSkin && node.skin >= skins.size())
 			return eos::makeError("skinned glTF primitive has no skin", "eos.scene.gltf");
 		const eos::render::RenderableDesc desc{
-			.mesh = meshes[node.mesh].index,
-			.material = material.index,
+			.mesh = meshes[node.mesh],
+			.material = material,
 			.edgeGroup = result.edgeGroup,
 			.skin = node.skin < skins.size() ? skins[node.skin] : eos::render::SkinHandle{},
 			.morphWeights = node.morphWeights};
@@ -386,7 +452,7 @@ eos::Result<void> GltfScene::applyAnimation(size_t clipIndex, float time) {
 	}
 	player_.setTime(time);
 	player_.apply(scene, nodeEntities);
-	const auto samples = player_.sample();
+	const auto samples = player_.lastSamples();
 	const auto weights = player_.weights();
 	for (const eos::render::AnimationSample& sample : samples) {
 		if (sample.path != eos::AnimationPath::Weights || sample.node >= nodeRenderables.size())
@@ -399,6 +465,7 @@ eos::Result<void> GltfScene::applyAnimation(size_t clipIndex, float time) {
 				weights.begin() + sample.weightOffset, weights.begin() + sample.weightOffset + sample.weightCount);
 		}
 	}
+	scene.transforms().update();
 	return {};
 }
 
@@ -409,22 +476,24 @@ eos::render::Entity GltfScene::humanoidBone(std::string_view name) const noexcep
 	return {};
 }
 
-eos::math::Vec3f GltfScene::headForward() {
+eos::math::Vec3f GltfScene::headForward() const {
 	if (!headEntity_)
 		return {0.0f, 0.0f, 1.0f};
-	scene.transforms().update();
 	const eos::math::Mat4f world = scene.transforms().world(headEntity_);
-	eos::math::Vec3f forward{world(2, 0), world(2, 1), world(2, 2)};
+	const eos::math::Quat relative =
+		eos::math::normalize(decomposeRotation(world) * eos::math::conjugate(headRestWorldRotation_));
+	const eos::math::Vec3f forward = eos::math::rotate(relative, {0.0f, 0.0f, 1.0f});
 	const float length = eos::math::length(forward);
 	return length > 1.0e-8f ? forward / length : eos::math::Vec3f{0.0f, 0.0f, 1.0f};
 }
 
-eos::math::Vec3f GltfScene::headRight() {
+eos::math::Vec3f GltfScene::headRight() const {
 	if (!headEntity_)
 		return {-1.0f, 0.0f, 0.0f};
-	scene.transforms().update();
 	const eos::math::Mat4f world = scene.transforms().world(headEntity_);
-	eos::math::Vec3f right{-world(0, 0), -world(0, 1), -world(0, 2)};
+	const eos::math::Quat relative =
+		eos::math::normalize(decomposeRotation(world) * eos::math::conjugate(headRestWorldRotation_));
+	const eos::math::Vec3f right = eos::math::rotate(relative, {-1.0f, 0.0f, 0.0f});
 	const float length = eos::math::length(right);
 	return length > 1.0e-8f ? right / length : eos::math::Vec3f{-1.0f, 0.0f, 0.0f};
 }

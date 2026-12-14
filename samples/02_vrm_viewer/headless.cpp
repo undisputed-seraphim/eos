@@ -88,6 +88,12 @@ bool parseArgs(int argc, char** argv, Options& options) {
 		} else if (arg == "--tonemap" && i + 1 < argc) {
 			if (!parseU32(argv[++i], options.viewer.outputTransform))
 				return false;
+		} else if (arg == "--camera-yaw" && i + 1 < argc) {
+			if (!parseFloat(argv[++i], options.viewer.cameraYaw))
+				return false;
+		} else if (arg == "--spring-steps" && i + 1 < argc) {
+			if (!parseI32(argv[++i], options.viewer.springSteps))
+				return false;
 		} else if (arg == "--animation-time" && i + 1 < argc) {
 			if (!parseFloat(argv[++i], options.viewer.animationTime))
 				return false;
@@ -128,8 +134,9 @@ int main(int argc, char** argv) {
 			stderr,
 			"usage: eos_vrm_viewer_headless [--model FILE] [--output FILE] "
 			"[--width N] [--height N] [--ev EV100] [--illuminance F] "
-			"[--ambient-fraction F] [--light-yaw F] [--light-pitch F] [--tonemap N] "
-			"[--animation-time SECONDS] [--animation-index N] [--no-outline] [--no-shadow] [--edges]\n");
+			"[--ambient-fraction F] [--light-yaw F] [--light-pitch F] [--camera-yaw F] [--tonemap N] "
+			"[--animation-time SECONDS] [--animation-index N] [--spring-steps N] [--no-outline] [--no-shadow] "
+			"[--edges]\n");
 		return 2;
 	}
 	eos::log::initFromEnvironment();

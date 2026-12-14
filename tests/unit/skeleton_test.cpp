@@ -48,29 +48,34 @@ BOOST_AUTO_TEST_CASE(joint_palettes_follow_transform_dirty_flags) {
 
 BOOST_AUTO_TEST_CASE(palettes_use_world_times_inverse_bind_for_rotated_joints) {
 	eos::render::Scene scene;
-	const eos::render::Entity first = scene.create();
-	const eos::render::Entity second = scene.create();
-	const eos::math::Mat4f firstWorld = eos::math::translationMatrix({1.0f, 2.0f, 3.0f}) *
-										eos::math::rotationMatrix(eos::math::fromAxisAngle({0.0f, 1.0f, 0.0f}, 0.7f));
-	const eos::math::Mat4f secondWorld = eos::math::translationMatrix({-0.5f, 1.0f, 0.25f}) *
-										 eos::math::rotationMatrix(eos::math::fromAxisAngle({1.0f, 0.0f, 0.0f}, -0.4f));
-	scene.transforms().setLocal(first, firstWorld);
-	scene.transforms().setLocal(second, secondWorld);
-	const std::array<eos::render::SkinJoint, 2> joints = {{
-		{first, eos::math::inverse(firstWorld)},
-		{second, eos::math::inverse(secondWorld)},
-	}};
+	const eos::render::Entity joint = scene.create();
+	const eos::math::Mat4f restWorld = eos::math::translationMatrix({1.0f, 0.0f, 0.0f}) *
+									   eos::math::rotationMatrix(eos::math::fromAxisAngle({0.0f, 1.0f, 0.0f}, 0.5f));
+	scene.transforms().setLocal(joint, restWorld);
+	const eos::math::Mat4f inverseBind = eos::math::inverse(restWorld);
+	const std::array<eos::render::SkinJoint, 1> joints = {{{joint, inverseBind}}};
 	const eos::render::Entity owner = scene.create();
 	scene.skeletons().add(owner, eos::render::SkinHandle{1, 1}, joints);
 	auto updates = scene.skeletons().update(scene.transforms());
 	BOOST_REQUIRE_EQUAL(updates.size(), 1u);
-	for (const eos::math::Mat4f& palette : updates[0].palette) {
-		for (size_t index = 0; index < 16; ++index)
-			BOOST_CHECK_CLOSE(
-				palette.data[index] + 1.0e-5f * (index + 1),
-				eos::math::Mat4f::identity().data[index] + 1.0e-5f * (index + 1),
-				0.05f);
-	}
+	for (size_t index = 0; index < 16; ++index)
+		BOOST_CHECK_CLOSE(updates[0].palette[0].data[index] + 1.0e-5f, index % 5 == 0 ? 1.0f + 1.0e-5f : 1.0e-5f, 0.5f);
+
+	// Move the joint after binding. The palette must be jointWorld * inverseBind,
+	// not inverseBind * jointWorld; the two orders differ once the pose changes.
+	const eos::math::Mat4f posedWorld = eos::math::translationMatrix({-0.5f, 1.0f, 0.25f}) *
+										eos::math::rotationMatrix(eos::math::fromAxisAngle({1.0f, 0.0f, 0.0f}, -0.4f));
+	scene.transforms().setLocal(joint, posedWorld);
+	updates = scene.skeletons().update(scene.transforms());
+	BOOST_REQUIRE_EQUAL(updates.size(), 1u);
+	const eos::math::Vec4f vertex{0.3f, -0.2f, 0.7f, 1.0f};
+	const eos::math::Vec4f expected = (posedWorld * inverseBind) * vertex;
+	const eos::math::Vec4f actual = updates[0].palette[0] * vertex;
+	const eos::math::Vec4f wrongOrder = (inverseBind * posedWorld) * vertex;
+	BOOST_CHECK_CLOSE(actual.x, expected.x, 0.001f);
+	BOOST_CHECK_CLOSE(actual.y, expected.y, 0.001f);
+	BOOST_CHECK_CLOSE(actual.z, expected.z, 0.001f);
+	BOOST_CHECK_GT(eos::math::length(actual.xyz() - wrongOrder.xyz()), 0.05f);
 }
 
 BOOST_AUTO_TEST_CASE(skeleton_removal_is_scoped_to_its_owner) {

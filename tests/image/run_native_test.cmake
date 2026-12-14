@@ -58,9 +58,15 @@ if(DEFINED REFERENCE AND NOT REFERENCE STREQUAL "")
   if(NOT DEFINED REFERENCE_MAX_DELTA)
     set(REFERENCE_MAX_DELTA 140)
   endif()
+  set(reference_args --rmse "${REFERENCE_RMSE}" --max-delta "${REFERENCE_MAX_DELTA}")
+  if(DEFINED REFERENCE_MASK_CLEAR AND NOT REFERENCE_MASK_CLEAR STREQUAL "")
+    list(APPEND reference_args --mask-clear "${REFERENCE_MASK_CLEAR}")
+  endif()
+  if(DEFINED REFERENCE_CROP AND NOT REFERENCE_CROP STREQUAL "")
+    list(APPEND reference_args --crop "${REFERENCE_CROP}")
+  endif()
   execute_process(
-    COMMAND "${IMDIFF}" "${OUT}" "${REFERENCE}"
-      --rmse "${REFERENCE_RMSE}" --max-delta "${REFERENCE_MAX_DELTA}"
+    COMMAND "${IMDIFF}" "${OUT}" "${REFERENCE}" ${reference_args}
     RESULT_VARIABLE reference_result)
   if(NOT reference_result EQUAL 0)
     message(FATAL_ERROR

@@ -9,6 +9,7 @@
 
 #include "eos/assets/gltf.h"
 #include "eos/assets/texture.h"
+#include "eos/scene/gltf_scene.h"
 
 namespace {
 
@@ -189,11 +190,13 @@ BOOST_AUTO_TEST_CASE(load_seed_san) {
 	BOOST_CHECK_NE(asset->materials[6].mtoon.matcapTexture.texture, UINT32_MAX);
 	BOOST_CHECK_CLOSE(asset->materials[1].normalScale, 1.0f, 0.001f);
 	BOOST_CHECK_NE(asset->materials[1].normalSlot.texture, UINT32_MAX);
-	// Shade/shift maps are sRGB colour textures; outline masks stay linear.
+	// Shade maps are sRGB colour textures; shift and outline masks stay linear.
 	BOOST_REQUIRE(hair.mtoon.shadeMultiplyTexture.texture < asset->textures.size());
 	BOOST_CHECK(asset->textures[hair.mtoon.shadeMultiplyTexture.texture].srgb);
 	BOOST_REQUIRE(hair.mtoon.outlineWidthMultiplyTexture.texture < asset->textures.size());
 	BOOST_CHECK(!asset->textures[hair.mtoon.outlineWidthMultiplyTexture.texture].srgb);
+	BOOST_REQUIRE(asset->materials[2].mtoon.shadingShiftTexture.texture < asset->textures.size());
+	BOOST_CHECK(!asset->textures[asset->materials[2].mtoon.shadingShiftTexture.texture].srgb);
 
 	// Sparse morph targets and non-zero UV set storage on the head mesh.
 	BOOST_REQUIRE_EQUAL(asset->meshes.size(), 21u);
@@ -627,6 +630,35 @@ BOOST_AUTO_TEST_CASE(loads_authored_tangents) {
 			break;
 	}
 	BOOST_CHECK(found);
+}
+
+BOOST_AUTO_TEST_CASE(rejects_unsupported_texture_uv_sets) {
+	const std::filesystem::path path = std::filesystem::temp_directory_path() / "eos_bad_texcoord.gltf";
+	{
+		std::ofstream file(path, std::ios::binary);
+		file << R"json({
+  "asset": {"version": "2.0"},
+  "images": [{"uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lK3V5QAAAABJRU5ErkJggg=="}],
+  "textures": [{"source": 0}],
+  "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0, "texCoord": 2}}}]
+})json";
+	}
+	auto asset = eos::assets::loadGltf(path.string());
+	BOOST_CHECK(!asset);
+	if (!asset)
+		BOOST_CHECK(asset.error().message.find("TEXCOORD_") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(vrm_queue_offset_clamps_to_alpha_mode_ranges) {
+	using eos::assets::AlphaMode;
+	BOOST_CHECK_EQUAL(eos::scene::vrmQueueOffset(AlphaMode::Opaque, false, 5), 0);
+	BOOST_CHECK_EQUAL(eos::scene::vrmQueueOffset(AlphaMode::Mask, true, -5), 0);
+	BOOST_CHECK_EQUAL(eos::scene::vrmQueueOffset(AlphaMode::Blend, false, -4), -4);
+	BOOST_CHECK_EQUAL(eos::scene::vrmQueueOffset(AlphaMode::Blend, false, 3), 0);
+	BOOST_CHECK_EQUAL(eos::scene::vrmQueueOffset(AlphaMode::Blend, false, -20), -9);
+	BOOST_CHECK_EQUAL(eos::scene::vrmQueueOffset(AlphaMode::Blend, true, 4), 4);
+	BOOST_CHECK_EQUAL(eos::scene::vrmQueueOffset(AlphaMode::Blend, true, -3), 0);
+	BOOST_CHECK_EQUAL(eos::scene::vrmQueueOffset(AlphaMode::Blend, true, 40), 9);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

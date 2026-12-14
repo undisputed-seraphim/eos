@@ -7,6 +7,7 @@
 
 #include "eos/core/handle.h"
 #include "eos/core/math.h"
+#include "eos/render/resource_handles.h"
 
 namespace eos::render {
 
@@ -79,8 +80,8 @@ struct CharacterHandle {
 // A renderable may override the material's queue/priority. UINT32_MAX means
 // "use the material value"; any other value is an explicit override.
 struct RenderableDesc {
-	uint32_t mesh = 0;
-	uint32_t material = UINT32_MAX;
+	MeshHandle mesh{};
+	MaterialHandle material{};
 	uint32_t queue = UINT32_MAX;
 	uint32_t priority = UINT32_MAX;
 	// 0 means no screen-space edge group.
@@ -96,8 +97,8 @@ struct RenderableDesc {
 };
 
 struct Renderable {
-	uint32_t mesh = 0;
-	uint32_t material = UINT32_MAX;
+	MeshHandle mesh{};
+	MaterialHandle material{};
 	uint32_t queue = UINT32_MAX;
 	uint32_t priority = UINT32_MAX;
 	EdgeGroupHandle edgeGroup{};
@@ -114,8 +115,8 @@ struct Renderable {
 struct RenderItem {
 	eos::math::Mat4f transform = eos::math::Mat4f::identity();
 	uint32_t objectId = 1;
-	uint32_t mesh = UINT32_MAX;
-	uint32_t material = UINT32_MAX;
+	MeshHandle mesh{};
+	MaterialHandle material{};
 	uint32_t queue = UINT32_MAX;
 	uint32_t priority = UINT32_MAX;
 	EdgeGroupHandle edgeGroup{};

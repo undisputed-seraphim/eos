@@ -71,15 +71,15 @@ struct MaterialAssets {
 // Arranges the card materials in a 4x2 grid for capture.
 void configureMToonCardsScene(
 	eos::render::Scene& scene,
-	uint32_t mesh,
-	std::span<const uint32_t> materials,
-	uint32_t mirroredMesh);
+	eos::render::MeshHandle mesh,
+	std::span<const eos::render::MaterialHandle> materials,
+	eos::render::MeshHandle mirroredMesh);
 
 // A single centred sphere, used by the key-light normalization test.
 void configureSphereScene(
 	eos::render::Scene& scene,
-	uint32_t mesh,
-	uint32_t material,
+	eos::render::MeshHandle mesh,
+	eos::render::MaterialHandle material,
 	float illuminance = 100000.0f,
 	float ambientFraction = 0.05f);
 
@@ -87,52 +87,60 @@ void configureSphereScene(
 // goldens.
 void configureShadowScene(
 	eos::render::Scene& scene,
-	uint32_t quadMesh,
-	uint32_t cubeMesh,
-	uint32_t groundMaterial,
-	uint32_t cubeMaterial,
-	uint32_t alphaMaterial,
-	uint32_t blendedMaterial,
+	eos::render::MeshHandle quadMesh,
+	eos::render::MeshHandle cubeMesh,
+	eos::render::MaterialHandle groundMaterial,
+	eos::render::MaterialHandle cubeMaterial,
+	eos::render::MaterialHandle alphaMaterial,
+	eos::render::MaterialHandle blendedMaterial,
 	bool lowSun = false);
 
 // Builds the lit-cube demo scene (fixed camera/light, one rotated cube).
-void configureCubeScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material);
+void configureCubeScene(eos::render::Scene& scene, eos::render::MeshHandle mesh, eos::render::MaterialHandle material);
 
 // Builds a two-mesh, two-material scene: opaque instanced cubes and a
 // double-sided alpha-masked quad.
 void configureMultiMaterialScene(
 	eos::render::Scene& scene,
-	uint32_t cubeMesh,
-	uint32_t quadMesh,
-	uint32_t opaqueMaterial,
-	uint32_t alphaMaterial);
+	eos::render::MeshHandle cubeMesh,
+	eos::render::MeshHandle quadMesh,
+	eos::render::MaterialHandle opaqueMaterial,
+	eos::render::MaterialHandle alphaMaterial);
 
 // Builds a two-cube scene that uses two distinct material definitions.
 void configureMultiDefinitionScene(
 	eos::render::Scene& scene,
-	uint32_t cubeMesh,
-	uint32_t defaultMaterial,
-	uint32_t flatMaterial);
+	eos::render::MeshHandle cubeMesh,
+	eos::render::MaterialHandle defaultMaterial,
+	eos::render::MaterialHandle flatMaterial);
 
 // Inverted-hull test: one sphere. screenMode selects clip-space extrusion.
-void configureOutlineScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material, bool screenMode);
+void configureOutlineScene(
+	eos::render::Scene& scene,
+	eos::render::MeshHandle mesh,
+	eos::render::MaterialHandle material,
+	bool screenMode);
 
 // Lit-outline test: two spheres with outlineLightingMix 0 and 1.
-void configureOutlineLitScene(eos::render::Scene& scene, uint32_t mesh, uint32_t unlitMaterial, uint32_t litMaterial);
+void configureOutlineLitScene(
+	eos::render::Scene& scene,
+	eos::render::MeshHandle mesh,
+	eos::render::MaterialHandle unlitMaterial,
+	eos::render::MaterialHandle litMaterial);
 
 // Blended-outline test: left sphere is BLEND without depth write, right sphere
 // is transparentWithZWrite. Both use screen-space outlines.
 void configureBlendOutlineScene(
 	eos::render::Scene& scene,
-	uint32_t mesh,
-	uint32_t blendedMaterial,
-	uint32_t zWriteMaterial);
+	eos::render::MeshHandle mesh,
+	eos::render::MaterialHandle blendedMaterial,
+	eos::render::MaterialHandle zWriteMaterial);
 
 // Screen-space edge test: two overlapping cubes with different edge groups.
 void configureEdgeScene(
 	eos::render::Scene& scene,
-	uint32_t mesh,
-	uint32_t material,
+	eos::render::MeshHandle mesh,
+	eos::render::MaterialHandle material,
 	eos::render::EdgeGroupHandle firstGroup,
 	eos::render::EdgeGroupHandle secondGroup);
 
@@ -144,10 +152,10 @@ void configureEdgeScene(
 // behind it draws only through the eyebrow pass.
 void configureEyebrowScene(
 	eos::render::Scene& scene,
-	uint32_t quadMesh,
-	uint32_t hairMaterial,
-	uint32_t eyebrowMaterial,
-	uint32_t secondOccluderMaterial,
+	eos::render::MeshHandle quadMesh,
+	eos::render::MaterialHandle hairMaterial,
+	eos::render::MaterialHandle eyebrowMaterial,
+	eos::render::MaterialHandle secondOccluderMaterial,
 	bool deepSameReference = false);
 
 } // namespace eos::samples

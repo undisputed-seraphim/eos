@@ -47,7 +47,10 @@ public:
 	[[nodiscard]] float time() const noexcept { return time_; }
 	void advance(float deltaSeconds) noexcept;
 
+	// Re-samples the clip at the current time. apply() samples internally once;
+	// lastSamples() exposes that result without sampling a second time.
 	[[nodiscard]] std::span<const AnimationSample> sample();
+	[[nodiscard]] std::span<const AnimationSample> lastSamples() const noexcept { return samples_; }
 	[[nodiscard]] std::span<const float> weights() const noexcept { return weights_; }
 
 	// Captures the authored local TRS once. apply() starts from this pose rather
@@ -69,6 +72,7 @@ private:
 	std::vector<AnimationBasePose> basePose_;
 	std::vector<AnimationBasePose> scratchPoses_;
 	std::vector<uint8_t> scratchTouched_;
+	std::vector<uint8_t> previousTouched_;
 	bool bound_ = false;
 };
 

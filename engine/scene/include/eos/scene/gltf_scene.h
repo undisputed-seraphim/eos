@@ -45,10 +45,12 @@ struct GltfScene {
 	eos::Result<void> applyAnimation(size_t clipIndex, float time);
 
 	[[nodiscard]] eos::render::Entity humanoidBone(std::string_view name) const noexcept;
-	// Head-bone world axes. VRM 1.0 faces +Z; anatomical right is -X (left is
-	// +X). Returns the identity axes when no head bone is mapped.
-	[[nodiscard]] eos::math::Vec3f headForward();
-	[[nodiscard]] eos::math::Vec3f headRight();
+	// Head-bone world axes relative to the captured rest world rotation. VRM 1.0
+	// faces +Z; anatomical right is -X (left is +X). Returns the identity axes
+	// when no head bone is mapped. Reads cached world transforms; callers that
+	// changed transforms should update the scene first.
+	[[nodiscard]] eos::math::Vec3f headForward() const;
+	[[nodiscard]] eos::math::Vec3f headRight() const;
 
 	void stepSpringBones(float deltaSeconds) { springBones_.step(scene, deltaSeconds); }
 	[[nodiscard]] bool hasSpringBones() const noexcept { return !springBones_.empty(); }
@@ -63,8 +65,14 @@ private:
 	size_t activeClip_ = UINT32_MAX;
 	bool bound_ = false;
 	eos::render::Entity headEntity_{};
+	eos::math::Quat headRestWorldRotation_ = eos::math::Quat::identity();
 	SpringBoneSolver springBones_;
 };
+
+// VRM renderQueueOffsetNumber range clamp. Opaque and mask materials ignore
+// the offset; blend uses -9..0 and blend-with-Z-write uses 0..+9.
+[[nodiscard]] int32_t
+vrmQueueOffset(eos::assets::AlphaMode alphaMode, bool transparentWithZWrite, int32_t renderQueueOffsetNumber) noexcept;
 
 [[nodiscard]] eos::Result<GltfScene>
 instantiateGltf(eos::render::Renderer& renderer, const eos::assets::GltfAsset& asset, float ev100);

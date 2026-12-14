@@ -17,6 +17,11 @@ struct Options {
 	double maxRmse = 0.002;
 	int maxDelta = 2;
 	bool expectDifferent = false;
+	bool hasMaskClear = false;
+	int maskClear[3] = {0, 0, 0};
+	int maskTolerance = 2;
+	bool hasCrop = false;
+	int crop[4] = {0, 0, 0, 0};
 };
 
 bool parseDouble(std::string_view text, double& out) {
@@ -43,6 +48,46 @@ bool parseArgs(int argc, char** argv, Options& options) {
 			options.maxDelta = std::atoi(argv[++i]);
 		} else if (arg == "--diff" && i + 1 < argc) {
 			options.diff = argv[++i];
+		} else if (arg == "--mask-clear" && i + 1 < argc) {
+			const std::string_view value = argv[++i];
+			int parsed[3] = {};
+			int count = 0;
+			size_t start = 0;
+			while (count < 3 && start <= value.size()) {
+				const size_t comma = value.find(',', start);
+				const std::string_view part =
+					comma == std::string_view::npos ? value.substr(start) : value.substr(start, comma - start);
+				parsed[count++] = std::atoi(std::string(part).c_str());
+				if (comma == std::string_view::npos)
+					break;
+				start = comma + 1;
+			}
+			if (count != 3)
+				return false;
+			options.hasMaskClear = true;
+			for (int channel = 0; channel < 3; ++channel)
+				options.maskClear[channel] = parsed[channel];
+		} else if (arg == "--mask-tolerance" && i + 1 < argc) {
+			options.maskTolerance = std::atoi(argv[++i]);
+		} else if (arg == "--crop" && i + 1 < argc) {
+			const std::string_view value = argv[++i];
+			int parsed[4] = {};
+			int count = 0;
+			size_t start = 0;
+			while (count < 4 && start <= value.size()) {
+				const size_t comma = value.find(',', start);
+				const std::string_view part =
+					comma == std::string_view::npos ? value.substr(start) : value.substr(start, comma - start);
+				parsed[count++] = std::atoi(std::string(part).c_str());
+				if (comma == std::string_view::npos)
+					break;
+				start = comma + 1;
+			}
+			if (count != 4)
+				return false;
+			options.hasCrop = true;
+			for (int index = 0; index < 4; ++index)
+				options.crop[index] = parsed[index];
 		} else if (arg == "--expect-different") {
 			options.expectDifferent = true;
 		} else {
@@ -61,7 +106,8 @@ int main(int argc, char** argv) {
 		std::fprintf(
 			stderr,
 			"usage: eos-imgdiff ACTUAL.png GOLDEN.png [--rmse R] "
-			"[--max-delta D] [--expect-different] [--diff OUT.png]\n");
+			"[--max-delta D] [--expect-different] [--diff OUT.png] "
+			"[--mask-clear R,G,B] [--mask-tolerance N] [--crop X,Y,W,H]\n");
 		return 2;
 	}
 
@@ -97,22 +143,61 @@ int main(int argc, char** argv) {
 		diffImage.resize(pixelCount * 4);
 	}
 
+	const auto pixelInCrop = [&](int x, int y) {
+		if (!options.hasCrop)
+			return true;
+		return x >= options.crop[0] && y >= options.crop[1] && x < options.crop[0] + options.crop[2] &&
+			   y < options.crop[1] + options.crop[3];
+	};
+	const auto differsFromClear = [&](const unsigned char* pixel) {
+		if (!options.hasMaskClear)
+			return true;
+		for (int channel = 0; channel < 3; ++channel) {
+			if (std::abs(static_cast<int>(pixel[channel]) - options.maskClear[channel]) > options.maskTolerance)
+				return true;
+		}
+		return false;
+	};
+
 	double sumSquares = 0.0;
 	int maxDelta = 0;
-	for (size_t i = 0; i < pixelCount * 4; ++i) {
-		const int delta = std::abs(static_cast<int>(actual[i]) - static_cast<int>(golden[i]));
-		sumSquares += static_cast<double>(delta) * delta;
-		maxDelta = delta > maxDelta ? delta : maxDelta;
+	size_t maskedPixels = 0;
+	for (size_t pixel = 0; pixel < pixelCount; ++pixel) {
+		const size_t i = pixel * 4;
+		const int x = static_cast<int>(pixel % static_cast<size_t>(actualWidth));
+		const int y = static_cast<int>(pixel / static_cast<size_t>(actualWidth));
+		const unsigned char* actualPixel = actual + i;
+		const unsigned char* goldenPixel = golden + i;
+		const bool inMask = pixelInCrop(x, y) &&
+							(!options.hasMaskClear || differsFromClear(actualPixel) || differsFromClear(goldenPixel));
+		if (inMask) {
+			++maskedPixels;
+			for (int channel = 0; channel < 4; ++channel) {
+				const int delta =
+					std::abs(static_cast<int>(actualPixel[channel]) - static_cast<int>(goldenPixel[channel]));
+				sumSquares += static_cast<double>(delta) * delta;
+				maxDelta = delta > maxDelta ? delta : maxDelta;
+			}
+		}
 		if (!diffImage.empty()) {
-			const int amplified = delta * 8 > 255 ? 255 : delta * 8;
-			diffImage[i] = static_cast<unsigned char>(amplified);
-			if ((i % 4) == 3) {
-				diffImage[i] = 255;
+			for (int channel = 0; channel < 4; ++channel) {
+				const int delta =
+					std::abs(static_cast<int>(actualPixel[channel]) - static_cast<int>(goldenPixel[channel]));
+				const int amplified = delta * 8 > 255 ? 255 : delta * 8;
+				diffImage[i + channel] = static_cast<unsigned char>(amplified);
+				if (channel == 3)
+					diffImage[i + channel] = 255;
 			}
 		}
 	}
 
-	const double rmse = std::sqrt(sumSquares / (pixelCount * 4)) / 255.0;
+	if (maskedPixels == 0) {
+		std::fprintf(stderr, "FAIL: mask selected no pixels\n");
+		stbi_image_free(actual);
+		stbi_image_free(golden);
+		return 1;
+	}
+	const double rmse = std::sqrt(sumSquares / (maskedPixels * 4)) / 255.0;
 
 	if (!diffImage.empty()) {
 		if (stbi_write_png(options.diff.c_str(), actualWidth, actualHeight, 4, diffImage.data(), actualWidth * 4) ==
@@ -121,7 +206,8 @@ int main(int argc, char** argv) {
 		}
 	}
 
-	std::printf("rmse=%.6f max_delta=%d size=%dx%d\n", rmse, maxDelta, actualWidth, actualHeight);
+	std::printf(
+		"rmse=%.6f max_delta=%d size=%dx%d masked=%zu\n", rmse, maxDelta, actualWidth, actualHeight, maskedPixels);
 
 	if (options.expectDifferent) {
 		const bool different = maxDelta >= 4 || rmse > 0.002;

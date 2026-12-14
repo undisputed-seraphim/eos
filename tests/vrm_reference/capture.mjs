@@ -12,6 +12,10 @@ function parseArgs() {
     height: 512,
     animationTime: -1,
     outlines: true,
+    cameraYaw: 0,
+    lightYaw: 0.5667292175,
+    lightPitch: 0.8870356412,
+    springSteps: 0,
   };
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; ++i) {
@@ -20,6 +24,10 @@ function parseArgs() {
     else if (argv[i] === '--width') args.width = Number(argv[++i]);
     else if (argv[i] === '--height') args.height = Number(argv[++i]);
     else if (argv[i] === '--animation-time') args.animationTime = Number(argv[++i]);
+    else if (argv[i] === '--camera-yaw') args.cameraYaw = Number(argv[++i]);
+    else if (argv[i] === '--light-yaw') args.lightYaw = Number(argv[++i]);
+    else if (argv[i] === '--light-pitch') args.lightPitch = Number(argv[++i]);
+    else if (argv[i] === '--spring-steps') args.springSteps = Number(argv[++i]);
     else if (argv[i] === '--no-outline') args.outlines = false;
     else throw new Error(`unknown argument: ${argv[i]}`);
   }
@@ -48,8 +56,12 @@ async function main() {
       width: String(args.width),
       height: String(args.height),
       outline: args.outlines ? '1' : '0',
+      camera_yaw: String(args.cameraYaw),
+      light_yaw: String(args.lightYaw),
+      light_pitch: String(args.lightPitch),
     });
     if (args.animationTime >= 0) query.set('animation_time', String(args.animationTime));
+    if (args.springSteps > 0) query.set('spring_steps', String(args.springSteps));
     await page.goto(`http://127.0.0.1:${port}/tests/vrm_reference/render.html?${query.toString()}`);
     await page.waitForFunction(() => window.eosReferenceDone === true, null, { timeout: 120000 });
     const error = await page.evaluate(() => window.eosReferenceError ?? null);

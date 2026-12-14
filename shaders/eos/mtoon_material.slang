@@ -85,8 +85,9 @@ void mtoonTangentBasis(
     // authored-tangent branch.
     const float3 dp1 = ddx(input.worldPosition);
     const float3 dp2 = ddy(input.worldPosition);
-    const float2 duv1 = ddx(input.uv0);
-    const float2 duv2 = ddy(input.uv0);
+    const float2 normalUvDeriv = eosTransformUv(input.uv0, input.uv1, params.normalUv, params.normalUvRotSet);
+    const float2 duv1 = ddx(normalUvDeriv);
+    const float2 duv2 = ddy(normalUvDeriv);
 
     if (dot(input.tangent.xyz, input.tangent.xyz) > 1.0e-8) {
         tangent = normalize(input.tangent.xyz - normal * dot(input.tangent.xyz, normal));

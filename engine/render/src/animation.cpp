@@ -114,6 +114,7 @@ void AnimationPlayer::bind(Scene& scene, std::span<const Entity> nodes) {
 	basePose_.resize(nodes.size());
 	for (size_t index = 0; index < nodes.size(); ++index)
 		basePose_[index] = decomposeLocal(scene.transforms().local(nodes[index]));
+	previousTouched_.assign(nodes.size(), 0);
 	bound_ = true;
 }
 
@@ -124,7 +125,8 @@ void AnimationPlayer::apply(Scene& scene, std::span<const Entity> nodes) {
 	scratchTouched_.assign(nodes.size(), 0);
 	auto& values = scratchPoses_;
 	auto& touched = scratchTouched_;
-	for (const AnimationSample& sampleValue : sample()) {
+	const std::span<const AnimationSample> sampled = sample();
+	for (const AnimationSample& sampleValue : sampled) {
 		if (sampleValue.node >= values.size() || sampleValue.path == AnimationPath::Weights)
 			continue;
 		AnimationBasePose& value = values[sampleValue.node];
@@ -144,12 +146,17 @@ void AnimationPlayer::apply(Scene& scene, std::span<const Entity> nodes) {
 			break;
 		}
 	}
+	if (previousTouched_.size() != values.size())
+		previousTouched_.assign(values.size(), 0);
 	for (size_t index = 0; index < values.size(); ++index) {
-		if (!touched[index] || !nodes[index])
+		// Nodes touched by a previous clip but not this one return to the
+		// authored base pose instead of keeping the stale clip pose.
+		if ((!touched[index] && !previousTouched_[index]) || !nodes[index])
 			continue;
 		scene.transforms().setLocal(
 			nodes[index], eos::math::compose(values[index].translation, values[index].rotation, values[index].scale));
 	}
+	previousTouched_ = touched;
 }
 
 std::span<const AnimationSample> AnimationPlayer::sample() {

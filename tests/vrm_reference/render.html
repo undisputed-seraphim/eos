@@ -30,6 +30,10 @@
       const width = Number(params.get('width') || 512);
       const height = Number(params.get('height') || 512);
       const animationTime = Number(params.get('animation_time') || -1);
+      const cameraYaw = Number(params.get('camera_yaw') || 0);
+      const lightYaw = Number(params.get('light_yaw') || 0.5667292175);
+      const lightPitch = Number(params.get('light_pitch') || 0.8870356412);
+      const springSteps = Number(params.get('spring_steps') || 0);
       const outlines = params.get('outline') !== '0';
 
       const canvas = document.getElementById('canvas');
@@ -44,21 +48,32 @@
 
       const scene = new THREE.Scene();
       const camera = new THREE.PerspectiveCamera(35, width / height, 0.05, 100);
-      camera.position.set(0.0, 0.95, 3.2);
-      camera.lookAt(0.0, 0.85, 0.0);
+      const cameraTarget = new THREE.Vector3(0.0, 0.85, 0.0);
+      camera.position.set(
+        Math.sin(cameraYaw) * 3.2,
+        0.95,
+        cameraTarget.z + Math.cos(cameraYaw) * 3.2,
+      );
+      camera.lookAt(cameraTarget);
       camera.updateMatrixWorld();
 
       // Conformance light units: three DirectionalLight intensity 1.0 maps to
       // eos illuminance 1.0 at EV100 = -log2(1.2) (camera exposure 1).
       const lightColor = new THREE.Color(1.0, 0.96, 0.9);
-      const lightDir = new THREE.Vector3(0.3391511082, 0.7752025330, 0.5329517414);
-      const target = new THREE.Vector3(0.0, 0.85, 0.0);
+      const cosPitch = Math.cos(lightPitch);
+      const lightDir = new THREE.Vector3(
+        cosPitch * Math.sin(lightYaw),
+        Math.sin(lightPitch),
+        cosPitch * Math.cos(lightYaw),
+      );
+      const target = cameraTarget.clone();
       const directional = new THREE.DirectionalLight(lightColor, 1.0);
       directional.position.copy(target).addScaledVector(lightDir, 5.0);
       directional.target.position.copy(target);
       scene.add(directional.target);
       scene.add(directional);
-      scene.add(new THREE.AmbientLight(lightColor, 0.05));
+      const ambient = new THREE.AmbientLight(lightColor, 0.05);
+      scene.add(ambient);
 
       const loader = new GLTFLoader();
       loader.register((parser) => new VRMLoaderPlugin(parser));
@@ -80,14 +95,108 @@
               }
             }
           }
-          if (vrm && animationTime >= 0 && gltf.animations.length > 0) {
-            const mixer = new THREE.AnimationMixer(vrm.scene);
+          const root = vrm ? vrm.scene : gltf.scene;
+          if (!vrm) {
+            // Match the eos glTF viewer rig: base-position bounds-derived
+            // camera, PBCel toon shading, physically scaled key/ambient light
+            // and the soft-shoulder output transform.
+            root.updateMatrixWorld(true);
+            const toonRamp = new Uint8Array(256 * 4);
+            for (let i = 0; i < 256; ++i) {
+              const ndl = Math.max(0.0, (2.0 * (i + 0.5)) / 256.0 - 1.0);
+              const ramp = Math.min(Math.floor(ndl * 3.0), 2) / 2.0;
+              const value = Math.round(ramp * 255.0);
+              toonRamp[i * 4 + 0] = value;
+              toonRamp[i * 4 + 1] = value;
+              toonRamp[i * 4 + 2] = value;
+              toonRamp[i * 4 + 3] = 255;
+            }
+            const toonGradient = new THREE.DataTexture(toonRamp, 256, 1, THREE.RGBAFormat);
+            toonGradient.minFilter = THREE.NearestFilter;
+            toonGradient.magFilter = THREE.NearestFilter;
+            toonGradient.generateMipmaps = false;
+            toonGradient.colorSpace = THREE.NoColorSpace;
+            toonGradient.needsUpdate = true;
+            const toonMaterial = (source) => {
+              const material = new THREE.MeshToonMaterial({
+                color: source.color ? source.color.clone() : new THREE.Color(1.0, 1.0, 1.0),
+                map: source.map ?? null,
+                gradientMap: toonGradient,
+                side: source.side,
+                transparent: source.transparent,
+                opacity: source.opacity,
+                alphaTest: source.alphaTest,
+                vertexColors: source.vertexColors,
+                emissive: source.emissive ? source.emissive.clone() : new THREE.Color(0.0, 0.0, 0.0),
+                emissiveMap: source.emissiveMap ?? null,
+              });
+              if (source.emissive && source.emissiveIntensity !== undefined) {
+                material.emissiveIntensity = source.emissiveIntensity;
+              }
+              return material;
+            };
+            const box = new THREE.Box3();
+            const vertex = new THREE.Vector3();
+            root.traverse((object) => {
+              if (!object.isMesh) return;
+              object.material = Array.isArray(object.material)
+                ? object.material.map((entry) => (entry.isMeshStandardMaterial ? toonMaterial(entry) : entry))
+                : object.material.isMeshStandardMaterial
+                  ? toonMaterial(object.material)
+                  : object.material;
+              const position = object.geometry.getAttribute('position');
+              for (let i = 0; i < position.count; ++i) {
+                vertex.fromBufferAttribute(position, i).applyMatrix4(object.matrixWorld);
+                box.expandByPoint(vertex);
+              }
+            });
+            const center = box.getCenter(new THREE.Vector3());
+            const size = box.getSize(new THREE.Vector3());
+            const radius = Math.max(size.x, size.y, size.z) * 0.5;
+            const fov = THREE.MathUtils.degToRad(45);
+            camera.fov = 45;
+            camera.updateProjectionMatrix();
+            const distance = (radius / Math.tan(fov * 0.5)) * 1.7;
+            camera.near = 0.1;
+            camera.far = 100.0;
+            camera.updateProjectionMatrix();
+            const viewDir = new THREE.Vector3(0.6, 0.35, 1.0).normalize();
+            camera.position.copy(center).addScaledVector(viewDir, distance);
+            camera.lookAt(center);
+            camera.updateMatrixWorld();
+            const gltfLightDir = new THREE.Vector3(0.4, 0.8, 0.6).normalize();
+            directional.position.copy(gltfLightDir).multiplyScalar(5.0);
+            directional.target.position.set(0.0, 0.0, 0.0);
+            const exposure = 1.0 / (1.2 * Math.pow(2, 14.0));
+            directional.intensity = 100000.0 * exposure;
+            ambient.intensity = 100000.0 * 0.05 * exposure;
+            renderer.toneMapping = THREE.ReinhardToneMapping;
+            renderer.toneMappingExposure = 1.0;
+          }
+          if (animationTime >= 0 && gltf.animations.length > 0) {
+            const mixer = new THREE.AnimationMixer(root);
             mixer.clipAction(gltf.animations[0]).play();
             mixer.setTime(animationTime);
             mixer.update(0);
           }
-          if (vrm) vrm.update(0);
-          scene.add(vrm ? vrm.scene : gltf.scene);
+          if (vrm && springSteps > 0) {
+            // Pose the raw skeleton directly, as eos does, instead of letting
+            // humanoid.update() overwrite the raw head from the normalized rig.
+            vrm.humanoid.autoUpdateHumanBones = false;
+            const head = vrm.humanoid.getRawBoneNode('head');
+            if (head) {
+              const pose = new THREE.Quaternion()
+                .setFromAxisAngle(new THREE.Vector3(0.0, 1.0, 0.0), 0.55)
+                .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1.0, 0.0, 0.0), -0.35));
+              head.quaternion.multiply(pose);
+            }
+            for (let step = 0; step < springSteps; ++step) {
+              vrm.update(1.0 / 60.0);
+            }
+          } else if (vrm) {
+            vrm.update(0);
+          }
+          scene.add(root);
           scene.updateMatrixWorld(true);
           renderer.render(scene, camera);
           window.eosReference = canvas.toDataURL('image/png').split(',')[1];

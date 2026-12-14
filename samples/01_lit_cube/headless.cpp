@@ -373,12 +373,12 @@ int main(int argc, char** argv) {
 
 		eos::samples::configureShadowScene(
 			scene,
-			quadMesh->index,
-			cubeMesh->index,
-			groundMaterial->index,
-			casterMaterial->index,
-			alphaCasterMaterial->index,
-			blendedMaterial->index,
+			*quadMesh,
+			*cubeMesh,
+			*groundMaterial,
+			*casterMaterial,
+			*alphaCasterMaterial,
+			*blendedMaterial,
 			options.shadowsLow);
 	} else if (options.outlineWorld || options.outlineScreen) {
 		auto sphere = eos::samples::makeSphereMesh();
@@ -402,7 +402,7 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "outline material setup failed: %s\n", material.error().message.c_str());
 			return 1;
 		}
-		eos::samples::configureOutlineScene(scene, sphereMesh->index, material->index, options.outlineScreen);
+		eos::samples::configureOutlineScene(scene, *sphereMesh, *material, options.outlineScreen);
 	} else if (options.blendOutline) {
 		auto sphere = eos::samples::makeSphereMesh();
 		auto sphereMesh = eos::samples::addSampleMesh(renderer, sphere);
@@ -437,7 +437,7 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "blend outline material setup failed\n");
 			return 1;
 		}
-		eos::samples::configureBlendOutlineScene(scene, sphereMesh->index, blended->index, zWrite->index);
+		eos::samples::configureBlendOutlineScene(scene, *sphereMesh, *blended, *zWrite);
 	} else if (options.outlineLit) {
 		auto sphere = eos::samples::makeSphereMesh();
 		auto sphereMesh = eos::samples::addSampleMesh(renderer, sphere);
@@ -468,7 +468,7 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "lit outline setup failed: %s\n", litOutline.error().message.c_str());
 			return 1;
 		}
-		eos::samples::configureOutlineLitScene(scene, sphereMesh->index, unlitOutline->index, litOutline->index);
+		eos::samples::configureOutlineLitScene(scene, *sphereMesh, *unlitOutline, *litOutline);
 	} else if (options.edges) {
 		auto edgeCube = eos::samples::makeCubeMesh();
 		auto edgeCubeMesh = eos::samples::addSampleMesh(renderer, edgeCube);
@@ -503,7 +503,7 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "edge group setup failed: %s\n", result.error().message.c_str());
 			return 1;
 		}
-		eos::samples::configureEdgeScene(scene, edgeCubeMesh->index, material->index, *first, *second);
+		eos::samples::configureEdgeScene(scene, *edgeCubeMesh, *material, *first, *second);
 	} else if (options.eyebrow) {
 		auto quad = eos::samples::makeQuadMesh();
 		auto quadMesh = eos::samples::addSampleMesh(renderer, quad);
@@ -536,12 +536,7 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 		eos::samples::configureEyebrowScene(
-			scene,
-			quadMesh->index,
-			hairMaterial->index,
-			eyebrowMaterial->index,
-			occluderMaterial->index,
-			options.eyebrowDeepOccluder);
+			scene, *quadMesh, *hairMaterial, *eyebrowMaterial, *occluderMaterial, options.eyebrowDeepOccluder);
 	} else if (options.mtoonCards) {
 		auto sphere = eos::samples::makeSphereMesh();
 		auto sphereMesh = renderer.addMesh(sphere.vertices, sphere.indices);
@@ -560,11 +555,11 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "MToon card setup failed: %s\n", cards.error().message.c_str());
 			return 1;
 		}
-		std::vector<uint32_t> cardMaterials;
+		std::vector<eos::render::MaterialHandle> cardMaterials;
 		cardMaterials.reserve(cards->size());
 		for (const eos::render::MaterialHandle handle : *cards)
-			cardMaterials.push_back(handle.index);
-		eos::samples::configureMToonCardsScene(scene, sphereMesh->index, cardMaterials, mirroredMesh->index);
+			cardMaterials.push_back(handle);
+		eos::samples::configureMToonCardsScene(scene, *sphereMesh, cardMaterials, *mirroredMesh);
 	} else if (options.mtoonNormalized) {
 		auto sphere = eos::samples::makeSphereMesh();
 		auto sphereMesh = renderer.addMesh(sphere.vertices, sphere.indices);
@@ -586,8 +581,7 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "normalized material setup failed: %s\n", material.error().message.c_str());
 			return 1;
 		}
-		eos::samples::configureSphereScene(
-			scene, sphereMesh->index, material->index, options.illuminance, options.ambientFraction);
+		eos::samples::configureSphereScene(scene, *sphereMesh, *material, options.illuminance, options.ambientFraction);
 	} else if (options.multiDefinition) {
 		const uint8_t white[4] = {255, 255, 255, 255};
 		const eos::render::TextureLevelView whiteLevel{white, 1, 1};
@@ -650,7 +644,7 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "flat tint setup failed: %s\n", result.error().message.c_str());
 			return 1;
 		}
-		eos::samples::configureMultiDefinitionScene(scene, cubeMesh->index, opaqueMaterial->index, flatMaterial->index);
+		eos::samples::configureMultiDefinitionScene(scene, *cubeMesh, *opaqueMaterial, *flatMaterial);
 	} else if (options.multiMaterial) {
 		auto quad = eos::samples::makeQuadMesh();
 		auto quadMesh = renderer.addMesh(quad.vertices, quad.indices);
@@ -673,10 +667,9 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "alpha material setup failed: %s\n", alphaMaterial.error().message.c_str());
 			return 1;
 		}
-		eos::samples::configureMultiMaterialScene(
-			scene, cubeMesh->index, quadMesh->index, opaqueMaterial->index, alphaMaterial->index);
+		eos::samples::configureMultiMaterialScene(scene, *cubeMesh, *quadMesh, *opaqueMaterial, *alphaMaterial);
 	} else {
-		eos::samples::configureCubeScene(scene, cubeMesh->index, opaqueMaterial->index);
+		eos::samples::configureCubeScene(scene, *cubeMesh, *opaqueMaterial);
 	}
 
 	eos::render::View renderView;

@@ -63,12 +63,39 @@ with:
 node tests/vrm_reference/capture.mjs --out tests/image/golden/seed_san_three_vrm_512.png
 ```
 
-Per-backend conformance thresholds live beside the native and Chrome tests in
-`tests/CMakeLists.txt`: native `rmse <= 0.015`, `max_delta <= 128`; Chrome
-`rmse <= 0.015`, `max_delta <= 140`. Each backend also compares against its own
-exact golden with the default `rmse <= 0.002`, `max_delta <= 2`. Remaining
-differences are concentrated on outlines, PBR-fallback metal/glass parts and
-software rasterizer edge filtering.
+Conformance scoring masks to pixels that differ from the clear colour
+`(25, 25, 29)` in either image, so differences are measured on the character
+rather than diluted by the background. Thresholds live beside the native and
+Chrome tests in `tests/CMakeLists.txt`:
+
+| Capture | Native RMSE / max delta | Chrome RMSE / max delta |
+|---|---|---|
+| Canonical front, key from front-right | `0.030 / 115` | `0.030 / 135` |
+| Three-quarter, side key light (`camera_yaw=0.55`, `light_yaw=-1.1`, `light_pitch=0.55`) | `0.032 / 110` | `0.032 / 110` |
+| Fixed-step spring capture (`spring_steps=30`, head pose yaw `0.55`, pitch `-0.35`) | `0.032 / 140` | `0.032 / 140` |
+
+Each backend also compares against its own exact golden with the default
+`rmse <= 0.002`, `max_delta <= 2`. Remaining differences are concentrated on
+outlines, PBR-fallback metal/glass parts and software rasterizer edge filtering.
+
+Plain glTF skinning/morph references (`RiggedFigure` at animation time 1.0 and
+`AnimatedMorphCube` at 2.2) are rendered by the same page with the eos glTF
+viewer rig and PBCel toon shading, then scored on the masked character region:
+`rmse <= 0.085`, `max_delta <= 135` for `RiggedFigure` and `rmse <= 0.082`,
+`max_delta <= 112` for `AnimatedMorphCube` (clear colour `(25, 25, 28)`).
+
+Regenerate the extra references with:
+
+```sh
+node tests/vrm_reference/capture.mjs --out tests/image/golden/seed_san_three_vrm_3q_512.png \
+  --camera-yaw 0.55 --light-yaw -1.1 --light-pitch 0.55
+node tests/vrm_reference/capture.mjs --out tests/image/golden/seed_san_three_vrm_spring_512.png \
+  --spring-steps 30
+node tests/vrm_reference/capture.mjs --model /tests/assets/RiggedFigure/RiggedFigure.gltf \
+  --animation-time 1.0 --out tests/image/golden/rigged_figure_three_js_512.png
+node tests/vrm_reference/capture.mjs --model /tests/assets/AnimatedMorphCube/AnimatedMorphCube.gltf \
+  --animation-time 2.2 --out tests/image/golden/animated_morph_cube_three_js_512.png
+```
 
 ## Fallback
 

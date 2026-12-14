@@ -90,6 +90,11 @@ eos::math::Mat4f TransformManager::world(Entity entity) noexcept {
 	return node != nullptr ? node->world : eos::math::Mat4f::identity();
 }
 
+eos::math::Mat4f TransformManager::world(Entity entity) const noexcept {
+	const Node* node = find(entity);
+	return node != nullptr ? node->world : eos::math::Mat4f::identity();
+}
+
 uint64_t TransformManager::worldRevision(Entity entity) const noexcept {
 	const Node* node = find(entity);
 	return node != nullptr ? node->revision : 0;

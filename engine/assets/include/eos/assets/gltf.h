@@ -228,7 +228,7 @@ struct VrmSpringJoint {
 	float stiffness = 1.0f;
 	float gravityPower = 0.0f;
 	eos::math::Vec3f gravityDir{0.0f, -1.0f, 0.0f};
-	float dragForce = 0.5f;
+	float dragForce = 0.4f;
 };
 
 struct VrmSpring {

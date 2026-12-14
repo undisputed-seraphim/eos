@@ -15,6 +15,9 @@ inline constexpr float kVrmConformanceEv100 = -0.2630344058f; // -log2(1.2), exp
 inline constexpr float kVrmCameraFovY = 0.6108652382f;		  // 35 degrees
 inline constexpr float kVrmLightYaw = 0.5667292175f;
 inline constexpr float kVrmLightPitch = 0.8870356412f;
+inline constexpr float kVrmSpringStepSeconds = 1.0f / 60.0f;
+inline constexpr float kVrmSpringPoseYaw = 0.55f;
+inline constexpr float kVrmSpringPosePitch = -0.35f;
 
 struct VrmViewerOptions {
 	std::string model;
@@ -27,8 +30,11 @@ struct VrmViewerOptions {
 	bool edges = false;
 	float lightYaw = kVrmLightYaw;
 	float lightPitch = kVrmLightPitch;
+	float cameraYaw = 0.0f;
 	float animationTime = -1.0f;
 	size_t animationIndex = 0;
+	// Fixed-step spring capture. Zero leaves the authored rest pose untouched.
+	int32_t springSteps = 0;
 };
 
 struct VrmViewerScene {

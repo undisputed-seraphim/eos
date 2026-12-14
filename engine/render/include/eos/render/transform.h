@@ -23,6 +23,8 @@ public:
 	void remove(Entity entity) noexcept;
 	void clear() noexcept;
 	[[nodiscard]] eos::math::Mat4f world(Entity entity) noexcept;
+	// Cached world matrix without triggering an update; for const readers.
+	[[nodiscard]] eos::math::Mat4f world(Entity entity) const noexcept;
 	void update() noexcept;
 	[[nodiscard]] std::size_t size() const noexcept { return alive_; }
 

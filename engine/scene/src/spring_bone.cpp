@@ -57,24 +57,6 @@ namespace {
 	return eos::math::normalize({axis.x / s, axis.y / s, axis.z / s, s * 0.5f});
 }
 
-[[nodiscard]] eos::math::Mat3f rotationBasis(const eos::math::Mat4f& world) noexcept {
-	eos::math::Mat3f out;
-	for (size_t column = 0; column < 3; ++column) {
-		eos::math::Vec3f axis{
-			world(column, 0),
-			world(column, 1),
-			world(column, 2),
-		};
-		const float length = eos::math::length(axis);
-		if (length > 1.0e-8f)
-			axis = axis / length;
-		out(column, 0) = axis.x;
-		out(column, 1) = axis.y;
-		out(column, 2) = axis.z;
-	}
-	return out;
-}
-
 [[nodiscard]] eos::math::Vec3f
 closestPointOnSegment(const eos::math::Vec3f& point, const eos::math::Vec3f& a, const eos::math::Vec3f& b) noexcept {
 	const eos::math::Vec3f ab = b - a;
@@ -83,6 +65,15 @@ closestPointOnSegment(const eos::math::Vec3f& point, const eos::math::Vec3f& a, 
 		return a;
 	const float t = std::clamp(eos::math::dot(point - a, ab) / lengthSquared, 0.0f, 1.0f);
 	return a + ab * t;
+}
+
+[[nodiscard]] eos::math::Vec3f normalizedOr(const eos::math::Vec3f& value, const eos::math::Vec3f& fallback) noexcept {
+	const float length = eos::math::length(value);
+	return length > 1.0e-8f ? value / length : fallback;
+}
+
+[[nodiscard]] eos::math::Vec3f translationOf(const eos::math::Mat4f& matrix) noexcept {
+	return {matrix(3, 0), matrix(3, 1), matrix(3, 2)};
 }
 
 } // namespace
@@ -100,6 +91,7 @@ void SpringBoneSolver::bind(
 	clear();
 	if (springBone.springs.empty())
 		return;
+	scene.transforms().update();
 	colliders_.reserve(springBone.colliders.size());
 	for (const eos::assets::VrmSpringCollider& source : springBone.colliders) {
 		ColliderState state;
@@ -119,55 +111,58 @@ void SpringBoneSolver::bind(
 				if (colliderIndex < colliders_.size())
 					spring.colliders.push_back(colliderIndex);
 		}
-		for (size_t jointIndex = 0; jointIndex < source.joints.size(); ++jointIndex) {
+		// Consecutive joints form one bone/tail pair. The final joint is only
+		// the tail of the previous pair and is not simulated, matching three-vrm.
+		for (size_t jointIndex = 0; jointIndex + 1 < source.joints.size(); ++jointIndex) {
 			const eos::assets::VrmSpringJoint& joint = source.joints[jointIndex];
-			if (joint.node >= nodeEntities.size())
+			const eos::assets::VrmSpringJoint& tail = source.joints[jointIndex + 1];
+			if (joint.node >= nodeEntities.size() || tail.node >= nodeEntities.size())
 				continue;
 			JointState state;
 			state.entity = nodeEntities[joint.node];
-			state.parent = scene.transforms().parent(state.entity);
-			const eos::math::Mat4f local = scene.transforms().local(state.entity);
-			state.restTranslation = {local(3, 0), local(3, 1), local(3, 2)};
+			state.child = nodeEntities[tail.node];
+			state.center = spring.center;
+			state.restLocalMatrix = scene.transforms().local(state.entity);
+			state.restTranslation = translationOf(state.restLocalMatrix);
+			state.restRotation = decomposeRotation(state.restLocalMatrix);
 			state.restScale = {
-				eos::math::length(eos::math::Vec3f{local(0, 0), local(0, 1), local(0, 2)}),
-				eos::math::length(eos::math::Vec3f{local(1, 0), local(1, 1), local(1, 2)}),
-				eos::math::length(eos::math::Vec3f{local(2, 0), local(2, 1), local(2, 2)}),
+				eos::math::length(
+					eos::math::Vec3f{
+						state.restLocalMatrix(0, 0), state.restLocalMatrix(0, 1), state.restLocalMatrix(0, 2)}),
+				eos::math::length(
+					eos::math::Vec3f{
+						state.restLocalMatrix(1, 0), state.restLocalMatrix(1, 1), state.restLocalMatrix(1, 2)}),
+				eos::math::length(
+					eos::math::Vec3f{
+						state.restLocalMatrix(2, 0), state.restLocalMatrix(2, 1), state.restLocalMatrix(2, 2)}),
 			};
-			state.restRotation = decomposeRotation(local);
+			const eos::math::Mat4f childLocal = scene.transforms().local(state.child);
+			eos::math::Vec3f childPosition = translationOf(childLocal);
+			if (eos::math::dot(childPosition, childPosition) < 1.0e-12f) {
+				const eos::math::Vec3f restPosition = normalizedOr(state.restTranslation, {0.0f, 0.0f, 1.0f});
+				childPosition = restPosition * 0.07f;
+			}
+			state.initialLocalChildPosition = childPosition;
+			state.boneAxis = normalizedOr(childPosition, {0.0f, 0.0f, 1.0f});
 			state.hitRadius = joint.hitRadius;
 			state.stiffness = joint.stiffness;
 			state.gravityPower = joint.gravityPower;
 			state.gravityDir = joint.gravityDir;
 			state.dragForce = joint.dragForce;
-			bool foundChildLength = false;
-			if (jointIndex + 1 < source.joints.size()) {
-				const uint32_t nextNode = source.joints[jointIndex + 1].node;
-				if (nextNode < nodeEntities.size() &&
-					scene.transforms().parent(nodeEntities[nextNode]) == state.entity) {
-					const eos::math::Mat4f childLocal = scene.transforms().local(nodeEntities[nextNode]);
-					const float length =
-						eos::math::length(eos::math::Vec3f{childLocal(3, 0), childLocal(3, 1), childLocal(3, 2)});
-					if (length > 1.0e-5f) {
-						state.length = length;
-						foundChildLength = true;
-					}
-				}
-			}
-			if (!foundChildLength) {
-				for (const eos::render::Entity child : nodeEntities) {
-					if (scene.transforms().parent(child) != state.entity)
-						continue;
-					const eos::math::Mat4f childLocal = scene.transforms().local(child);
-					const float length =
-						eos::math::length(eos::math::Vec3f{childLocal(3, 0), childLocal(3, 1), childLocal(3, 2)});
-					if (length > 1.0e-5f) {
-						state.length = length;
-						break;
-					}
-				}
-			}
+			state.colliders = spring.colliders;
+
+			const eos::math::Mat4f centerWorld =
+				state.center ? scene.transforms().world(state.center) : eos::math::Mat4f::identity();
+			const eos::math::Mat4f worldToCenter =
+				state.center ? eos::math::inverse(centerWorld) : eos::math::Mat4f::identity();
+			const eos::math::Mat4f boneWorld = scene.transforms().world(state.entity);
+			const eos::math::Vec3f tailWorld =
+				eos::math::transformPointAffine(boneWorld, state.initialLocalChildPosition);
+			state.currentTail = eos::math::transformPointAffine(worldToCenter, tailWorld);
+			state.previousTail = state.currentTail;
+
 			const size_t stored = joints_.size();
-			joints_.push_back(state);
+			joints_.push_back(std::move(state));
 			spring.joints.push_back(stored);
 		}
 		if (!spring.joints.empty())
@@ -178,78 +173,77 @@ void SpringBoneSolver::bind(
 void SpringBoneSolver::step(eos::render::Scene& scene, float deltaSeconds) {
 	if (deltaSeconds <= 0.0f || joints_.empty())
 		return;
-	const float dt = std::min(deltaSeconds, 0.05f);
+	const float delta = deltaSeconds;
 	scene.transforms().update();
-	for (SpringState& spring : springs_) {
+	for (const SpringState& spring : springs_) {
 		for (const size_t jointIndex : spring.joints) {
 			JointState& joint = joints_[jointIndex];
 			if (!joint.entity)
 				continue;
+			const eos::math::Mat4f centerWorld =
+				joint.center ? scene.transforms().world(joint.center) : eos::math::Mat4f::identity();
+			const eos::math::Mat4f worldToCenter =
+				joint.center ? eos::math::inverse(centerWorld) : eos::math::Mat4f::identity();
+			const eos::math::Mat4f boneWorld = scene.transforms().world(joint.entity);
+			const eos::math::Vec3f worldPosition = translationOf(boneWorld);
+			const eos::math::Vec3f childWorldPosition =
+				joint.child ? translationOf(scene.transforms().world(joint.child))
+							: eos::math::transformPointAffine(boneWorld, joint.initialLocalChildPosition);
+			const float worldSpaceBoneLength = eos::math::length(worldPosition - childWorldPosition);
+
+			const eos::render::Entity parent = scene.transforms().parent(joint.entity);
 			const eos::math::Mat4f parentWorld =
-				joint.parent ? scene.transforms().world(joint.parent) : eos::math::Mat4f::identity();
-			const eos::math::Mat4f world = scene.transforms().world(joint.entity);
-			const eos::math::Vec3f head{world(3, 0), world(3, 1), world(3, 2)};
-			const eos::math::Mat3f parentBasis = rotationBasis(parentWorld);
-			const eos::math::Vec3f restAxis = eos::math::rotate(joint.restRotation, {0.0f, 1.0f, 0.0f});
-			const eos::math::Vec3f restDirection = parentBasis * restAxis;
-			const eos::math::Vec3f restTail = head + restDirection * joint.length;
-			if (!joint.initialized) {
-				joint.currentTail = restTail;
-				joint.previousTail = restTail;
-				joint.initialized = true;
-			}
-			eos::math::Vec3f tail = joint.currentTail;
-			const eos::math::Vec3f velocity = tail - joint.previousTail;
-			joint.previousTail = joint.currentTail;
+				parent ? scene.transforms().world(parent) : eos::math::Mat4f::identity();
+			const eos::math::Mat4f restWorld = parentWorld * joint.restLocalMatrix;
+			const eos::math::Mat4f restWorldInverse = eos::math::inverse(restWorld);
+			const eos::math::Vec3f worldSpaceBoneAxis =
+				normalizedOr(eos::math::transformVector(restWorld, joint.boneAxis), {0.0f, 0.0f, 1.0f});
 
-			// Verlet-style mass-spring toward the rest tail, with drag damping.
-			const float drag = std::clamp(1.0f - joint.dragForce * dt, 0.0f, 1.0f);
-			tail = tail + velocity * drag;
-			tail = tail + joint.gravityDir * (joint.gravityPower * dt * dt * 9.81f);
-			const float stiffness = std::clamp(joint.stiffness * dt, 0.0f, 1.0f);
-			tail = tail + (restTail - tail) * stiffness;
+			// Inertia is integrated in center space, then moved to world space
+			// where stiffness and gravity are applied in spec units.
+			eos::math::Vec3f nextCenter =
+				joint.currentTail + (joint.currentTail - joint.previousTail) * (1.0f - joint.dragForce);
+			eos::math::Vec3f nextTail = eos::math::transformPointAffine(centerWorld, nextCenter);
+			nextTail = nextTail + worldSpaceBoneAxis * (joint.stiffness * delta) +
+					   joint.gravityDir * (joint.gravityPower * delta);
+			nextTail =
+				worldPosition + normalizedOr(nextTail - worldPosition, worldSpaceBoneAxis) * worldSpaceBoneLength;
 
-			// Keep the segment length fixed around the joint head.
-			eos::math::Vec3f direction = tail - head;
-			if (eos::math::dot(direction, direction) < 1.0e-10f)
-				direction = restDirection;
-			direction = eos::math::normalize(direction);
-			tail = head + direction * joint.length;
-
-			// Sphere and capsule colliders push the tail away from their surface.
-			for (const size_t colliderIndex : spring.colliders) {
+			for (const size_t colliderIndex : joint.colliders) {
 				const ColliderState& collider = colliders_[colliderIndex];
 				if (!collider.entity)
 					continue;
 				const eos::math::Mat4f colliderWorld = scene.transforms().world(collider.entity);
-				const eos::math::Vec3f center = eos::math::transformPointAffine(colliderWorld, collider.shape.offset);
-				eos::math::Vec3f nearest = center;
+				const eos::math::Vec3f offsetPoint =
+					eos::math::transformPointAffine(colliderWorld, collider.shape.offset);
+				eos::math::Vec3f deltaVec{};
 				if (collider.shape.shape == eos::assets::VrmColliderShape::Capsule) {
-					const eos::math::Vec3f tailWorld =
+					const eos::math::Vec3f tailPoint =
 						eos::math::transformPointAffine(colliderWorld, collider.shape.tail);
-					nearest = closestPointOnSegment(tail, center, tailWorld);
+					const eos::math::Vec3f nearest = closestPointOnSegment(nextTail, offsetPoint, tailPoint);
+					deltaVec = nextTail - nearest;
+				} else {
+					deltaVec = nextTail - offsetPoint;
 				}
-				const float minimum = std::max(collider.shape.radius + joint.hitRadius, 0.0f);
-				eos::math::Vec3f delta = tail - nearest;
-				const float distanceSquared = eos::math::dot(delta, delta);
-				if (distanceSquared < minimum * minimum) {
-					const float distance = std::sqrt(distanceSquared);
-					const eos::math::Vec3f normal =
-						distance > 1.0e-6f ? delta / distance : eos::math::Vec3f{0.0f, 1.0f, 0.0f};
-					tail = nearest + normal * minimum;
-					direction = eos::math::normalize(tail - head);
-					tail = head + direction * joint.length;
+				const float distance = eos::math::length(deltaVec);
+				const float signedDistance = distance - collider.shape.radius - joint.hitRadius;
+				if (signedDistance < 0.0f) {
+					const eos::math::Vec3f normal = normalizedOr(deltaVec, {0.0f, 1.0f, 0.0f});
+					nextTail = nextTail + normal * (-signedDistance);
+					nextTail = worldPosition +
+							   normalizedOr(nextTail - worldPosition, worldSpaceBoneAxis) * worldSpaceBoneLength;
 				}
 			}
-			joint.currentTail = tail;
 
-			// Convert the world-space tail direction into a local rotation that
-			// preserves the joint's rest translation and scale.
-			const eos::math::Vec3f parentDirection = eos::math::transpose(parentBasis) * direction;
-			const eos::math::Quat delta = rotationFromTo(restAxis, parentDirection);
-			const eos::math::Quat localRotation = eos::math::normalize(delta * joint.restRotation);
-			const eos::math::Mat4f local = eos::math::compose(joint.restTranslation, localRotation, joint.restScale);
-			scene.transforms().setLocal(joint.entity, local);
+			joint.previousTail = joint.currentTail;
+			joint.currentTail = eos::math::transformPointAffine(worldToCenter, nextTail);
+
+			const eos::math::Vec3f localTail =
+				normalizedOr(eos::math::transformPointAffine(restWorldInverse, nextTail), joint.boneAxis);
+			const eos::math::Quat localRotation =
+				eos::math::normalize(joint.restRotation * rotationFromTo(joint.boneAxis, localTail));
+			scene.transforms().setLocal(
+				joint.entity, eos::math::compose(joint.restTranslation, localRotation, joint.restScale));
 			scene.transforms().update();
 		}
 	}

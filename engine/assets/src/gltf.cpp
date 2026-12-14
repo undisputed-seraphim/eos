@@ -463,7 +463,7 @@ parseMtoonMaterial(const boost::json::object& extension, const std::vector<uint3
 					joint.stiffness = jsonFloat(jsonMember(*jointObject, "stiffness"), 1.0f);
 					joint.gravityPower = jsonFloat(jsonMember(*jointObject, "gravityPower"), 0.0f);
 					joint.gravityDir = jsonVec3(jsonMember(*jointObject, "gravityDir"), {0.0f, -1.0f, 0.0f});
-					joint.dragForce = jsonFloat(jsonMember(*jointObject, "dragForce"), 0.5f);
+					joint.dragForce = jsonFloat(jsonMember(*jointObject, "dragForce"), 0.4f);
 					springValue.joints.push_back(joint);
 				}
 			}
@@ -667,7 +667,6 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 			if (mtoon == nullptr)
 				continue;
 			markRawTexture(jsonMember(*mtoon, "shadeMultiplyTexture"));
-			markRawTexture(jsonMember(*mtoon, "shadingShiftTexture"));
 			markRawTexture(jsonMember(*mtoon, "rimMultiplyTexture"));
 			markRawTexture(jsonMember(*mtoon, "matcapTexture"));
 		}
@@ -787,6 +786,32 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 				extensions != nullptr ? jsonObject(jsonMember(*extensions, "VRMC_materials_mtoon")) : nullptr;
 			if (mtoon != nullptr)
 				material.mtoon = parseMtoonMaterial(*mtoon, textureToAsset);
+		}
+		const auto validateSlot = [&](const TextureSlot& slot, std::string_view name) -> Result<void> {
+			if (slot.texCoord > 1) {
+				return makeError(
+					"material '" + std::string(source.name != nullptr ? source.name : "") + "' texture '" +
+						std::string(name) + "' uses TEXCOORD_" + std::to_string(slot.texCoord) +
+						"; only TEXCOORD_0 and TEXCOORD_1 are supported",
+					"eos.assets");
+			}
+			return {};
+		};
+		const std::pair<const TextureSlot*, std::string_view> slots[] = {
+			{&material.baseColorSlot, "baseColor"},
+			{&material.normalSlot, "normal"},
+			{&material.occlusionSlot, "occlusion"},
+			{&material.emissiveSlot, "emissive"},
+			{&material.mtoon.shadeMultiplyTexture, "shadeMultiply"},
+			{&material.mtoon.shadingShiftTexture, "shadingShift"},
+			{&material.mtoon.matcapTexture, "matcap"},
+			{&material.mtoon.rimMultiplyTexture, "rimMultiply"},
+			{&material.mtoon.outlineWidthMultiplyTexture, "outlineWidthMultiply"},
+			{&material.mtoon.uvAnimationMaskTexture, "uvAnimationMask"},
+		};
+		for (const auto& [slot, name] : slots) {
+			if (auto validated = validateSlot(*slot, name); !validated)
+				return makeError(validated.error().message, validated.error().code);
 		}
 		asset.materials.push_back(std::move(material));
 	}

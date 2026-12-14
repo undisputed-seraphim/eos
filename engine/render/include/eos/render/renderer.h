@@ -24,6 +24,7 @@
 #include "eos/render/frame_data.h"
 #include "eos/render/frame_graph.h"
 #include "eos/render/pipeline_desc.h"
+#include "eos/render/resource_handles.h"
 #include "eos/render/scene.h"
 #include "eos/render/shadow.h"
 #include "eos/render/texture_registry.h"
@@ -84,22 +85,6 @@ struct MeshDesc {
 	// Optional debug name for feature-resolution errors. The handle is always
 	// included as well because names can repeat.
 	std::string_view name;
-};
-
-struct MeshHandle {
-	uint32_t index = UINT32_MAX;
-	uint32_t generation = 0;
-
-	[[nodiscard]] constexpr explicit operator bool() const noexcept { return index != UINT32_MAX; }
-	[[nodiscard]] friend constexpr bool operator==(const MeshHandle&, const MeshHandle&) noexcept = default;
-};
-
-struct MaterialHandle {
-	uint32_t index = UINT32_MAX;
-	uint32_t generation = 0;
-
-	[[nodiscard]] constexpr explicit operator bool() const noexcept { return index != UINT32_MAX; }
-	[[nodiscard]] friend constexpr bool operator==(const MaterialHandle&, const MaterialHandle&) noexcept = default;
 };
 
 // Per-character screen-space edge styling. The edge pass reads these values
@@ -344,6 +329,24 @@ struct ObjectData {
 };
 
 static_assert(sizeof(ObjectData) == 160);
+
+// Per-frame skinned world-bounds cache keyed by (skin, mesh). The bounds
+// depend on both the joint palette and the mesh local bounds, so a shared skin
+// must not return the first mesh's bounds to every render item.
+class SkinnedBoundsCache {
+public:
+	void advanceFrame() noexcept;
+	[[nodiscard]] eos::math::AABB query(
+		uint32_t skin,
+		uint32_t mesh,
+		const eos::math::AABB& meshBounds,
+		std::span<const eos::math::Mat4f> palette) noexcept;
+	void clear() noexcept;
+
+private:
+	uint32_t frame_ = 0;
+	std::vector<std::pair<uint64_t, eos::math::AABB>> entries_;
+};
 
 // Engine renderer: instanced forward rendering with a material-definition
 // registry, mesh registry, depth/normal/ID prepass, 4x MSAA and an explicit
@@ -650,6 +653,8 @@ private:
 	Result<wgpu::Sampler> getDefaultSampler(std::string_view name, wgpu::SamplerBindingType type);
 	Result<void> createTexture(const MaterialTexture& texture, TextureResource& out);
 	void releaseMaterialTextures(MaterialInstance& material);
+	[[nodiscard]] Mesh* findMesh(MeshHandle handle) noexcept;
+	[[nodiscard]] const Mesh* findMesh(MeshHandle handle) const noexcept;
 	[[nodiscard]] MaterialInstance* findMaterial(MaterialHandle handle) noexcept;
 	[[nodiscard]] const MaterialInstance* findMaterial(MaterialHandle handle) const noexcept;
 	[[nodiscard]] bool materialAlive(uint32_t index) const noexcept;
@@ -793,10 +798,13 @@ private:
 	std::vector<uint64_t> objectSlotLastFrame_;
 	std::vector<uint32_t> freeObjectSlots_;
 	uint64_t objectFrame_ = 0;
-	mutable std::vector<eos::math::AABB> skinBoundsCache_;
-	mutable std::vector<uint32_t> skinBoundsStamp_;
-	mutable uint32_t skinBoundsFrame_ = 0;
+	mutable SkinnedBoundsCache skinBoundsCache_;
 	std::vector<MorphDeltaVertex> morphData_;
+	struct MorphRange {
+		size_t offset = 0;
+		size_t count = 0;
+	};
+	std::vector<MorphRange> freeMorphRanges_;
 	uint32_t morphCapacity_ = 0;
 	std::vector<float> morphWeightData_;
 	uint32_t morphWeightCapacity_ = 0;
@@ -860,6 +868,7 @@ private:
 	std::vector<eos::render::RenderItem> preparedItems_;
 	std::vector<PreparedRequirement> preparedRequirements_;
 	FlatSet<uint64_t> reportedInvalidPairs_;
+	FlatSet<uint32_t> reportedStaleRenderables_;
 	wgpu::TextureFormat preparedFormat_ = wgpu::TextureFormat::Undefined;
 	PipelineRef preparedOutput_;
 	PipelineRef preparedEdge_;

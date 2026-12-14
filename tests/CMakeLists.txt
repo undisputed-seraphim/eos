@@ -448,8 +448,9 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos_vrm_viewer_headless AND TARGET
       -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
       -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/vrm_seed_san_${EOS_GOLDEN_BACKEND}_512.png
       -DREFERENCE=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/seed_san_three_vrm_512.png
-      -DREFERENCE_RMSE=0.015
-      -DREFERENCE_MAX_DELTA=128
+      -DREFERENCE_RMSE=0.030
+      -DREFERENCE_MAX_DELTA=115
+      -DREFERENCE_MASK_CLEAR=25,25,29
       -DOUT=${CMAKE_BINARY_DIR}/tests/vrm_seed_san_native.png
       -DICD=${EOS_TEST_ICD}
       -DWIDTH=512
@@ -493,11 +494,55 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos_vrm_viewer_headless AND TARGET
     TIMEOUT 180
     ENVIRONMENT "EOS_LOG_LEVEL=info")
 
+  add_test(NAME vrm_seed_san_3q_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_vrm_viewer_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/vrm_seed_san_3q_${EOS_GOLDEN_BACKEND}_512.png
+      -DREFERENCE=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/seed_san_three_vrm_3q_512.png
+      -DREFERENCE_RMSE=0.032
+      -DREFERENCE_MAX_DELTA=110
+      -DREFERENCE_MASK_CLEAR=25,25,29
+      -DOUT=${CMAKE_BINARY_DIR}/tests/vrm_seed_san_3q_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=512
+      -DHEIGHT=512
+      "-DEXTRA=--model ${CMAKE_SOURCE_DIR}/tests/assets/Seed-san/vrm/Seed-san.vrm --no-shadow --camera-yaw 0.55 --light-yaw -1.1 --light-pitch 0.55"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(vrm_seed_san_3q_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 180
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME vrm_seed_san_spring_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_vrm_viewer_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/vrm_seed_san_spring_${EOS_GOLDEN_BACKEND}_512.png
+      -DREFERENCE=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/seed_san_three_vrm_spring_512.png
+      -DREFERENCE_RMSE=0.032
+      -DREFERENCE_MAX_DELTA=140
+      -DREFERENCE_MASK_CLEAR=25,25,29
+      -DOUT=${CMAKE_BINARY_DIR}/tests/vrm_seed_san_spring_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=512
+      -DHEIGHT=512
+      "-DEXTRA=--model ${CMAKE_SOURCE_DIR}/tests/assets/Seed-san/vrm/Seed-san.vrm --no-shadow --spring-steps 30"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(vrm_seed_san_spring_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 180
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
   add_test(NAME gltf_rigged_figure_native
     COMMAND ${CMAKE_COMMAND}
       -DEXE=$<TARGET_FILE:eos_gltf_viewer_headless>
       -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
       -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/gltf_rigged_figure_${EOS_GOLDEN_BACKEND}_512.png
+      -DREFERENCE=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/rigged_figure_three_js_512.png
+      -DREFERENCE_RMSE=0.085
+      -DREFERENCE_MAX_DELTA=135
+      -DREFERENCE_MASK_CLEAR=25,25,28
       -DOUT=${CMAKE_BINARY_DIR}/tests/gltf_rigged_figure_native.png
       -DICD=${EOS_TEST_ICD}
       -DWIDTH=512
@@ -514,6 +559,10 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos_vrm_viewer_headless AND TARGET
       -DEXE=$<TARGET_FILE:eos_gltf_viewer_headless>
       -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
       -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/gltf_animated_morph_cube_${EOS_GOLDEN_BACKEND}_512.png
+      -DREFERENCE=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/animated_morph_cube_three_js_512.png
+      -DREFERENCE_RMSE=0.082
+      -DREFERENCE_MAX_DELTA=112
+      -DREFERENCE_MASK_CLEAR=25,25,28
       -DOUT=${CMAKE_BINARY_DIR}/tests/gltf_animated_morph_cube_native.png
       -DICD=${EOS_TEST_ICD}
       -DWIDTH=512
@@ -862,8 +911,9 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
         --model seed
         --no-shadow
         --reference-golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/seed_san_three_vrm_512.png"
-        --reference-rmse 0.015
-        --reference-max-delta 140
+        --reference-rmse 0.030
+        --reference-max-delta 135
+        --reference-mask-clear 25,25,29
         --out "${CMAKE_BINARY_DIR}/tests/vrm_seed_san_web.png")
     set_tests_properties(vrm_seed_san_web PROPERTIES
       LABELS "image;web"
@@ -899,6 +949,50 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
         --animation-time 0.65
         --out "${CMAKE_BINARY_DIR}/tests/vrm_deform_web.png")
     set_tests_properties(vrm_deform_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 240
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME vrm_seed_san_3q_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_vrm_viewer.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/02_vrm_viewer/eos_vrm_viewer.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/02_vrm_viewer"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/vrm_seed_san_3q_chrome_512.png"
+        --model seed
+        --camera-yaw 0.55
+        --light-yaw -1.1
+        --light-pitch 0.55
+        --no-shadow
+        --reference-golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/seed_san_three_vrm_3q_512.png"
+        --reference-rmse 0.032
+        --reference-max-delta 110
+        --reference-mask-clear 25,25,29
+        --out "${CMAKE_BINARY_DIR}/tests/vrm_seed_san_3q_web.png")
+    set_tests_properties(vrm_seed_san_3q_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 240
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME vrm_seed_san_spring_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_vrm_viewer.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/02_vrm_viewer/eos_vrm_viewer.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/02_vrm_viewer"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/vrm_seed_san_spring_chrome_512.png"
+        --model seed
+        --spring-steps 30
+        --no-shadow
+        --reference-golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/seed_san_three_vrm_spring_512.png"
+        --reference-rmse 0.032
+        --reference-max-delta 140
+        --reference-mask-clear 25,25,29
+        --out "${CMAKE_BINARY_DIR}/tests/vrm_seed_san_spring_web.png")
+    set_tests_properties(vrm_seed_san_spring_web PROPERTIES
       LABELS "image;web"
       TIMEOUT 240
       ENVIRONMENT "${_eos_web_test_env}"

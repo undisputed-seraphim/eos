@@ -1,5 +1,6 @@
 #include <boost/test/unit_test.hpp>
 
+#include <array>
 #include <cmath>
 
 #include "eos/core/math.h"
@@ -139,12 +140,14 @@ BOOST_AUTO_TEST_CASE(scene_owns_camera_and_environment) {
 BOOST_AUTO_TEST_CASE(renderable_components) {
 	eos::render::RenderableManager renderables;
 	const Entity entity{0, 1};
-	renderables.add(entity, {.mesh = 2, .material = 3, .queue = 4, .priority = 5, .visible = false});
+	const eos::render::MeshHandle mesh{2, 1};
+	const eos::render::MaterialHandle material{3, 1};
+	renderables.add(entity, {.mesh = mesh, .material = material, .queue = 4, .priority = 5, .visible = false});
 
 	const eos::render::Renderable* renderable = renderables.get(entity);
 	BOOST_REQUIRE(renderable != nullptr);
-	BOOST_CHECK_EQUAL(renderable->mesh, 2u);
-	BOOST_CHECK_EQUAL(renderable->material, 3u);
+	BOOST_CHECK(renderable->mesh == mesh);
+	BOOST_CHECK(renderable->material == material);
 	BOOST_CHECK_EQUAL(renderable->queue, 4u);
 	BOOST_CHECK_EQUAL(renderable->priority, 5u);
 	BOOST_CHECK(!renderable->visible);
@@ -248,9 +251,11 @@ BOOST_AUTO_TEST_CASE(scene_builds_visible_items) {
 	scene.transforms().setLocal(nearEntity, eos::math::translationMatrix({0.0f, 0.0f, 9.0f}));
 	scene.transforms().setLocal(farEntity, eos::math::translationMatrix({0.0f, 0.0f, -10.0f}));
 	scene.transforms().setLocal(hiddenEntity, eos::math::translationMatrix({0.0f, 0.0f, 0.0f}));
-	scene.renderables().add(nearEntity, {.mesh = 0, .material = 0, .stencilReference = 7});
-	scene.renderables().add(farEntity, {.mesh = 0, .material = 0});
-	scene.renderables().add(hiddenEntity, {.mesh = 0, .material = 0, .visible = false});
+	const eos::render::MeshHandle mesh{0, 1};
+	const eos::render::MaterialHandle material{0, 1};
+	scene.renderables().add(nearEntity, {.mesh = mesh, .material = material, .stencilReference = 7});
+	scene.renderables().add(farEntity, {.mesh = mesh, .material = material});
+	scene.renderables().add(hiddenEntity, {.mesh = mesh, .material = material, .visible = false});
 
 	const std::span<const eos::render::RenderItem> items = scene.buildRenderItems();
 	BOOST_REQUIRE_EQUAL(items.size(), 2u);
@@ -265,6 +270,24 @@ BOOST_AUTO_TEST_CASE(scene_builds_visible_items) {
 	BOOST_CHECK(scene.renderables().get(nearEntity) == nullptr);
 	BOOST_CHECK(!scene.entities().valid(nearEntity));
 	BOOST_CHECK_EQUAL(scene.buildRenderItems().size(), 1u);
+}
+
+BOOST_AUTO_TEST_CASE(skinned_bounds_cache_keys_by_skin_and_mesh) {
+	eos::render::SkinnedBoundsCache cache;
+	const std::array<eos::math::Mat4f, 1> palette = {eos::math::translationMatrix({10.0f, 0.0f, 0.0f})};
+	const eos::math::AABB small{{0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}};
+	const eos::math::AABB large{{0.0f, 0.0f, 0.0f}, {2.0f, 2.0f, 2.0f}};
+	cache.advanceFrame();
+	const eos::math::AABB first = cache.query(1, 11, small, palette);
+	const eos::math::AABB second = cache.query(1, 12, large, palette);
+	BOOST_CHECK_CLOSE(first.center().x, 10.5f, 0.001f);
+	BOOST_CHECK_CLOSE(second.center().x, 11.0f, 0.001f);
+	BOOST_CHECK_CLOSE(second.extents().x, 1.0f, 0.001f);
+
+	const std::array<eos::math::Mat4f, 1> moved = {eos::math::translationMatrix({20.0f, 0.0f, 0.0f})};
+	cache.advanceFrame();
+	const eos::math::AABB refreshed = cache.query(1, 11, small, moved);
+	BOOST_CHECK_CLOSE(refreshed.center().x, 20.5f, 0.001f);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

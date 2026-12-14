@@ -463,9 +463,9 @@ eos::Result<std::vector<eos::render::MaterialHandle>> createMToonCards(eos::rend
 
 void configureMToonCardsScene(
 	eos::render::Scene& scene,
-	uint32_t mesh,
-	std::span<const uint32_t> materials,
-	uint32_t mirroredMesh) {
+	eos::render::MeshHandle mesh,
+	std::span<const eos::render::MaterialHandle> materials,
+	eos::render::MeshHandle mirroredMesh) {
 	scene.clear();
 	scene.camera.position = {0.0f, 0.0f, 7.2f};
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
@@ -506,12 +506,12 @@ void configureMToonCardsScene(
 
 void configureShadowScene(
 	eos::render::Scene& scene,
-	uint32_t quadMesh,
-	uint32_t cubeMesh,
-	uint32_t groundMaterial,
-	uint32_t cubeMaterial,
-	uint32_t alphaMaterial,
-	uint32_t blendedMaterial,
+	eos::render::MeshHandle quadMesh,
+	eos::render::MeshHandle cubeMesh,
+	eos::render::MaterialHandle groundMaterial,
+	eos::render::MaterialHandle cubeMaterial,
+	eos::render::MaterialHandle alphaMaterial,
+	eos::render::MaterialHandle blendedMaterial,
 	bool lowSun) {
 	scene.clear();
 	scene.camera.position = {4.2f, 4.0f, 6.0f};
@@ -526,11 +526,12 @@ void configureShadowScene(
 	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
 	scene.lights.keyLight().illuminance = 100000.0f;
 
-	const auto addEntity = [&](uint32_t mesh, uint32_t material, const eos::math::Mat4f& transform) {
-		const eos::render::Entity entity = scene.create();
-		scene.transforms().setLocal(entity, transform);
-		scene.renderables().add(entity, {.mesh = mesh, .material = material});
-	};
+	const auto addEntity =
+		[&](eos::render::MeshHandle mesh, eos::render::MaterialHandle material, const eos::math::Mat4f& transform) {
+			const eos::render::Entity entity = scene.create();
+			scene.transforms().setLocal(entity, transform);
+			scene.renderables().add(entity, {.mesh = mesh, .material = material});
+		};
 
 	// Large flat ground box.
 	addEntity(
@@ -582,8 +583,8 @@ void configureShadowScene(
 
 void configureSphereScene(
 	eos::render::Scene& scene,
-	uint32_t mesh,
-	uint32_t material,
+	eos::render::MeshHandle mesh,
+	eos::render::MaterialHandle material,
 	float illuminance,
 	float ambientFraction) {
 	scene.clear();
@@ -601,7 +602,7 @@ void configureSphereScene(
 	scene.renderables().add(entity, {.mesh = mesh, .material = material});
 }
 
-void configureCubeScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material) {
+void configureCubeScene(eos::render::Scene& scene, eos::render::MeshHandle mesh, eos::render::MaterialHandle material) {
 	scene.clear();
 	scene.camera.position = {1.9f, 1.3f, 2.4f};
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
@@ -618,10 +619,10 @@ void configureCubeScene(eos::render::Scene& scene, uint32_t mesh, uint32_t mater
 
 void configureMultiMaterialScene(
 	eos::render::Scene& scene,
-	uint32_t cubeMesh,
-	uint32_t quadMesh,
-	uint32_t opaqueMaterial,
-	uint32_t alphaMaterial) {
+	eos::render::MeshHandle cubeMesh,
+	eos::render::MeshHandle quadMesh,
+	eos::render::MaterialHandle opaqueMaterial,
+	eos::render::MaterialHandle alphaMaterial) {
 	scene.clear();
 	scene.camera.position = {5.5f, 4.0f, 7.0f};
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
@@ -658,9 +659,9 @@ void configureMultiMaterialScene(
 
 void configureMultiDefinitionScene(
 	eos::render::Scene& scene,
-	uint32_t cubeMesh,
-	uint32_t defaultMaterial,
-	uint32_t flatMaterial) {
+	eos::render::MeshHandle cubeMesh,
+	eos::render::MaterialHandle defaultMaterial,
+	eos::render::MaterialHandle flatMaterial) {
 	scene.clear();
 	scene.camera.position = {3.4f, 2.6f, 5.0f};
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
@@ -670,7 +671,7 @@ void configureMultiDefinitionScene(
 	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
 	scene.lights.keyLight().illuminance = 100000.0f;
 
-	const auto addCube = [&](const eos::math::Vec3f& position, float angle, uint32_t material) {
+	const auto addCube = [&](const eos::math::Vec3f& position, float angle, eos::render::MaterialHandle material) {
 		const eos::render::Entity entity = scene.create();
 		scene.transforms().setLocal(
 			entity,
@@ -683,7 +684,11 @@ void configureMultiDefinitionScene(
 	addCube({1.1f, 0.0f, 0.0f}, -0.45f, flatMaterial);
 }
 
-void configureOutlineScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material, bool screenMode) {
+void configureOutlineScene(
+	eos::render::Scene& scene,
+	eos::render::MeshHandle mesh,
+	eos::render::MaterialHandle material,
+	bool screenMode) {
 	scene.clear();
 	scene.camera.position = {0.0f, 0.0f, 5.0f};
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
@@ -701,7 +706,11 @@ void configureOutlineScene(eos::render::Scene& scene, uint32_t mesh, uint32_t ma
 	scene.renderables().add(entity, {.mesh = mesh, .material = material});
 }
 
-void configureOutlineLitScene(eos::render::Scene& scene, uint32_t mesh, uint32_t unlitMaterial, uint32_t litMaterial) {
+void configureOutlineLitScene(
+	eos::render::Scene& scene,
+	eos::render::MeshHandle mesh,
+	eos::render::MaterialHandle unlitMaterial,
+	eos::render::MaterialHandle litMaterial) {
 	scene.clear();
 	scene.camera.position = {0.0f, 0.0f, 6.0f};
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
@@ -711,7 +720,7 @@ void configureOutlineLitScene(eos::render::Scene& scene, uint32_t mesh, uint32_t
 	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
 	scene.lights.keyLight().illuminance = 100000.0f;
 
-	const auto add = [&](uint32_t material, float x) {
+	const auto add = [&](eos::render::MaterialHandle material, float x) {
 		const eos::render::Entity entity = scene.create();
 		scene.transforms().setLocal(
 			entity, eos::math::translationMatrix({x, 0.0f, 0.0f}) * eos::math::scaleMatrix({1.25f, 1.25f, 1.25f}));
@@ -723,9 +732,9 @@ void configureOutlineLitScene(eos::render::Scene& scene, uint32_t mesh, uint32_t
 
 void configureBlendOutlineScene(
 	eos::render::Scene& scene,
-	uint32_t mesh,
-	uint32_t blendedMaterial,
-	uint32_t zWriteMaterial) {
+	eos::render::MeshHandle mesh,
+	eos::render::MaterialHandle blendedMaterial,
+	eos::render::MaterialHandle zWriteMaterial) {
 	scene.clear();
 	scene.camera.position = {0.0f, 0.0f, 6.0f};
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
@@ -735,7 +744,7 @@ void configureBlendOutlineScene(
 	scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
 	scene.lights.keyLight().illuminance = 100000.0f;
 
-	const auto add = [&](uint32_t material, float x) {
+	const auto add = [&](eos::render::MaterialHandle material, float x) {
 		const eos::render::Entity entity = scene.create();
 		scene.transforms().setLocal(
 			entity, eos::math::translationMatrix({x, 0.0f, 0.0f}) * eos::math::scaleMatrix({1.25f, 1.25f, 1.25f}));
@@ -747,8 +756,8 @@ void configureBlendOutlineScene(
 
 void configureEdgeScene(
 	eos::render::Scene& scene,
-	uint32_t mesh,
-	uint32_t material,
+	eos::render::MeshHandle mesh,
+	eos::render::MaterialHandle material,
 	eos::render::EdgeGroupHandle firstGroup,
 	eos::render::EdgeGroupHandle secondGroup) {
 	scene.clear();
@@ -772,10 +781,10 @@ void configureEdgeScene(
 
 void configureEyebrowScene(
 	eos::render::Scene& scene,
-	uint32_t quadMesh,
-	uint32_t hairMaterial,
-	uint32_t eyebrowMaterial,
-	uint32_t secondOccluderMaterial,
+	eos::render::MeshHandle quadMesh,
+	eos::render::MaterialHandle hairMaterial,
+	eos::render::MaterialHandle eyebrowMaterial,
+	eos::render::MaterialHandle secondOccluderMaterial,
 	bool deepSameReference) {
 	scene.clear();
 	scene.camera.position = {0.0f, 0.0f, 3.4f};
@@ -919,13 +928,13 @@ eos::Result<void> configureDeformScene(eos::render::Renderer& renderer, eos::ren
 	const eos::render::Entity ground = scene.create();
 	scene.transforms().setLocal(
 		ground, eos::math::translationMatrix({0.0f, -1.0f, 0.0f}) * eos::math::scaleMatrix({8.0f, 0.1f, 8.0f}));
-	scene.renderables().add(ground, {.mesh = groundMesh->index, .material = groundMaterial->index});
+	scene.renderables().add(ground, {.mesh = *groundMesh, .material = *groundMaterial});
 
 	const eos::render::Entity caster = scene.create();
 	scene.renderables().add(
 		caster,
-		{.mesh = deformMesh->index,
-		 .material = casterMaterial->index,
+		{.mesh = *deformMesh,
+		 .material = *casterMaterial,
 		 .edgeGroup = *edgeGroup,
 		 .skin = *skin,
 		 .morphWeights = morphWeights});

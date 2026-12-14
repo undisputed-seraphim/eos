@@ -86,6 +86,13 @@ bool parseFloat(std::string_view text, float& out) {
 	return result.ec == std::errc{} && result.ptr == end;
 }
 
+bool parseI32(std::string_view text, int32_t& out) {
+	const auto* begin = text.data();
+	const auto* end = text.data() + text.size();
+	const auto result = std::from_chars(begin, end, out);
+	return result.ec == std::errc{} && result.ptr == end;
+}
+
 bool parseU32(std::string_view text, uint32_t& out) {
 	const auto* begin = text.data();
 	const auto* end = text.data() + text.size();
@@ -116,6 +123,14 @@ bool parseArgs(int argc, char** argv, AppOptions& options) {
 		} else if (arg == "--tonemap" && i + 1 < argc) {
 			if (!parseU32(argv[++i], options.viewer.outputTransform))
 				return false;
+		} else if (arg == "--camera-yaw" && i + 1 < argc) {
+			if (!parseFloat(argv[++i], options.viewer.cameraYaw))
+				return false;
+		} else if (arg == "--spring-steps" && i + 1 < argc) {
+			int32_t count = 0;
+			if (!parseI32(argv[++i], count))
+				return false;
+			options.viewer.springSteps = count;
 		} else if (arg == "--animation-time" && i + 1 < argc) {
 			if (!parseFloat(argv[++i], options.viewer.animationTime))
 				return false;
@@ -134,8 +149,9 @@ bool parseArgs(int argc, char** argv, AppOptions& options) {
 			std::fprintf(
 				stderr,
 				"usage: eos_vrm_viewer [--model FILE] [--ev EV100] [--illuminance F] "
-				"[--ambient-fraction F] [--light-yaw F] [--light-pitch F] [--tonemap N] "
-				"[--animation-time SECONDS] [--animation-index N] [--no-outline] [--no-shadow] [--edges]\n");
+				"[--ambient-fraction F] [--light-yaw F] [--light-pitch F] [--camera-yaw F] [--tonemap N] "
+				"[--animation-time SECONDS] [--animation-index N] [--spring-steps N] [--no-outline] [--no-shadow] "
+				"[--edges]\n");
 			return false;
 		}
 	}
@@ -165,8 +181,11 @@ public:
 		options_.viewer.outlines = eos_flag_param("outline", options_.viewer.outlines ? 1 : 0) != 0;
 		options_.viewer.shadows = eos_flag_param("shadows", options_.viewer.shadows ? 1 : 0) != 0;
 		options_.viewer.edges = eos_flag_param("edges", options_.viewer.edges ? 1 : 0) != 0;
+		options_.viewer.cameraYaw = static_cast<float>(eos_number_param("camera_yaw", options_.viewer.cameraYaw));
 		options_.viewer.animationTime = static_cast<float>(eos_number_param("animation_time", -1.0));
 		options_.viewer.animationIndex = static_cast<size_t>(std::max(0.0, eos_number_param("animation_index", 0.0)));
+		options_.viewer.springSteps =
+			static_cast<int32_t>(std::max(0.0, eos_number_param("spring_steps", options_.viewer.springSteps)));
 		options_.viewer.model = options_.model;
 #endif
 

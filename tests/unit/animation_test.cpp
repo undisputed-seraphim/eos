@@ -187,6 +187,54 @@ BOOST_AUTO_TEST_CASE(truncated_samplers_do_not_read_past_the_buffer) {
 	BOOST_CHECK(player.weights().empty());
 }
 
+BOOST_AUTO_TEST_CASE(switching_clips_resets_previously_animated_nodes) {
+	eos::render::Scene scene;
+	const eos::render::Entity first = scene.create();
+	const eos::render::Entity second = scene.create();
+	scene.transforms().setLocal(first, eos::math::translationMatrix({1.0f, 0.0f, 0.0f}));
+	scene.transforms().setLocal(second, eos::math::translationMatrix({0.0f, 2.0f, 0.0f}));
+
+	eos::render::AnimationClip clipA;
+	eos::render::AnimationSampler samplerA;
+	samplerA.times = {0.0f, 1.0f};
+	samplerA.values = {10.0f, 0.0f, 0.0f, 10.0f, 0.0f, 0.0f};
+	samplerA.components = 3;
+	clipA.samplers.push_back(std::move(samplerA));
+	clipA.channels.push_back({0, 0, eos::render::AnimationPath::Translation});
+	clipA.duration = 1.0f;
+
+	eos::render::AnimationClip clipB;
+	eos::render::AnimationSampler samplerB;
+	samplerB.times = {0.0f, 1.0f};
+	samplerB.values = {0.0f, 20.0f, 0.0f, 0.0f, 20.0f, 0.0f};
+	samplerB.components = 3;
+	clipB.samplers.push_back(std::move(samplerB));
+	clipB.channels.push_back({1, 0, eos::render::AnimationPath::Translation});
+	clipB.duration = 1.0f;
+
+	eos::render::AnimationPlayer player;
+	const std::array<eos::render::Entity, 2> nodes = {first, second};
+	player.bind(scene, nodes);
+	player.setClip(clipA);
+	player.setTime(0.5f);
+	player.apply(scene, nodes);
+	BOOST_CHECK_CLOSE(scene.transforms().local(first)(3, 0), 10.0f, 0.01f);
+	BOOST_CHECK_EQUAL(player.lastSamples().size(), 1u);
+	scene.transforms().update();
+	const uint64_t sampledRevision = scene.transforms().revision();
+
+	player.setClip(clipB);
+	player.setTime(0.5f);
+	player.apply(scene, nodes);
+	BOOST_CHECK_CLOSE(scene.transforms().local(first)(3, 0), 1.0f, 0.01f);
+	BOOST_CHECK_CLOSE(scene.transforms().local(first)(3, 1), 0.0f, 0.01f);
+	BOOST_CHECK_CLOSE(scene.transforms().local(second)(3, 1), 20.0f, 0.01f);
+	scene.transforms().update();
+	BOOST_CHECK_GT(scene.transforms().revision(), sampledRevision);
+	BOOST_CHECK_EQUAL(player.lastSamples().size(), 1u);
+	BOOST_CHECK_EQUAL(player.lastSamples()[0].node, 1u);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 } // namespace

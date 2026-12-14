@@ -20,9 +20,15 @@ function parseArgs() {
     noOutline: false,
     noShadow: false,
     edges: false,
+    cameraYaw: null,
+    lightYaw: null,
+    lightPitch: null,
+    springSteps: null,
     referenceGolden: null,
     referenceRmse: '0.02',
     referenceMaxDelta: '128',
+    referenceMaskClear: null,
+    referenceCrop: null,
     skipGolden: false,
   };
   const argv = process.argv.slice(2);
@@ -38,9 +44,15 @@ function parseArgs() {
     else if (argv[i] === '--no-outline') args.noOutline = true;
     else if (argv[i] === '--no-shadow') args.noShadow = true;
     else if (argv[i] === '--edges') args.edges = true;
+    else if (argv[i] === '--camera-yaw') args.cameraYaw = argv[++i];
+    else if (argv[i] === '--light-yaw') args.lightYaw = argv[++i];
+    else if (argv[i] === '--light-pitch') args.lightPitch = argv[++i];
+    else if (argv[i] === '--spring-steps') args.springSteps = argv[++i];
     else if (argv[i] === '--reference-golden') args.referenceGolden = argv[++i];
     else if (argv[i] === '--reference-rmse') args.referenceRmse = argv[++i];
     else if (argv[i] === '--reference-max-delta') args.referenceMaxDelta = argv[++i];
+    else if (argv[i] === '--reference-mask-clear') args.referenceMaskClear = argv[++i];
+    else if (argv[i] === '--reference-crop') args.referenceCrop = argv[++i];
     else if (argv[i] === '--skip-golden') args.skipGolden = true;
     else if (argv[i] === '--update-golden') args.updateGolden = true;
     else throw new Error(`unknown argument: ${argv[i]}`);
@@ -49,7 +61,8 @@ function parseArgs() {
     throw new Error(
       'usage: run_vrm_viewer.mjs --app FILE --root DIR --imgdiff FILE --golden FILE ' +
         '[--out FILE] [--model seed|deform] [--animation-time F] [--tonemap N] ' +
-        '[--no-outline] [--no-shadow] [--edges] [--reference-golden FILE] ' +
+        '[--no-outline] [--no-shadow] [--edges] [--camera-yaw F] [--light-yaw F] [--light-pitch F] ' +
+        '[--spring-steps N] [--reference-golden FILE] ' +
         '[--reference-rmse R] [--reference-max-delta D] [--skip-golden] [--update-golden]'
     );
   }
@@ -65,6 +78,10 @@ function makeQuery(args, capture) {
   if (args.noOutline) query.set('outline', '0');
   if (args.noShadow) query.set('shadows', '0');
   if (args.edges) query.set('edges', '1');
+  if (args.cameraYaw !== null) query.set('camera_yaw', args.cameraYaw);
+  if (args.lightYaw !== null) query.set('light_yaw', args.lightYaw);
+  if (args.lightPitch !== null) query.set('light_pitch', args.lightPitch);
+  if (args.springSteps !== null) query.set('spring_steps', args.springSteps);
   return query.toString();
 }
 
@@ -126,12 +143,19 @@ async function main() {
       if (status !== 0) return status;
     }
     if (args.referenceGolden) {
-      status = runImgDiff(args.imgdiff, out, args.referenceGolden, [
+      const referenceArgs = [
         '--rmse',
         args.referenceRmse,
         '--max-delta',
         args.referenceMaxDelta,
-      ]);
+      ];
+      if (args.referenceMaskClear !== null) {
+        referenceArgs.push('--mask-clear', args.referenceMaskClear);
+      }
+      if (args.referenceCrop !== null) {
+        referenceArgs.push('--crop', args.referenceCrop);
+      }
+      status = runImgDiff(args.imgdiff, out, args.referenceGolden, referenceArgs);
       if (status !== 0) return status;
     }
 

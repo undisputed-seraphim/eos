@@ -56,7 +56,7 @@ bool parseArgs(int argc, char** argv, Options& options) {
 	return options.width > 0 && options.height > 0;
 }
 
-void buildScene(eos::render::Scene& scene, uint32_t mesh, uint32_t material) {
+void buildScene(eos::render::Scene& scene, eos::render::MeshHandle mesh, eos::render::MaterialHandle material) {
 	scene.clear();
 	scene.camera.position = {13.0f, 10.0f, 17.0f};
 	scene.camera.target = {0.0f, 0.0f, 0.0f};
@@ -189,7 +189,7 @@ int main(int argc, char** argv) {
 	}
 
 	eos::render::Scene scene;
-	buildScene(scene, mesh->index, materialHandle->index);
+	buildScene(scene, *mesh, *materialHandle);
 	eos::render::View renderView;
 
 	if (auto result = renderer.prepare(scene, wgpu::TextureFormat::RGBA8Unorm); !result) {
