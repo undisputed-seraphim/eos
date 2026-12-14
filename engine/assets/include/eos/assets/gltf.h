@@ -26,6 +26,7 @@ struct Mesh {
 	std::vector<eos::math::Vec3f> normals;
 	std::vector<eos::math::Vec4f> tangents;
 	std::vector<eos::math::Vec2f> uvs;
+	std::vector<eos::math::Vec2f> uv1s;
 	std::vector<eos::math::Vec3f> outlineNormals;
 	std::vector<eos::math::Vec4f> colors;
 	// JOINTS_0/WEIGHTS_0, already converted to the renderer's Uint16x4 and
@@ -93,6 +94,57 @@ enum class AlphaMode {
 	Blend,
 };
 
+struct TextureTransform {
+	eos::math::Vec2f offset{0.0f, 0.0f};
+	float rotation = 0.0f;
+	eos::math::Vec2f scale{1.0f, 1.0f};
+};
+
+// One texture reference with its UV set and optional KHR_texture_transform.
+struct TextureSlot {
+	uint32_t texture = UINT32_MAX;
+	uint32_t texCoord = 0;
+	TextureTransform transform{};
+};
+
+enum class OutlineWidthMode {
+	None,
+	WorldCoordinates,
+	ScreenCoordinates,
+};
+
+// VRMC_materials_mtoon 1.0 fields. Material-level glTF values (base colour,
+// normal/emissive/occlusion maps, alpha mode, double sided) stay on Material.
+struct MToonMaterial {
+	bool present = false;
+	bool transparentWithZWrite = false;
+	int32_t renderQueueOffsetNumber = 0;
+	eos::math::Vec4f baseColorFactor{1.0f, 1.0f, 1.0f, 1.0f};
+	eos::math::Vec4f shadeColorFactor{0.0f, 0.0f, 0.0f, 1.0f};
+	float shadingShiftFactor = 0.0f;
+	float shadingShiftTextureScale = 1.0f;
+	float shadingToonyFactor = 0.9f;
+	float giEqualizationFactor = 0.9f;
+	eos::math::Vec4f matcapFactor{1.0f, 1.0f, 1.0f, 1.0f};
+	eos::math::Vec4f parametricRimColorFactor{0.0f, 0.0f, 0.0f, 1.0f};
+	float parametricRimFresnelPowerFactor = 5.0f;
+	float parametricRimLiftFactor = 0.0f;
+	float rimLightingMixFactor = 1.0f;
+	eos::math::Vec4f outlineColorFactor{0.0f, 0.0f, 0.0f, 1.0f};
+	float outlineWidthFactor = 0.0f;
+	OutlineWidthMode outlineWidthMode = OutlineWidthMode::None;
+	float outlineLightingMixFactor = 1.0f;
+	float uvAnimationScrollXSpeedFactor = 0.0f;
+	float uvAnimationScrollYSpeedFactor = 0.0f;
+	float uvAnimationRotationSpeedFactor = 0.0f;
+	TextureSlot shadeMultiplyTexture;
+	TextureSlot shadingShiftTexture;
+	TextureSlot matcapTexture;
+	TextureSlot rimMultiplyTexture;
+	TextureSlot outlineWidthMultiplyTexture;
+	TextureSlot uvAnimationMaskTexture;
+};
+
 struct Material {
 	eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
 	eos::math::Vec3f emissive{0.0f, 0.0f, 0.0f};
@@ -100,11 +152,17 @@ struct Material {
 	uint32_t emissiveTexture = UINT32_MAX;
 	uint32_t normalTexture = UINT32_MAX;
 	uint32_t occlusionTexture = UINT32_MAX;
+	TextureSlot baseColorSlot;
+	TextureSlot emissiveSlot;
+	TextureSlot normalSlot;
+	TextureSlot occlusionSlot;
 	float normalScale = 1.0f;
 	float occlusionStrength = 1.0f;
 	bool doubleSided = false;
+	bool unlit = false;
 	AlphaMode alphaMode = AlphaMode::Opaque;
 	float alphaCutoff = 0.5f;
+	MToonMaterial mtoon;
 };
 
 // One drawable primitive instance. A glTF node with a multi-primitive mesh
@@ -121,6 +179,79 @@ struct RenderNode {
 	std::string name;
 };
 
+struct VrmMeta {
+	std::string name;
+	std::vector<std::string> authors;
+	std::string licenseUrl;
+	std::string avatarPermission;
+	std::string commercialUsage;
+	std::string modification;
+	bool allowRedistribution = false;
+};
+
+struct VrmHumanBone {
+	std::string name;
+	uint32_t node = UINT32_MAX;
+};
+
+struct VrmHumanoid {
+	std::vector<VrmHumanBone> bones;
+
+	[[nodiscard]] uint32_t find(std::string_view name) const noexcept {
+		for (const VrmHumanBone& bone : bones)
+			if (bone.name == name)
+				return bone.node;
+		return UINT32_MAX;
+	}
+};
+
+enum class VrmColliderShape {
+	Sphere,
+	Capsule,
+};
+
+struct VrmSpringCollider {
+	uint32_t node = UINT32_MAX;
+	VrmColliderShape shape = VrmColliderShape::Sphere;
+	eos::math::Vec3f offset{};
+	eos::math::Vec3f tail{};
+	float radius = 0.0f;
+};
+
+struct VrmSpringColliderGroup {
+	std::vector<uint32_t> colliders;
+};
+
+struct VrmSpringJoint {
+	uint32_t node = UINT32_MAX;
+	float hitRadius = 0.0f;
+	float stiffness = 1.0f;
+	float gravityPower = 0.0f;
+	eos::math::Vec3f gravityDir{0.0f, -1.0f, 0.0f};
+	float dragForce = 0.5f;
+};
+
+struct VrmSpring {
+	std::string name;
+	uint32_t center = UINT32_MAX;
+	std::vector<uint32_t> colliderGroups;
+	std::vector<VrmSpringJoint> joints;
+};
+
+struct VrmSpringBone {
+	std::vector<VrmSpringCollider> colliders;
+	std::vector<VrmSpringColliderGroup> colliderGroups;
+	std::vector<VrmSpring> springs;
+};
+
+struct VrmData {
+	bool present = false;
+	std::string specVersion;
+	VrmMeta meta;
+	VrmHumanoid humanoid;
+	VrmSpringBone springBone;
+};
+
 struct GltfAsset {
 	std::vector<Mesh> meshes;
 	std::vector<Material> materials;
@@ -129,6 +260,7 @@ struct GltfAsset {
 	std::vector<Skin> skins;
 	std::vector<AnimationClip> animations;
 	std::vector<RenderNode> nodes;
+	VrmData vrm;
 	eos::math::AABB bounds = eos::math::AABB::empty();
 };
 

@@ -45,6 +45,14 @@ struct ToonParams {
     [eosDefault(1.0)] float receiveShadow; // 212
     [eosDefault(1.0)] float selfShadow; // 216
     [eosDefault(0.0)] float outlineLightingMix; // 220
+    [eosDefault4(0.0, 0.0, 1.0, 1.0)] float4 albedoUv; // 224
+    [eosDefault4(0.0, 0.0, 0.0, 0.0)] float4 albedoUvRotSet; // 240
+    [eosDefault4(0.0, 0.0, 1.0, 1.0)] float4 normalUv; // 256
+    [eosDefault4(0.0, 0.0, 0.0, 0.0)] float4 normalUvRotSet; // 272
+    [eosDefault4(0.0, 0.0, 1.0, 1.0)] float4 emissiveUv; // 288
+    [eosDefault4(0.0, 0.0, 0.0, 0.0)] float4 emissiveUvRotSet; // 304
+    [eosDefault4(0.0, 0.0, 1.0, 1.0)] float4 occlusionUv; // 320
+    [eosDefault4(0.0, 0.0, 0.0, 0.0)] float4 occlusionUvRotSet; // 336
 };
 
 // The material source defines EOS_MATERIAL_ATTRIBUTES before including this
@@ -66,7 +74,8 @@ EOS_MATERIAL_ATTRIBUTES [[vk::binding(0, 2)]] ConstantBuffer<ToonParams> params;
 [[vk::binding(11, 2)]] [eosTexture("white")] Texture2D<float4> matcapTex;
 [[vk::binding(12, 2)]] SamplerState matcapSampler;
 
-float toonAlpha(float2 uv) {
+float toonAlpha(float2 uv0, float2 uv1) {
+    const float2 uv = eosTransformUv(uv0, uv1, params.albedoUv, params.albedoUvRotSet);
     const float4 texel = albedoTex.Sample(albedoSampler, uv);
     return texel.a * params.baseColor.a;
 }
@@ -102,7 +111,8 @@ void toonTangentBasis(
 }
 
 SurfaceData toonSurface(StandardVaryings input, bool isFrontFace, out float alpha) {
-    const float4 texel = albedoTex.Sample(albedoSampler, input.uv0);
+    const float2 albedoUv = eosTransformUv(input.uv0, input.uv1, params.albedoUv, params.albedoUvRotSet);
+    const float4 texel = albedoTex.Sample(albedoSampler, albedoUv);
     alpha = texel.a * params.baseColor.a;
 
     const float3 geometricNormal = normalize(input.normal) * (isFrontFace ? 1.0 : -1.0);
@@ -113,11 +123,13 @@ SurfaceData toonSurface(StandardVaryings input, bool isFrontFace, out float alph
     float3 B;
     toonTangentBasis(input, N, T, B);
 
-    float3 tangentNormal = normalTex.Sample(normalSampler, input.uv0).xyz * 2.0 - 1.0;
+    const float2 normalUv = eosTransformUv(input.uv0, input.uv1, params.normalUv, params.normalUvRotSet);
+    float3 tangentNormal = normalTex.Sample(normalSampler, normalUv).xyz * 2.0 - 1.0;
     tangentNormal.xy *= params.normalScale;
     N = normalize(T * tangentNormal.x + B * tangentNormal.y + N * tangentNormal.z);
 
-    float occlusion = occlusionTex.Sample(occlusionSampler, input.uv0).r;
+    const float2 occlusionUv = eosTransformUv(input.uv0, input.uv1, params.occlusionUv, params.occlusionUvRotSet);
+    float occlusion = occlusionTex.Sample(occlusionSampler, occlusionUv).r;
     occlusion = lerp(1.0, occlusion, saturate(params.occlusionStrength));
 
     // View-space normal drives the matcap lookup.
@@ -147,7 +159,8 @@ SurfaceData toonSurface(StandardVaryings input, bool isFrontFace, out float alph
     surface.rimThreshold = params.rimThreshold;
     surface.matcapColor = matcapTex.Sample(matcapSampler, matcapUv).rgb * params.matcapColor.rgb;
     surface.matcapIntensity = params.matcapIntensity;
-    surface.emissive = emissiveTex.Sample(emissiveSampler, input.uv0).rgb * params.emissive.rgb;
+    const float2 emissiveUv = eosTransformUv(input.uv0, input.uv1, params.emissiveUv, params.emissiveUvRotSet);
+    surface.emissive = emissiveTex.Sample(emissiveSampler, emissiveUv).rgb * params.emissive.rgb;
     surface.occlusion = occlusion;
     surface.hairColor = params.hairColor.rgb;
     surface.hairIntensity = params.hairIntensity;
@@ -170,7 +183,7 @@ struct PBCelMaterial : IMaterial {
     static Model.Surface surface(StandardVaryings input, bool isFrontFace, out float alpha) {
         return toonSurface(input, isFrontFace, alpha);
     }
-    static float alpha(float2 uv) { return toonAlpha(uv); }
+    static float alpha(float2 uv0, float2 uv1) { return toonAlpha(uv0, uv1); }
     static float alphaCutoff() { return params.alphaCutoff; }
     static override float3 shadingNormal(Model.Surface surface) { return surface.normal; }
     static override float receiveShadow(Model.Surface surface) { return surface.receiveShadow; }
@@ -187,7 +200,7 @@ struct UnlitMaterial : IMaterial {
     static Model.Surface surface(StandardVaryings input, bool isFrontFace, out float alpha) {
         return toonSurface(input, isFrontFace, alpha);
     }
-    static float alpha(float2 uv) { return toonAlpha(uv); }
+    static float alpha(float2 uv0, float2 uv1) { return toonAlpha(uv0, uv1); }
     static float alphaCutoff() { return params.alphaCutoff; }
     static override float3 shadingNormal(Model.Surface surface) { return surface.normal; }
     static override float receiveShadow(Model.Surface surface) { return surface.receiveShadow; }

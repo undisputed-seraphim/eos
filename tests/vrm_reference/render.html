@@ -1,0 +1,104 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>eos three-vrm reference</title>
+    <style>
+      html, body { margin: 0; padding: 0; background: #000; overflow: hidden; }
+      canvas { display: block; }
+    </style>
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "/tests/vrm_reference/node_modules/three/build/three.module.js",
+          "three/addons/": "/tests/vrm_reference/node_modules/three/examples/jsm/",
+          "@pixiv/three-vrm": "/tests/vrm_reference/node_modules/@pixiv/three-vrm/lib/three-vrm.module.js"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <canvas id="canvas" width="512" height="512"></canvas>
+    <script type="module">
+      import * as THREE from 'three';
+      import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+      import { VRMLoaderPlugin } from '@pixiv/three-vrm';
+
+      window.eosReferenceDone = false;
+      const params = new URLSearchParams(location.search);
+      const model = params.get('model') || '/tests/assets/Seed-san/vrm/Seed-san.vrm';
+      const width = Number(params.get('width') || 512);
+      const height = Number(params.get('height') || 512);
+      const animationTime = Number(params.get('animation_time') || -1);
+      const outlines = params.get('outline') !== '0';
+
+      const canvas = document.getElementById('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(1);
+      renderer.setSize(width, height, false);
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.NoToneMapping;
+      renderer.setClearColor(new THREE.Color(0.01, 0.01, 0.012), 1);
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(35, width / height, 0.05, 100);
+      camera.position.set(0.0, 0.95, 3.2);
+      camera.lookAt(0.0, 0.85, 0.0);
+      camera.updateMatrixWorld();
+
+      // Conformance light units: three DirectionalLight intensity 1.0 maps to
+      // eos illuminance 1.0 at EV100 = -log2(1.2) (camera exposure 1).
+      const lightColor = new THREE.Color(1.0, 0.96, 0.9);
+      const lightDir = new THREE.Vector3(0.3391511082, 0.7752025330, 0.5329517414);
+      const target = new THREE.Vector3(0.0, 0.85, 0.0);
+      const directional = new THREE.DirectionalLight(lightColor, 1.0);
+      directional.position.copy(target).addScaledVector(lightDir, 5.0);
+      directional.target.position.copy(target);
+      scene.add(directional.target);
+      scene.add(directional);
+      scene.add(new THREE.AmbientLight(lightColor, 0.05));
+
+      const loader = new GLTFLoader();
+      loader.register((parser) => new VRMLoaderPlugin(parser));
+      loader.load(
+        model,
+        (gltf) => {
+          const vrm = gltf.userData.vrm;
+          if (vrm && !outlines) {
+            const meshes = [];
+            vrm.scene.traverse((object) => {
+              if (object.isMesh) meshes.push(object);
+            });
+            for (const mesh of meshes) {
+              const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+              const kept = materials.filter((material) => !material.isOutline);
+              mesh.material = Array.isArray(mesh.material) ? kept : kept[0];
+              if (mesh.geometry.groups && mesh.geometry.groups.length > 1) {
+                mesh.geometry.clearGroups();
+              }
+            }
+          }
+          if (vrm && animationTime >= 0 && gltf.animations.length > 0) {
+            const mixer = new THREE.AnimationMixer(vrm.scene);
+            mixer.clipAction(gltf.animations[0]).play();
+            mixer.setTime(animationTime);
+            mixer.update(0);
+          }
+          if (vrm) vrm.update(0);
+          scene.add(vrm ? vrm.scene : gltf.scene);
+          scene.updateMatrixWorld(true);
+          renderer.render(scene, camera);
+          window.eosReference = canvas.toDataURL('image/png').split(',')[1];
+          window.eosReferenceDone = true;
+        },
+        undefined,
+        (error) => {
+          window.eosReferenceError = String(error && error.message ? error.message : error);
+          window.eosReferenceDone = true;
+        },
+      );
+    </script>
+  </body>
+</html>

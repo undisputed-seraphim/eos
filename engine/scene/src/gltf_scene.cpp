@@ -1,6 +1,8 @@
 #include "eos/scene/gltf_scene.h"
 
 #include <algorithm>
+#include <map>
+#include <string>
 #include <vector>
 
 namespace eos::scene {
@@ -8,15 +10,80 @@ namespace {
 
 constexpr uint8_t kWhite[4] = {255, 255, 255, 255};
 
+struct TextureCache {
+	eos::render::Renderer* renderer = nullptr;
+	std::map<std::pair<uint32_t, bool>, eos::render::TextureHandle> handles;
+	~TextureCache() {
+		if (renderer == nullptr)
+			return;
+		for (const auto& entry : handles)
+			(void)renderer->releaseTexture(entry.second);
+	}
+};
+
+void setUvParameters(
+	eos::render::MaterialParameterList& parameters,
+	std::string_view prefix,
+	const eos::assets::TextureSlot& slot) {
+	if (slot.texture == UINT32_MAX)
+		return;
+	std::string base(prefix);
+	parameters.set(
+		base + "Uv",
+		eos::math::Vec4f{
+			slot.transform.offset.x, slot.transform.offset.y, slot.transform.scale.x, slot.transform.scale.y});
+	parameters.set(
+		base + "UvRotSet", eos::math::Vec4f{slot.transform.rotation, static_cast<float>(slot.texCoord), 0.0f, 0.0f});
+}
+
 } // namespace
 
 eos::Result<GltfScene>
 instantiateGltf(eos::render::Renderer& renderer, const eos::assets::GltfAsset& asset, float ev100) {
+	GltfInstantiateOptions options;
+	options.ev100 = ev100;
+	return instantiateGltf(renderer, asset, options);
+}
+
+eos::Result<GltfScene> instantiateGltf(
+	eos::render::Renderer& renderer,
+	const eos::assets::GltfAsset& asset,
+	const GltfInstantiateOptions& options) {
 	if (asset.nodes.empty() || asset.meshes.empty())
 		return eos::makeError("glTF has no renderable mesh", "eos.scene.gltf");
 
+	TextureCache textureCache{&renderer, {}};
+	const auto textureHandle = [&](uint32_t index, bool srgb) -> eos::Result<eos::render::TextureHandle> {
+		const auto key = std::make_pair(index, srgb);
+		const auto found = textureCache.handles.find(key);
+		if (found != textureCache.handles.end())
+			return found->second;
+		std::vector<eos::render::TextureLevelView> levels;
+		if (index < asset.textures.size()) {
+			const eos::assets::Texture& texture = asset.textures[index];
+			levels.reserve(texture.levels.size());
+			for (const eos::assets::TextureLevel& level : texture.levels)
+				levels.push_back({level.rgba8.data(), level.width, level.height});
+		} else {
+			levels.push_back({kWhite, 1, 1});
+		}
+		if (levels.empty())
+			return eos::makeError("asset texture has no levels", "eos.scene.gltf");
+		eos::render::MaterialTexture description;
+		description.name = "texture";
+		description.levels = levels;
+		description.srgb = srgb;
+		auto created = renderer.addTexture(description);
+		if (!created)
+			return eos::makeError(created.error().message, created.error().code);
+		textureCache.handles.emplace(key, *created);
+		return *created;
+	};
+
 	std::vector<eos::render::MeshHandle> meshes;
 	meshes.reserve(asset.meshes.size());
+	std::vector<eos::render::MeshHandle> meshHandles;
+	meshHandles.reserve(asset.meshes.size());
 	for (const eos::assets::Mesh& mesh : asset.meshes) {
 		std::vector<eos::render::MorphTargetDesc> morphTargets;
 		morphTargets.reserve(mesh.morphTargets.size());
@@ -28,6 +95,7 @@ instantiateGltf(eos::render::Renderer& renderer, const eos::assets::GltfAsset& a
 		desc.normals = mesh.normals;
 		desc.tangents = mesh.tangents;
 		desc.uvs = mesh.uvs;
+		desc.uv1s = mesh.uv1s;
 		desc.outlineNormals = mesh.outlineNormals;
 		desc.colors = mesh.colors;
 		desc.joints = mesh.joints;
@@ -43,57 +111,146 @@ instantiateGltf(eos::render::Renderer& renderer, const eos::assets::GltfAsset& a
 
 	std::vector<eos::render::MaterialHandle> materials;
 	materials.reserve(asset.materials.size());
-	for (std::size_t materialIndex = 0; materialIndex < asset.materials.size(); ++materialIndex) {
-		const eos::assets::Material& source = asset.materials[materialIndex];
-		std::vector<eos::render::TextureLevelView> baseLevels;
-		std::vector<eos::render::TextureLevelView> normalLevels;
-		std::vector<eos::render::TextureLevelView> emissiveLevels;
-		std::vector<eos::render::TextureLevelView> occlusionLevels;
-		std::vector<eos::render::MaterialTexture> textures;
-		const eos::render::TextureLevelView whiteEmissiveLevel{kWhite, 1, 1};
-
-		const auto addTexture = [&](std::string_view name,
-									uint32_t textureIndex,
-									bool srgb,
-									std::vector<eos::render::TextureLevelView>& levels) {
-			if (textureIndex >= asset.textures.size())
-				return;
-			const eos::assets::Texture& texture = asset.textures[textureIndex];
-			levels.reserve(texture.levels.size());
-			for (const eos::assets::TextureLevel& level : texture.levels)
-				levels.push_back({level.rgba8.data(), level.width, level.height});
-			textures.push_back({name, levels, srgb});
+	for (const eos::assets::Material& source : asset.materials) {
+		const bool isMtoon = source.mtoon.present;
+		std::vector<eos::render::MaterialTextureBinding> textureBindings;
+		eos::render::MaterialParameterList parameters;
+		const auto bindSlot =
+			[&](std::string_view name, const eos::assets::TextureSlot& slot, bool srgb) -> eos::Result<void> {
+			if (slot.texture == UINT32_MAX)
+				return {};
+			if (slot.texture >= asset.textures.size())
+				return eos::makeError("material references an invalid texture", "eos.scene.gltf");
+			auto handle = textureHandle(slot.texture, srgb);
+			if (!handle)
+				return eos::makeError(handle.error().message, handle.error().code);
+			textureBindings.push_back({name, *handle});
+			return {};
+		};
+		const auto bindWhiteEmissive = [&]() -> eos::Result<void> {
+			if (source.emissiveTexture < asset.textures.size())
+				return {};
+			if (source.emissive.x <= 0.0f && source.emissive.y <= 0.0f && source.emissive.z <= 0.0f)
+				return {};
+			auto handle = textureHandle(UINT32_MAX, true);
+			if (!handle)
+				return eos::makeError(handle.error().message, handle.error().code);
+			textureBindings.push_back({"emissiveTex", *handle});
+			return {};
 		};
 
-		if (source.baseColorTexture < asset.textures.size()) {
-			addTexture("albedoTex", source.baseColorTexture, asset.textures[source.baseColorTexture].srgb, baseLevels);
-		}
-		addTexture("normalTex", source.normalTexture, false, normalLevels);
-		if (source.emissiveTexture < asset.textures.size()) {
-			addTexture("emissiveTex", source.emissiveTexture, true, emissiveLevels);
-		} else if (source.emissive.x > 0.0f || source.emissive.y > 0.0f || source.emissive.z > 0.0f) {
-			// A factor-only emissive material needs a white map so the factor
-			// reaches the shader; the default emissive map is black.
-			textures.push_back(
-				{"emissiveTex", std::span<const eos::render::TextureLevelView>(&whiteEmissiveLevel, 1), true});
-		}
-		addTexture("occlusionTex", source.occlusionTexture, false, occlusionLevels);
-
 		eos::render::MaterialDesc description;
-		description.definition = "lit_pbcel";
+		description.definition = isMtoon ? "lit_mtoon" : (source.unlit ? "lit_unlit" : "lit_pbcel");
 		description.baseColor = source.baseColor;
 		description.alphaCutoff = source.alphaMode == eos::assets::AlphaMode::Mask ? source.alphaCutoff : 0.0f;
 		description.doubleSided = source.doubleSided;
-		eos::render::MaterialParameterList parameters;
-		parameters.set("emissive", eos::math::Vec4f{source.emissive, 1.0f});
-		parameters.set("normalScale", source.normalScale);
-		parameters.set("occlusionStrength", source.occlusionStrength);
-		description.parameters = parameters.span();
+		if (isMtoon) {
+			description.queueOffset = source.mtoon.renderQueueOffsetNumber;
+			description.transparentWithZWrite = source.mtoon.transparentWithZWrite;
+		}
 		if (source.alphaMode == eos::assets::AlphaMode::Blend) {
 			description.overrideBlend = true;
 			description.blend = eos::material::BlendMode::Alpha;
 		}
-		description.textures = std::span<const eos::render::MaterialTexture>(textures);
+
+		if (isMtoon) {
+			const eos::assets::MToonMaterial& mtoon = source.mtoon;
+			parameters.set(
+				"shadeColor",
+				eos::math::Vec4f{mtoon.shadeColorFactor.x, mtoon.shadeColorFactor.y, mtoon.shadeColorFactor.z, 1.0f});
+			parameters.set("shadingShift", mtoon.shadingShiftFactor);
+			parameters.set("shadingToony", mtoon.shadingToonyFactor);
+			parameters.set("giEqualization", mtoon.giEqualizationFactor);
+			parameters.set(
+				"rimColor",
+				eos::math::Vec4f{
+					mtoon.parametricRimColorFactor.x,
+					mtoon.parametricRimColorFactor.y,
+					mtoon.parametricRimColorFactor.z,
+					1.0f});
+			parameters.set("rimFresnelPower", mtoon.parametricRimFresnelPowerFactor);
+			parameters.set("rimLift", mtoon.parametricRimLiftFactor);
+			parameters.set("rimLightingMix", mtoon.rimLightingMixFactor);
+			const bool hasMatcap = mtoon.matcapTexture.texture < asset.textures.size();
+			parameters.set(
+				"matcapColor",
+				eos::math::Vec4f{mtoon.matcapFactor.x, mtoon.matcapFactor.y, mtoon.matcapFactor.z, 1.0f});
+			parameters.set("matcapIntensity", hasMatcap ? 1.0f : 0.0f);
+			parameters.set("emissive", eos::math::Vec4f{source.emissive, 1.0f});
+			parameters.set("normalScale", source.normalScale);
+			parameters.set("occlusionStrength", source.occlusionStrength);
+			parameters.set("nonPhysical", 0.0f);
+			parameters.set("keyLightNormalization", 0.0f);
+			parameters.set(
+				"outlineColor",
+				eos::math::Vec4f{
+					mtoon.outlineColorFactor.x, mtoon.outlineColorFactor.y, mtoon.outlineColorFactor.z, 1.0f});
+			parameters.set(
+				"outlineWidth",
+				mtoon.outlineWidthMode == eos::assets::OutlineWidthMode::None ? 0.0f : mtoon.outlineWidthFactor);
+			parameters.set(
+				"outlineWidthMode",
+				mtoon.outlineWidthMode == eos::assets::OutlineWidthMode::ScreenCoordinates ? 1.0f : 0.0f);
+			parameters.set("outlineNormalSource", 1.0f);
+			parameters.set("outlineLightingMix", mtoon.outlineLightingMixFactor);
+			parameters.set("shadingShiftTextureScale", mtoon.shadingShiftTextureScale);
+			// M2.8 fixes UV animation at t=0: scroll/rotation phases are zero,
+			// so the parsed speed factors do not perturb the texture matrices.
+			setUvParameters(parameters, "albedo", source.baseColorSlot);
+			setUvParameters(parameters, "normal", source.normalSlot);
+			setUvParameters(parameters, "shadeMultiply", mtoon.shadeMultiplyTexture);
+			setUvParameters(parameters, "shadingShift", mtoon.shadingShiftTexture);
+			setUvParameters(parameters, "rimMultiply", mtoon.rimMultiplyTexture);
+			setUvParameters(parameters, "matcap", mtoon.matcapTexture);
+			setUvParameters(parameters, "outlineWidthMultiply", mtoon.outlineWidthMultiplyTexture);
+			setUvParameters(parameters, "occlusion", source.occlusionSlot);
+			setUvParameters(parameters, "emissive", source.emissiveSlot);
+			if (auto result = bindSlot("albedoTex", source.baseColorSlot, true); !result)
+				return eos::makeError(result.error().message, result.error().code);
+			if (auto result = bindSlot("normalTex", source.normalSlot, false); !result)
+				return eos::makeError(result.error().message, result.error().code);
+			if (auto result = bindSlot("shadeMultiplyTex", mtoon.shadeMultiplyTexture, true); !result)
+				return eos::makeError(result.error().message, result.error().code);
+			if (auto result = bindSlot("shadingShiftTex", mtoon.shadingShiftTexture, true); !result)
+				return eos::makeError(result.error().message, result.error().code);
+			if (auto result = bindSlot("rimMultiplyTex", mtoon.rimMultiplyTexture, true); !result)
+				return eos::makeError(result.error().message, result.error().code);
+			if (auto result = bindSlot("matcapTex", mtoon.matcapTexture, true); !result)
+				return eos::makeError(result.error().message, result.error().code);
+			if (auto result = bindSlot("outlineWidthMultiplyTex", mtoon.outlineWidthMultiplyTexture, false); !result)
+				return eos::makeError(result.error().message, result.error().code);
+			if (auto result = bindSlot("occlusionTex", source.occlusionSlot, false); !result)
+				return eos::makeError(result.error().message, result.error().code);
+			if (source.emissiveTexture < asset.textures.size()) {
+				if (auto result = bindSlot("emissiveTex", source.emissiveSlot, true); !result)
+					return eos::makeError(result.error().message, result.error().code);
+			} else if (auto result = bindWhiteEmissive(); !result) {
+				return eos::makeError(result.error().message, result.error().code);
+			}
+		} else {
+			parameters.set("emissive", eos::math::Vec4f{source.emissive, 1.0f});
+			parameters.set("normalScale", source.normalScale);
+			parameters.set("occlusionStrength", source.occlusionStrength);
+			setUvParameters(parameters, "albedo", source.baseColorSlot);
+			setUvParameters(parameters, "normal", source.normalSlot);
+			setUvParameters(parameters, "emissive", source.emissiveSlot);
+			setUvParameters(parameters, "occlusion", source.occlusionSlot);
+			if (auto result = bindSlot("albedoTex", source.baseColorSlot, true); !result)
+				return eos::makeError(result.error().message, result.error().code);
+			if (auto result = bindSlot("normalTex", source.normalSlot, false); !result)
+				return eos::makeError(result.error().message, result.error().code);
+			if (source.emissiveTexture < asset.textures.size()) {
+				if (auto result = bindSlot("emissiveTex", source.emissiveSlot, true); !result)
+					return eos::makeError(result.error().message, result.error().code);
+			} else if (auto result = bindWhiteEmissive(); !result) {
+				return eos::makeError(result.error().message, result.error().code);
+			}
+			if (auto result = bindSlot("occlusionTex", source.occlusionSlot, false); !result)
+				return eos::makeError(result.error().message, result.error().code);
+		}
+
+		description.parameters = parameters.span();
+		description.textureHandles = textureBindings;
 		auto handle = renderer.addMaterial(description);
 		if (!handle)
 			return eos::makeError(handle.error().message, handle.error().code);
@@ -124,6 +281,7 @@ instantiateGltf(eos::render::Renderer& renderer, const eos::assets::GltfAsset& a
 	}
 
 	GltfScene result;
+	result.vrm = asset.vrm.present;
 	result.scene.camera.position = asset.bounds.center();
 	const eos::math::Vec3f extents = asset.bounds.extents();
 	const float radius = std::max({extents.x, extents.y, extents.z});
@@ -131,10 +289,19 @@ instantiateGltf(eos::render::Renderer& renderer, const eos::assets::GltfAsset& a
 	const float distance = radius / std::tan(result.scene.camera.fovYRadians * 0.5f) * 1.7f;
 	result.scene.camera.position += eos::math::normalize(eos::math::Vec3f{0.6f, 0.35f, 1.0f}) * distance;
 	result.scene.camera.target = asset.bounds.center();
-	result.scene.camera.ev100 = ev100;
+	result.scene.camera.ev100 = options.ev100;
 	result.scene.lights.keyLight().direction = {0.4f, 0.8f, 0.6f};
 	result.scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
 	result.scene.lights.keyLight().illuminance = 100000.0f;
+
+	if (options.edges) {
+		auto group = renderer.createEdgeGroup();
+		if (!group)
+			return eos::makeError(group.error().message, group.error().code);
+		if (auto configured = renderer.configureEdgeGroup(*group, options.edgeGroup); !configured)
+			return eos::makeError(configured.error().message, configured.error().code);
+		result.edgeGroup = *group;
+	}
 
 	result.root = result.scene.create();
 	result.nodeEntities.resize(asset.nodeHierarchy.size());
@@ -148,6 +315,14 @@ instantiateGltf(eos::render::Renderer& renderer, const eos::assets::GltfAsset& a
 		const eos::render::Entity parentEntity =
 			parent < result.nodeEntities.size() ? result.nodeEntities[parent] : result.root;
 		result.scene.transforms().setParent(result.nodeEntities[index], parentEntity);
+	}
+
+	for (const eos::assets::VrmHumanBone& bone : asset.vrm.humanoid.bones) {
+		if (bone.node >= result.nodeEntities.size())
+			continue;
+		result.humanoidBones.emplace_back(bone.name, result.nodeEntities[bone.node]);
+		if (bone.name == "head")
+			result.headEntity_ = result.nodeEntities[bone.node];
 	}
 
 	for (size_t index = 0; index < asset.skins.size(); ++index) {
@@ -174,8 +349,9 @@ instantiateGltf(eos::render::Renderer& renderer, const eos::assets::GltfAsset& a
 		if (needsSkin && node.skin >= skins.size())
 			return eos::makeError("skinned glTF primitive has no skin", "eos.scene.gltf");
 		const eos::render::RenderableDesc desc{
-			.mesh = node.mesh,
+			.mesh = meshes[node.mesh].index,
 			.material = material.index,
+			.edgeGroup = result.edgeGroup,
 			.skin = node.skin < skins.size() ? skins[node.skin] : eos::render::SkinHandle{},
 			.morphWeights = node.morphWeights};
 		if (auto valid = renderer.validateRenderable(desc); !valid)
@@ -193,6 +369,7 @@ instantiateGltf(eos::render::Renderer& renderer, const eos::assets::GltfAsset& a
 	}
 
 	result.animations = asset.animations;
+	result.springBones_.bind(result.scene, result.nodeEntities, asset.vrm.springBone);
 	return result;
 }
 
@@ -223,6 +400,33 @@ eos::Result<void> GltfScene::applyAnimation(size_t clipIndex, float time) {
 		}
 	}
 	return {};
+}
+
+eos::render::Entity GltfScene::humanoidBone(std::string_view name) const noexcept {
+	for (const auto& entry : humanoidBones)
+		if (entry.first == name)
+			return entry.second;
+	return {};
+}
+
+eos::math::Vec3f GltfScene::headForward() {
+	if (!headEntity_)
+		return {0.0f, 0.0f, 1.0f};
+	scene.transforms().update();
+	const eos::math::Mat4f world = scene.transforms().world(headEntity_);
+	eos::math::Vec3f forward{world(2, 0), world(2, 1), world(2, 2)};
+	const float length = eos::math::length(forward);
+	return length > 1.0e-8f ? forward / length : eos::math::Vec3f{0.0f, 0.0f, 1.0f};
+}
+
+eos::math::Vec3f GltfScene::headRight() {
+	if (!headEntity_)
+		return {-1.0f, 0.0f, 0.0f};
+	scene.transforms().update();
+	const eos::math::Mat4f world = scene.transforms().world(headEntity_);
+	eos::math::Vec3f right{-world(0, 0), -world(0, 1), -world(0, 2)};
+	const float length = eos::math::length(right);
+	return length > 1.0e-8f ? right / length : eos::math::Vec3f{-1.0f, 0.0f, 0.0f};
 }
 
 } // namespace eos::scene

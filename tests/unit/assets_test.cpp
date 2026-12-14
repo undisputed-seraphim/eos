@@ -139,6 +139,140 @@ BOOST_AUTO_TEST_CASE(load_seed_san) {
 	BOOST_CHECK(asset->nodes[0].skin != UINT32_MAX);
 	BOOST_CHECK(!asset->textures.empty());
 	BOOST_CHECK(asset->bounds.valid());
+
+	// VRMC_vrm metadata and humanoid bone map.
+	BOOST_REQUIRE(asset->vrm.present);
+	BOOST_CHECK_EQUAL(asset->vrm.specVersion, "1.0");
+	BOOST_CHECK_EQUAL(asset->vrm.meta.name, "Seed-san");
+	BOOST_REQUIRE(!asset->vrm.meta.authors.empty());
+	BOOST_CHECK_EQUAL(asset->vrm.meta.authors[0], "VirtualCast, Inc.");
+	BOOST_CHECK(asset->vrm.meta.allowRedistribution);
+	BOOST_CHECK_EQUAL(asset->vrm.meta.commercialUsage, "corporation");
+	BOOST_CHECK_EQUAL(asset->vrm.humanoid.bones.size(), 51u);
+	BOOST_CHECK_EQUAL(asset->vrm.humanoid.find("head"), 45u);
+	BOOST_CHECK_EQUAL(asset->vrm.humanoid.find("leftUpperArm"), 83u);
+	BOOST_CHECK_EQUAL(asset->vrm.humanoid.find("hips"), 3u);
+	BOOST_CHECK_EQUAL(asset->vrm.humanoid.find("missing"), UINT32_MAX);
+
+	// VRMC_springBone subset fields.
+	BOOST_CHECK_EQUAL(asset->vrm.springBone.colliders.size(), 8u);
+	BOOST_CHECK_EQUAL(asset->vrm.springBone.colliderGroups.size(), 2u);
+	BOOST_CHECK_EQUAL(asset->vrm.springBone.springs.size(), 9u);
+	BOOST_REQUIRE(!asset->vrm.springBone.springs.empty());
+	BOOST_CHECK_EQUAL(asset->vrm.springBone.springs[0].name, "TailHair");
+	BOOST_CHECK_EQUAL(asset->vrm.springBone.springs[0].joints.size(), 7u);
+	BOOST_CHECK_EQUAL(asset->vrm.springBone.springs[0].center, 3u);
+	BOOST_REQUIRE(!asset->vrm.springBone.springs[0].colliderGroups.empty());
+	BOOST_CHECK_EQUAL(asset->vrm.springBone.springs[0].colliderGroups[0], 0u);
+	BOOST_CHECK(asset->vrm.springBone.colliders[1].shape == eos::assets::VrmColliderShape::Sphere);
+	BOOST_CHECK_CLOSE(asset->vrm.springBone.colliders[1].radius, 0.113f, 0.01f);
+	BOOST_CHECK(asset->vrm.springBone.colliders[0].shape == eos::assets::VrmColliderShape::Capsule);
+
+	// VRMC_materials_mtoon and KHR_materials_emissive_strength mapping.
+	BOOST_REQUIRE(!asset->materials.empty());
+	const eos::assets::Material& hair = asset->materials[0];
+	BOOST_REQUIRE(hair.mtoon.present);
+	BOOST_CHECK(hair.mtoon.outlineWidthMode == eos::assets::OutlineWidthMode::WorldCoordinates);
+	BOOST_CHECK_CLOSE(hair.mtoon.outlineWidthFactor, 0.0005f, 0.01f);
+	BOOST_CHECK_CLOSE(hair.mtoon.shadeColorFactor.x, 0.301212043f, 0.01f);
+	BOOST_CHECK_CLOSE(hair.mtoon.shadingToonyFactor, 0.95f, 0.01f);
+	BOOST_CHECK_CLOSE(hair.mtoon.shadingShiftFactor, -0.05f, 0.01f);
+	BOOST_CHECK_CLOSE(hair.mtoon.giEqualizationFactor, 0.9f, 0.01f);
+	BOOST_CHECK_NE(hair.mtoon.shadeMultiplyTexture.texture, UINT32_MAX);
+	BOOST_CHECK_NE(hair.mtoon.outlineWidthMultiplyTexture.texture, UINT32_MAX);
+	BOOST_CHECK(hair.mtoon.outlineColorFactor.x == 0.0f);
+	BOOST_CHECK_EQUAL(hair.baseColorSlot.texCoord, 0u);
+	BOOST_CHECK(asset->materials[4].alphaMode == eos::assets::AlphaMode::Blend);
+	BOOST_CHECK(!asset->materials[12].mtoon.present);
+	BOOST_CHECK_CLOSE(asset->materials[7].emissive.y, 1.0f * 1.30411887f, 0.01f);
+	BOOST_CHECK_CLOSE(asset->materials[6].mtoon.matcapFactor.x, 1.0f, 0.001f);
+	BOOST_CHECK_NE(asset->materials[6].mtoon.matcapTexture.texture, UINT32_MAX);
+	BOOST_CHECK_CLOSE(asset->materials[1].normalScale, 1.0f, 0.001f);
+	BOOST_CHECK_NE(asset->materials[1].normalSlot.texture, UINT32_MAX);
+	// Shade/shift maps are sRGB colour textures; outline masks stay linear.
+	BOOST_REQUIRE(hair.mtoon.shadeMultiplyTexture.texture < asset->textures.size());
+	BOOST_CHECK(asset->textures[hair.mtoon.shadeMultiplyTexture.texture].srgb);
+	BOOST_REQUIRE(hair.mtoon.outlineWidthMultiplyTexture.texture < asset->textures.size());
+	BOOST_CHECK(!asset->textures[hair.mtoon.outlineWidthMultiplyTexture.texture].srgb);
+
+	// Sparse morph targets and non-zero UV set storage on the head mesh.
+	BOOST_REQUIRE_EQUAL(asset->meshes.size(), 21u);
+	const eos::assets::Mesh& headMesh = asset->meshes[3];
+	BOOST_CHECK_EQUAL(headMesh.morphTargets.size(), 43u);
+	BOOST_CHECK_EQUAL(headMesh.uv1s.size(), headMesh.positions.size());
+	bool hasSparseDelta = false;
+	for (const eos::assets::MorphTarget& target : headMesh.morphTargets) {
+		for (const eos::math::Vec3f& delta : target.positions)
+			hasSparseDelta = hasSparseDelta || eos::math::length(delta) > 1.0e-4f;
+	}
+	BOOST_CHECK(hasSparseDelta);
+}
+
+BOOST_AUTO_TEST_CASE(loads_sparse_morph_texture_transform_and_uv_sets) {
+	const std::string path = std::string(EOS_FIXTURE_DIR) + "/SparseTransform.gltf";
+	auto asset = eos::assets::loadGltf(path);
+	BOOST_REQUIRE(asset);
+	BOOST_REQUIRE_EQUAL(asset->meshes.size(), 1u);
+	const eos::assets::Mesh& mesh = asset->meshes[0];
+	BOOST_REQUIRE_EQUAL(mesh.uvs.size(), 3u);
+	BOOST_REQUIRE_EQUAL(mesh.uv1s.size(), 3u);
+	BOOST_CHECK((mesh.uvs[1] == eos::math::Vec2f{1.0f, 0.0f}));
+	BOOST_CHECK((mesh.uv1s[1] == eos::math::Vec2f{0.25f, 0.75f}));
+	BOOST_REQUIRE_EQUAL(mesh.morphTargets.size(), 1u);
+	BOOST_CHECK_SMALL(eos::math::length(mesh.morphTargets[0].positions[0]), 1.0e-6f);
+	BOOST_CHECK_CLOSE(mesh.morphTargets[0].positions[1].x, 0.5f, 0.001f);
+	BOOST_CHECK_CLOSE(mesh.morphTargets[0].positions[1].z, 0.25f, 0.001f);
+	BOOST_CHECK_SMALL(eos::math::length(mesh.morphTargets[0].positions[2]), 1.0e-6f);
+
+	BOOST_REQUIRE_EQUAL(asset->materials.size(), 1u);
+	const eos::assets::Material& material = asset->materials[0];
+	BOOST_CHECK_EQUAL(material.baseColorSlot.texCoord, 1u);
+	BOOST_CHECK_CLOSE(material.baseColorSlot.transform.offset.x, 0.25f, 0.001f);
+	BOOST_CHECK_CLOSE(material.baseColorSlot.transform.offset.y, 0.5f, 0.001f);
+	BOOST_CHECK_CLOSE(material.baseColorSlot.transform.rotation, 0.5f, 0.001f);
+	BOOST_CHECK_CLOSE(material.baseColorSlot.transform.scale.x, 2.0f, 0.001f);
+	BOOST_CHECK_CLOSE(material.baseColorSlot.transform.scale.y, 3.0f, 0.001f);
+	BOOST_CHECK_EQUAL(material.normalSlot.texCoord, 0u);
+	BOOST_CHECK_CLOSE(material.normalSlot.transform.offset.x, 0.1f, 0.001f);
+	BOOST_CHECK_CLOSE(material.normalSlot.transform.scale.y, 0.25f, 0.001f);
+	BOOST_REQUIRE(material.mtoon.present);
+	BOOST_CHECK(material.mtoon.transparentWithZWrite);
+	BOOST_CHECK_EQUAL(material.mtoon.renderQueueOffsetNumber, -2);
+	BOOST_CHECK(material.mtoon.outlineWidthMode == eos::assets::OutlineWidthMode::ScreenCoordinates);
+	BOOST_CHECK_CLOSE(material.mtoon.outlineWidthFactor, 0.02f, 0.001f);
+	BOOST_CHECK_CLOSE(material.mtoon.outlineLightingMixFactor, 0.25f, 0.001f);
+	BOOST_CHECK_CLOSE(material.mtoon.shadingShiftTextureScale, 0.75f, 0.001f);
+	BOOST_CHECK_CLOSE(material.mtoon.uvAnimationScrollXSpeedFactor, 0.25f, 0.001f);
+	BOOST_CHECK_CLOSE(material.mtoon.uvAnimationScrollYSpeedFactor, -0.5f, 0.001f);
+	BOOST_CHECK_CLOSE(material.mtoon.uvAnimationRotationSpeedFactor, 1.0f, 0.001f);
+	BOOST_CHECK_EQUAL(material.mtoon.shadeMultiplyTexture.texCoord, 1u);
+	BOOST_CHECK_CLOSE(material.mtoon.shadeMultiplyTexture.transform.offset.x, 0.3f, 0.001f);
+	BOOST_CHECK_CLOSE(material.mtoon.shadeMultiplyTexture.transform.scale.y, 2.5f, 0.001f);
+	BOOST_CHECK_EQUAL(material.mtoon.shadingShiftTexture.texCoord, 0u);
+	BOOST_CHECK_EQUAL(material.mtoon.matcapTexture.texCoord, 1u);
+}
+
+BOOST_AUTO_TEST_CASE(rejects_invalid_vrm_extension_nodes) {
+	const std::filesystem::path path = std::filesystem::temp_directory_path() / "eos_bad_vrm.gltf";
+	{
+		std::ofstream file(path, std::ios::binary);
+		file << R"json({
+  "asset": {"version": "2.0"},
+  "extensionsUsed": ["VRMC_vrm"],
+  "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+  "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [1,1,0]}],
+  "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}],
+  "buffers": [{"uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "byteLength": 36}],
+  "nodes": [{"mesh": 0}],
+  "scenes": [{"nodes": [0]}],
+  "scene": 0,
+  "extensions": {"VRMC_vrm": {"specVersion": "1.0", "humanoid": {"humanBones": {"head": {"node": 7}}}}}
+})json";
+	}
+	auto asset = eos::assets::loadGltf(path.string());
+	BOOST_CHECK(!asset);
+	if (!asset)
+		BOOST_CHECK(asset.error().message.find("humanoid") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_CASE(loads_custom_vertex_attributes) {

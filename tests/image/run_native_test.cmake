@@ -50,3 +50,20 @@ if(NOT diff_result EQUAL 0)
   message(FATAL_ERROR
     "image comparison failed; actual=${OUT} golden=${GOLDEN}")
 endif()
+
+if(DEFINED REFERENCE AND NOT REFERENCE STREQUAL "")
+  if(NOT DEFINED REFERENCE_RMSE)
+    set(REFERENCE_RMSE 0.015)
+  endif()
+  if(NOT DEFINED REFERENCE_MAX_DELTA)
+    set(REFERENCE_MAX_DELTA 140)
+  endif()
+  execute_process(
+    COMMAND "${IMDIFF}" "${OUT}" "${REFERENCE}"
+      --rmse "${REFERENCE_RMSE}" --max-delta "${REFERENCE_MAX_DELTA}"
+    RESULT_VARIABLE reference_result)
+  if(NOT reference_result EQUAL 0)
+    message(FATAL_ERROR
+      "reference comparison failed; actual=${OUT} reference=${REFERENCE}")
+  endif()
+endif()

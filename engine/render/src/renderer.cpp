@@ -590,6 +590,7 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 
 	device_ = context.device();
 	queue_ = context.queue();
+	textureRegistry_.initialize(device_, queue_);
 	capabilities_ = context.capabilities();
 	depthStencilFormat_ = Renderer::selectForwardDepthStencil(capabilities_);
 	EOS_LOG_INFO(
@@ -1482,6 +1483,53 @@ void Renderer::rebuildObjectBindGroup() {
 	objectBindGroup_ = device_.CreateBindGroup(&descriptor);
 }
 
+Renderer::MaterialTextureGuard::~MaterialTextureGuard() {
+	if (renderer == nullptr)
+		return;
+	for (const TextureHandle handle : handles)
+		(void)renderer->releaseTexture(handle);
+}
+
+bool Renderer::meshAlive(uint32_t index) const noexcept { return index < meshes_.size() && meshAlive_[index] != 0; }
+
+bool Renderer::materialAlive(uint32_t index) const noexcept {
+	return index < materials_.size() && materialAlive_[index] != 0;
+}
+
+Renderer::MaterialInstance* Renderer::findMaterial(MaterialHandle handle) noexcept {
+	if (!handle || handle.index >= materials_.size() || materialAlive_[handle.index] == 0 ||
+		materialGenerations_[handle.index] != handle.generation) {
+		return nullptr;
+	}
+	return &materials_[handle.index];
+}
+
+const Renderer::MaterialInstance* Renderer::findMaterial(MaterialHandle handle) const noexcept {
+	if (!handle || handle.index >= materials_.size() || materialAlive_[handle.index] == 0 ||
+		materialGenerations_[handle.index] != handle.generation) {
+		return nullptr;
+	}
+	return &materials_[handle.index];
+}
+
+Result<TextureHandle> Renderer::addTexture(const MaterialTexture& texture) { return textureRegistry_.add(texture); }
+
+Result<void> Renderer::retainTexture(TextureHandle handle) { return textureRegistry_.retain(handle); }
+
+Result<void> Renderer::releaseTexture(TextureHandle handle) { return textureRegistry_.release(handle); }
+
+Result<void> Renderer::destroyTexture(TextureHandle handle) { return textureRegistry_.release(handle); }
+
+uint32_t Renderer::textureRefCount(TextureHandle handle) const noexcept { return textureRegistry_.refCount(handle); }
+
+void Renderer::releaseMaterialTextures(MaterialInstance& material) {
+	for (const MaterialTextureRef& ref : material.textures) {
+		if (ref.handle)
+			(void)textureRegistry_.release(ref.handle);
+	}
+	material.textures.clear();
+}
+
 Result<MeshHandle> Renderer::addMesh(std::span<const Vertex> vertices, std::span<const uint32_t> indices) {
 	std::vector<eos::math::Vec3f> positions;
 	std::vector<eos::math::Vec3f> normals;
@@ -1687,8 +1735,33 @@ Result<MeshHandle> Renderer::addMesh(const MeshDesc& desc) {
 	if (auto result = ensureDefaultVertexBuffer(static_cast<uint32_t>(vertexCount)); !result)
 		return makeError(result.error().message, result.error().code);
 
-	meshes_.push_back(std::move(mesh));
-	return MeshHandle{static_cast<uint32_t>(meshes_.size() - 1)};
+	uint32_t slot = UINT32_MAX;
+	if (!freeMeshes_.empty()) {
+		slot = freeMeshes_.back();
+		freeMeshes_.pop_back();
+		meshes_[slot] = std::move(mesh);
+		meshAlive_[slot] = 1;
+	} else {
+		slot = static_cast<uint32_t>(meshes_.size());
+		meshes_.push_back(std::move(mesh));
+		meshGenerations_.push_back(1);
+		meshAlive_.push_back(1);
+	}
+	return MeshHandle{slot, meshGenerations_[slot]};
+}
+
+Result<void> Renderer::destroyMesh(MeshHandle handle) {
+	if (!handle || handle.index >= meshes_.size() || meshAlive_[handle.index] == 0 ||
+		meshGenerations_[handle.index] != handle.generation) {
+		return makeError("invalid mesh handle", "eos.render");
+	}
+	meshes_[handle.index] = Mesh{};
+	meshAlive_[handle.index] = 0;
+	meshGenerations_[handle.index] = meshGenerations_[handle.index] == 0 ? 1 : meshGenerations_[handle.index] + 1;
+	freeMeshes_.push_back(handle.index);
+	reportedInvalidPairs_.clear();
+	preparedRequirements_.clear();
+	return {};
 }
 
 Result<void> Renderer::ensureDefaultVertexBuffer(uint32_t vertexCount) {
@@ -1795,6 +1868,7 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 		shadowFlags.cast = false;
 	MaterialInstance material;
 	material.definition = definitionIndex;
+	material.queueOffset = desc.queueOffset;
 	material.doubleSided = desc.doubleSided;
 	material.castShadow = shadowFlags.cast;
 	material.receiveShadow = shadowFlags.receive;
@@ -1847,6 +1921,7 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 			materialSpecializations(material.parameters, *definition.desc, material.receiveShadow);
 	}
 
+	MaterialTextureGuard textureGuard{this, {}};
 	for (const MaterialTexture& texture : desc.textures) {
 		if (texture.name.empty())
 			return makeError("material texture has no binding name", "eos.render");
@@ -1860,16 +1935,33 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 		MaterialTexture effective = texture;
 		if (binding->semantic == "ramp")
 			effective.srgb = false;
-		TextureResource resource;
-		if (auto result = createTexture(effective, resource); !result)
-			return makeError(result.error().message, result.error().code);
-		material.textures.push_back(std::move(resource));
+		auto handle = textureRegistry_.add(effective);
+		if (!handle)
+			return makeError(handle.error().message, handle.error().code);
+		material.textures.push_back({std::string(texture.name), textureRegistry_.view(*handle), *handle});
+		textureGuard.handles.push_back(*handle);
+	}
+	for (const MaterialTextureBinding& texture : desc.textureHandles) {
+		if (texture.name.empty())
+			return makeError("material texture binding has no name", "eos.render");
+		const eos::material::BindingDesc* binding = findBinding(*definition.desc, 2, texture.name);
+		if (binding == nullptr) {
+			return makeError(
+				"material definition '" + definition.name + "' has no texture binding '" + std::string(texture.name) +
+					"'",
+				"eos.render");
+		}
+		if (auto result = textureRegistry_.retain(texture.texture); !result)
+			return makeError("material references an invalid texture handle", "eos.render");
+		material.textures.push_back(
+			{std::string(texture.name), textureRegistry_.view(texture.texture), texture.texture});
+		textureGuard.handles.push_back(texture.texture);
 	}
 	for (const eos::material::BindingDesc& binding : definition.desc->bindings) {
 		if (binding.group != 2 || binding.kind != eos::material::BindingKind::Texture)
 			continue;
 		const auto found =
-			std::find_if(material.textures.begin(), material.textures.end(), [&](const TextureResource& resource) {
+			std::find_if(material.textures.begin(), material.textures.end(), [&](const MaterialTextureRef& resource) {
 				return resource.name == binding.name;
 			});
 		if (found != material.textures.end())
@@ -1883,9 +1975,7 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 		auto defaulted = ensureDefaultTexture(binding.semantic);
 		if (!defaulted)
 			return makeError(defaulted.error().message, defaulted.error().code);
-		TextureResource resource = **defaulted;
-		resource.name = binding.name;
-		material.textures.push_back(std::move(resource));
+		material.textures.push_back({std::string(binding.name), (*defaulted)->view, TextureHandle{}});
 	}
 
 	for (const MaterialSampler& sampler : desc.samplers) {
@@ -1923,8 +2013,35 @@ Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 	if (auto result = bindMaterial(material); !result)
 		return makeError(result.error().message, result.error().code);
 
-	materials_.push_back(std::move(material));
-	return MaterialHandle{static_cast<uint32_t>(materials_.size() - 1)};
+	textureGuard.release();
+	uint32_t materialIndex = UINT32_MAX;
+	if (!freeMaterials_.empty()) {
+		materialIndex = freeMaterials_.back();
+		freeMaterials_.pop_back();
+		materials_[materialIndex] = std::move(material);
+		materialAlive_[materialIndex] = 1;
+	} else {
+		materialIndex = static_cast<uint32_t>(materials_.size());
+		materials_.push_back(std::move(material));
+		materialGenerations_.push_back(1);
+		materialAlive_.push_back(1);
+	}
+	return MaterialHandle{materialIndex, materialGenerations_[materialIndex]};
+}
+
+Result<void> Renderer::destroyMaterial(MaterialHandle handle) {
+	MaterialInstance* material = findMaterial(handle);
+	if (material == nullptr)
+		return makeError("invalid material handle", "eos.render");
+	releaseMaterialTextures(*material);
+	*material = MaterialInstance{};
+	materialAlive_[handle.index] = 0;
+	materialGenerations_[handle.index] =
+		materialGenerations_[handle.index] == 0 ? 1 : materialGenerations_[handle.index] + 1;
+	freeMaterials_.push_back(handle.index);
+	reportedInvalidPairs_.clear();
+	preparedRequirements_.clear();
+	return {};
 }
 
 Result<void> Renderer::createTexture(const MaterialTexture& texture, TextureResource& out) {
@@ -2098,8 +2215,8 @@ Result<wgpu::BindGroup> Renderer::createBindGroup(
 			entry.size = wgpu::kWholeSize;
 			break;
 		case eos::material::BindingKind::Texture: {
-			const auto found =
-				std::find_if(material.textures.begin(), material.textures.end(), [&](const TextureResource& resource) {
+			const auto found = std::find_if(
+				material.textures.begin(), material.textures.end(), [&](const MaterialTextureRef& resource) {
 					return resource.name == binding.name;
 				});
 			if (found == material.textures.end())
@@ -2186,9 +2303,10 @@ Result<void> Renderer::bindMaterial(MaterialInstance& material) {
 
 Result<void>
 Renderer::setMaterialParameter(MaterialHandle handle, std::string_view name, const MaterialParameterValue& value) {
-	if (handle.index >= materials_.size())
+	MaterialInstance* materialPtr = findMaterial(handle);
+	if (materialPtr == nullptr)
 		return makeError("invalid material handle", "eos.render");
-	MaterialInstance& material = materials_[handle.index];
+	MaterialInstance& material = *materialPtr;
 	if (material.definition >= definitions_.size())
 		return makeError("material instance has no definition", "eos.render");
 	const eos::material::MaterialDesc& description = *definitions_[material.definition].desc;
@@ -2225,7 +2343,10 @@ Renderer::setMaterialParameter(MaterialHandle handle, std::string_view name, con
 Result<void> Renderer::setMaterialBaseColor(MaterialHandle handle, const eos::math::Vec4f& color) {
 	if (auto result = setMaterialParameter(handle, "baseColor", color); !result)
 		return result;
-	materials_[handle.index].baseColor = color;
+	MaterialInstance* material = findMaterial(handle);
+	if (material == nullptr)
+		return makeError("invalid material handle", "eos.render");
+	material->baseColor = color;
 	return {};
 }
 
@@ -2262,7 +2383,10 @@ Result<void> Renderer::setOverride(std::string_view name, double value) {
 	else
 		overrideValues_.emplace_back(std::string(name), value);
 
-	for (MaterialInstance& material : materials_) {
+	for (uint32_t index = 0; index < materials_.size(); ++index) {
+		if (!materialAlive(index))
+			continue;
+		MaterialInstance& material = materials_[index];
 		if (std::find(affected.begin(), affected.end(), material.definition) != affected.end())
 			material.passes.clear();
 	}
@@ -2273,9 +2397,9 @@ Result<void> Renderer::setOverride(std::string_view name, double value) {
 Result<void> Renderer::validateRenderable(const RenderableDesc& desc) const {
 	if (!device_)
 		return makeError("renderer is not initialized", "eos.render");
-	if (desc.mesh >= meshes_.size())
+	if (!meshAlive(desc.mesh))
 		return makeError("renderable references unknown mesh #" + std::to_string(desc.mesh), "eos.render");
-	if (desc.material == UINT32_MAX || desc.material >= materials_.size())
+	if (desc.material == UINT32_MAX || !materialAlive(desc.material))
 		return makeError("renderable references unknown material #" + std::to_string(desc.material), "eos.render");
 
 	const Mesh& mesh = meshes_[desc.mesh];
@@ -2914,7 +3038,7 @@ Result<void> Renderer::resolvePreparedItems(Scene& scene, bool failFast) {
 	FlatMap<uint32_t, FlatMap<PassVariantKey, PipelineRef>> resolved;
 	FlatMap<uint32_t, std::vector<eos::material::PassKind>> materialPasses;
 	for (RenderItem& item : preparedItems_) {
-		if (item.mesh >= meshes_.size() || item.material >= materials_.size())
+		if (!meshAlive(item.mesh) || !materialAlive(item.material))
 			continue;
 		const Mesh& mesh = meshes_[item.mesh];
 		MaterialInstance& material = materials_[item.material];
@@ -2976,7 +3100,7 @@ Result<void> Renderer::resolvePreparedItems(Scene& scene, bool failFast) {
 
 Result<void> Renderer::requestPreparedPipelines() {
 	for (const PreparedRequirement& requirement : preparedRequirements_) {
-		if (requirement.material >= materials_.size())
+		if (!materialAlive(requirement.material))
 			continue;
 		auto ref =
 			requestPassPipeline(materials_[requirement.material], requirement.key.kind, requirement.key.featureMask);
@@ -3028,8 +3152,8 @@ bool Renderer::ready(wgpu::TextureFormat targetFormat) const {
 							 !pipelines_.get(preparedEdgeMask_.pipelineId)))
 		return false;
 	for (const PreparedRequirement& requirement : preparedRequirements_) {
-		if (requirement.material >= materials_.size())
-			return false;
+		if (!materialAlive(requirement.material))
+			continue;
 		const auto found = materials_[requirement.material].passes.find(requirement.key);
 		if (found == materials_[requirement.material].passes.end() || !pipelines_.get(found->second.pipelineId))
 			return false;
@@ -3072,12 +3196,14 @@ void Renderer::sortRenderItems(std::span<const RenderItem> items, const Camera& 
 	transparentItems.reserve(items.size());
 	for (size_t index = 0; index < items.size(); ++index) {
 		const RenderItem& item = items[index];
-		if (!item.drawable || item.material >= materials_.size() || item.mesh >= meshes_.size())
+		if (!item.drawable || !materialAlive(item.material) || !meshAlive(item.mesh))
 			continue;
 		const MaterialInstance& material = materials_[item.material];
 		const float depth = sortDepth(worldBoundsFor(item), eos::math::Mat4f::identity(), camera.position);
+		const uint32_t baseQueue =
+			item.queue != UINT32_MAX ? item.queue : applyQueueOffset(material.renderState.queue, material.queueOffset);
 		const SortKey key{
-			item.queue != UINT32_MAX ? item.queue : material.renderState.queue,
+			baseQueue,
 			item.priority != UINT32_MAX ? item.priority : material.renderState.priority,
 			item.forwardPipeline,
 			item.material,
@@ -3126,7 +3252,7 @@ void Renderer::buildBatches(const Camera& camera) {
 		uint32_t lastStencil = UINT32_MAX;
 		for (size_t index = 0; index < renderItems_.size(); ++index) {
 			const RenderItem& item = renderItems_[index];
-			if (item.mesh >= meshes_.size() || item.material >= materials_.size()) {
+			if (!meshAlive(item.mesh) || !materialAlive(item.material)) {
 				haveLast = false;
 				continue;
 			}
@@ -3175,11 +3301,12 @@ void Renderer::buildBatches(const Camera& camera) {
 		const eos::material::RenderState& state = sortState(material, kind, transparentDraw);
 		if (item.queue != UINT32_MAX)
 			return offsetOrderValue(item.queue, state.queue, forward.queue);
+		uint32_t base = state.queue;
 		if (transparentDraw && material.overrideBlend && material.blend != eos::material::BlendMode::Opaque &&
-			state.queue == 2000) {
-			return 3000u;
+			base == 2000) {
+			base = 3000u;
 		}
-		return state.queue;
+		return applyQueueOffset(base, material.queueOffset);
 	};
 	const auto priorityFor = [this, &sortState](
 								 const RenderItem& item,
@@ -3203,7 +3330,7 @@ void Renderer::buildBatches(const Camera& camera) {
 		uint32_t lastStencil = UINT32_MAX;
 		for (size_t index = 0; index < renderItems_.size(); ++index) {
 			const RenderItem& item = renderItems_[index];
-			if (item.mesh >= meshes_.size() || item.material >= materials_.size()) {
+			if (!meshAlive(item.mesh) || !materialAlive(item.material)) {
 				haveLast = false;
 				continue;
 			}
@@ -3282,13 +3409,17 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 	const Camera& camera = scene.camera;
 	const float aspect = static_cast<float>(width) / static_cast<float>(height);
 	const DirectionalLight& light = scene.lights.keyLight();
+	if (!view.shadows)
+		shadowBatches_.clear();
 
 	std::vector<eos::math::AABB> casterBounds;
 	casterBounds.reserve(renderItems_.size());
 	for (const RenderItem& item : renderItems_) {
-		if (!item.drawable || item.material >= materials_.size() || !materials_[item.material].castShadow)
+		if (!view.shadows)
+			break;
+		if (!item.drawable || !materialAlive(item.material) || !materials_[item.material].castShadow)
 			continue;
-		if (item.mesh >= meshes_.size())
+		if (!meshAlive(item.mesh))
 			continue;
 		const Mesh& mesh = meshes_[item.mesh];
 		if (!mesh.bounds.valid())
@@ -3298,7 +3429,9 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 
 	const ShadowCascades cascades =
 		computeShadowCascades(camera, light, aspect, kShadowCascadeCount, kShadowMapSize, casterBounds);
-	const ViewParams viewParams = packViewParams(scene, cascades, width, height);
+	ViewParams viewParams = packViewParams(scene, cascades, width, height);
+	if (!view.shadows)
+		viewParams.shadowParams.z = 0.0f;
 	if (auto result = upload_.write(viewBuffer_, 0, &viewParams, sizeof(viewParams)); !result)
 		return result;
 
@@ -3392,9 +3525,9 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 		ObjectData& object = objectData_[slot];
 		const uint32_t skin = skinIndex(item.skin, skinGenerations_);
 		const bool meshSkinned =
-			item.mesh < meshes_.size() &&
+			meshAlive(item.mesh) &&
 			(meshes_[item.mesh].featureMask & eos::material::featureBit(eos::material::Feature::Skinning)) != 0;
-		const bool paletteUsable = skin != 0 && !skins_[skin - 1].palette.empty() &&
+		const bool paletteUsable = skin != 0 && !skins_[skin - 1].palette.empty() && meshAlive(item.mesh) &&
 								   meshes_[item.mesh].maxJointIndex < skins_[skin - 1].palette.size();
 		const bool skinned = meshSkinned && paletteUsable;
 		// Joint palettes already contain the full scene transform, matching the
@@ -3423,7 +3556,7 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 		object.morphWeightOffset = 0;
 		object.morphVertexCount = 0;
 		object.morphTargetCount = 0;
-		if (item.mesh < meshes_.size()) {
+		if (meshAlive(item.mesh)) {
 			const Mesh& mesh = meshes_[item.mesh];
 			if (mesh.morphTargetCount != 0) {
 				const std::span<const float> weights =
@@ -3776,9 +3909,9 @@ void Renderer::renderShadow(eos::render::PassContext& context) {
 
 void Renderer::renderPrepass(
 	eos::render::PassContext& context,
-	eos::render::TextureHandle normal,
-	eos::render::TextureHandle id,
-	eos::render::TextureHandle depth) {
+	FrameTextureHandle normal,
+	FrameTextureHandle id,
+	FrameTextureHandle depth) {
 	wgpu::RenderPassColorAttachment colorAttachments[2]{};
 	colorAttachments[0].view = context.view(normal);
 	colorAttachments[0].loadOp = wgpu::LoadOp::Clear;
@@ -3812,9 +3945,9 @@ void Renderer::renderPrepass(
 
 void Renderer::renderForward(
 	eos::render::PassContext& context,
-	eos::render::TextureHandle color,
-	eos::render::TextureHandle resolved,
-	eos::render::TextureHandle depth) {
+	FrameTextureHandle color,
+	FrameTextureHandle resolved,
+	FrameTextureHandle depth) {
 	wgpu::RenderPassColorAttachment colorAttachment{};
 	colorAttachment.view = context.view(color);
 	colorAttachment.resolveTarget = context.view(resolved);
@@ -3849,7 +3982,7 @@ void Renderer::renderForward(
 	pass.End();
 }
 
-void Renderer::renderEdgeMask(eos::render::PassContext& context, eos::render::TextureHandle target) {
+void Renderer::renderEdgeMask(eos::render::PassContext& context, FrameTextureHandle target) {
 	wgpu::RenderPassColorAttachment colorAttachment{};
 	colorAttachment.view = context.view(target);
 	colorAttachment.loadOp = wgpu::LoadOp::Clear;
@@ -3879,7 +4012,7 @@ void Renderer::renderEdgeMask(eos::render::PassContext& context, eos::render::Te
 	++stats_.pipelineBinds;
 }
 
-void Renderer::renderEdges(eos::render::PassContext& context, eos::render::TextureHandle target) {
+void Renderer::renderEdges(eos::render::PassContext& context, FrameTextureHandle target) {
 	wgpu::RenderPassColorAttachment colorAttachment{};
 	colorAttachment.view = context.view(target);
 	colorAttachment.loadOp = wgpu::LoadOp::Load;
@@ -3998,7 +4131,7 @@ Result<void> Renderer::ensureEdgeMaskBindGroup(
 
 void Renderer::renderOutput(
 	eos::render::PassContext& context,
-	eos::render::TextureHandle target,
+	FrameTextureHandle target,
 	const wgpu::RenderPipeline& pipeline) {
 	wgpu::RenderPassColorAttachment colorAttachment{};
 	colorAttachment.view = context.view(target);
@@ -4144,6 +4277,8 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 	pendingMaterials.reserve(materials_.size());
 	std::vector<PendingMaterial*> pendingByMaterial(materials_.size(), nullptr);
 	for (size_t materialIndex = 0; materialIndex < materials_.size(); ++materialIndex) {
+		if (!materialAlive(static_cast<uint32_t>(materialIndex)))
+			continue;
 		const MaterialInstance& material = materials_[materialIndex];
 		if (material.definition >= definitions_.size())
 			continue;
@@ -4214,7 +4349,7 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 	std::vector<PreparedRequirement> nextRequirements;
 	FlatMap<uint32_t, FlatSet<PassVariantKey>> requirementKeys;
 	for (const RenderItem& item : preparedItems_) {
-		if (!item.drawable || item.mesh >= meshes_.size() || item.material >= materials_.size())
+		if (!item.drawable || !meshAlive(item.mesh) || !materialAlive(item.material))
 			continue;
 		const MaterialInstance& instance = pendingByMaterial[item.material] != nullptr
 											   ? pendingByMaterial[item.material]->instance
@@ -4400,7 +4535,14 @@ void Renderer::shutdown() {
 	preparedEdgeMask_ = {};
 	requestedOutputFormats_.clear();
 	meshes_.clear();
+	meshGenerations_.clear();
+	meshAlive_.clear();
+	freeMeshes_.clear();
 	materials_.clear();
+	materialGenerations_.clear();
+	materialAlive_.clear();
+	freeMaterials_.clear();
+	textureRegistry_.clear();
 	prepassBatches_.clear();
 	forwardDraws_.clear();
 	renderItems_.clear();

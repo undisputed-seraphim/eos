@@ -14,9 +14,11 @@
 
 #include "alpha_only_material.h"
 #include "capture.h"
+#include "eos/assets/gltf.h"
 #include "eos/core/log.h"
 #include "eos/gpu/context.h"
 #include "eos/render/renderer.h"
+#include "eos/scene/gltf_scene.h"
 #include "feature_variants_material.h"
 #include "sample_content.h"
 
@@ -825,6 +827,231 @@ int main() {
 	if (auto result = renderer.render(edgeScene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
 		std::fprintf(stderr, "edge scene render failed: %s\n", result.error().message.c_str());
 		return 1;
+	}
+
+	// VRM scene instantiation maps humanoid bones, exposes head axes, assigns
+	// one edge group per character only when edges are enabled, and applies
+	// skinned+morph animation clips through the engine scene module.
+	{
+		auto asset = eos::assets::loadGltf(std::string(EOS_FIXTURE_DIR) + "/VrmDeform.vrm");
+		if (!asset) {
+			std::fprintf(stderr, "VRM fixture load failed: %s\n", asset.error().message.c_str());
+			return 1;
+		}
+		eos::scene::GltfInstantiateOptions noEdges;
+		auto plain = eos::scene::instantiateGltf(renderer, *asset, noEdges);
+		if (!plain) {
+			std::fprintf(stderr, "VRM fixture instantiate failed: %s\n", plain.error().message.c_str());
+			return 1;
+		}
+		if (!plain->vrm || plain->edgeGroup) {
+			std::fprintf(stderr, "VRM fixture flags were wrong\n");
+			return 1;
+		}
+		const eos::render::Entity headBone = plain->humanoidBone("head");
+		if (!headBone || plain->humanoidBone("hips") != plain->nodeEntities[1]) {
+			std::fprintf(stderr, "VRM humanoid role mapping failed\n");
+			return 1;
+		}
+		const eos::math::Vec3f headForwardVec = plain->headForward();
+		const eos::math::Vec3f headRightVec = plain->headRight();
+		if (headForwardVec.z < 0.99f || headRightVec.x > -0.99f ||
+			std::abs(eos::math::dot(headForwardVec, headRightVec)) > 0.01f) {
+			std::fprintf(stderr, "VRM head axes were wrong\n");
+			return 1;
+		}
+		plain->scene.renderables().forEach([&](eos::render::Entity, const eos::render::Renderable& renderable) {
+			if (renderable.edgeGroup) {
+				std::fprintf(stderr, "edges disabled still assigned a group\n");
+			}
+		});
+		if (auto applied = plain->applyAnimation(0, 0.5f); !applied) {
+			std::fprintf(stderr, "VRM animation apply failed: %s\n", applied.error().message.c_str());
+			return 1;
+		}
+		bool sawMorphAnimation = false;
+		plain->scene.renderables().forEach([&](eos::render::Entity, const eos::render::Renderable& renderable) {
+			if (!renderable.morphWeights.empty()) {
+				sawMorphAnimation = true;
+				if (renderable.morphWeights[0] < 0.45f || renderable.morphWeights[0] > 0.55f) {
+					std::fprintf(stderr, "VRM morph weight animation was wrong\n");
+				}
+			}
+		});
+		if (!sawMorphAnimation) {
+			std::fprintf(stderr, "VRM morph animation never reached the renderable\n");
+			return 1;
+		}
+
+		eos::scene::GltfInstantiateOptions withEdges;
+		withEdges.edges = true;
+		auto edged = eos::scene::instantiateGltf(renderer, *asset, withEdges);
+		if (!edged || !edged->edgeGroup) {
+			std::fprintf(stderr, "VRM edge group was not allocated when enabled\n");
+			return 1;
+		}
+		bool assigned = true;
+		edged->scene.renderables().forEach([&](eos::render::Entity, const eos::render::Renderable& renderable) {
+			assigned = assigned && (renderable.edgeGroup == edged->edgeGroup);
+		});
+		if (!assigned) {
+			std::fprintf(stderr, "VRM primitives did not share one character edge group\n");
+			return 1;
+		}
+	}
+
+	// Refcounted textures and generational handles reject stale usage and
+	// release resources through material/mesh destroy paths.
+	{
+		const uint8_t white[4] = {255, 255, 255, 255};
+		const eos::render::TextureLevelView whiteLevel{white, 1, 1};
+		const eos::render::MaterialTexture textureDesc{
+			"albedoTex", std::span<const eos::render::TextureLevelView>(&whiteLevel, 1), true};
+		auto texture = renderer.addTexture(textureDesc);
+		if (!texture) {
+			std::fprintf(stderr, "texture create failed: %s\n", texture.error().message.c_str());
+			return 1;
+		}
+		if (renderer.textureRefCount(*texture) != 1) {
+			std::fprintf(stderr, "new texture refcount was not one\n");
+			return 1;
+		}
+		const eos::render::MaterialTextureBinding binding{"albedoTex", *texture};
+		eos::render::MaterialDesc shared;
+		shared.definition = "lit_pbcel";
+		shared.textureHandles = std::span<const eos::render::MaterialTextureBinding>(&binding, 1);
+		auto sharedMaterial = renderer.addMaterial(shared);
+		if (!sharedMaterial) {
+			std::fprintf(stderr, "shared texture material failed: %s\n", sharedMaterial.error().message.c_str());
+			return 1;
+		}
+		if (renderer.textureRefCount(*texture) != 2) {
+			std::fprintf(stderr, "material did not retain shared texture\n");
+			return 1;
+		}
+		if (auto result = renderer.releaseTexture(*texture); !result) {
+			std::fprintf(stderr, "texture release failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (renderer.textureRefCount(*texture) != 1) {
+			std::fprintf(stderr, "material-owned texture reference was released early\n");
+			return 1;
+		}
+		if (auto result = renderer.destroyMaterial(*sharedMaterial); !result) {
+			std::fprintf(stderr, "material destroy failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (renderer.releaseTexture(*texture).has_value()) {
+			std::fprintf(stderr, "stale texture handle was accepted after destroy\n");
+			return 1;
+		}
+		if (renderer.destroyMaterial(*sharedMaterial).has_value()) {
+			std::fprintf(stderr, "stale material handle was accepted after destroy\n");
+			return 1;
+		}
+		if (renderer.setMaterialParameter(*sharedMaterial, "alphaCutoff", 0.5f).has_value()) {
+			std::fprintf(stderr, "stale material parameter write was accepted\n");
+			return 1;
+		}
+		auto directTexture = renderer.addTexture(textureDesc);
+		if (!directTexture) {
+			std::fprintf(stderr, "direct texture create failed\n");
+			return 1;
+		}
+		if (auto result = renderer.destroyTexture(*directTexture); !result) {
+			std::fprintf(stderr, "direct texture destroy failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (renderer.destroyTexture(*directTexture).has_value()) {
+			std::fprintf(stderr, "stale direct texture destroy was accepted\n");
+			return 1;
+		}
+
+		auto disposableMesh = renderer.addMesh(quad.vertices, quad.indices);
+		if (!disposableMesh) {
+			std::fprintf(stderr, "disposable mesh create failed\n");
+			return 1;
+		}
+		const eos::render::MeshHandle oldMesh = *disposableMesh;
+		if (auto result = renderer.destroyMesh(oldMesh); !result) {
+			std::fprintf(stderr, "mesh destroy failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (renderer.destroyMesh(oldMesh).has_value()) {
+			std::fprintf(stderr, "stale mesh destroy was accepted\n");
+			return 1;
+		}
+		auto reusedMesh = renderer.addMesh(quad.vertices, quad.indices);
+		if (!reusedMesh || reusedMesh->index != oldMesh.index || reusedMesh->generation == oldMesh.generation) {
+			std::fprintf(stderr, "mesh slot reuse did not bump the generation\n");
+			return 1;
+		}
+		if (renderer.destroyMesh(oldMesh).has_value()) {
+			std::fprintf(stderr, "stale mesh handle aliased a reused slot\n");
+			return 1;
+		}
+	}
+
+	// Material queue offsets map VRM renderQueueOffsetNumber into the forward
+	// sort key while preserving pass-relative ordering.
+	{
+		const uint8_t white[4] = {255, 255, 255, 255};
+		const eos::render::TextureLevelView whiteLevel{white, 1, 1};
+		const eos::render::MaterialTexture whiteTexture{
+			"albedoTex", std::span<const eos::render::TextureLevelView>(&whiteLevel, 1), true};
+		auto makeBlendMaterial = [&](eos::math::Vec4f color, int32_t queueOffset) {
+			eos::render::MaterialDesc description;
+			description.definition = "lit_pbcel";
+			description.baseColor = color;
+			description.overrideBlend = true;
+			description.blend = eos::material::BlendMode::Alpha;
+			description.queueOffset = queueOffset;
+			description.textures = std::span<const eos::render::MaterialTexture>(&whiteTexture, 1);
+			return renderer.addMaterial(description);
+		};
+		auto red = makeBlendMaterial({1.0f, 0.0f, 0.0f, 1.0f}, 5);
+		auto blue = makeBlendMaterial({0.0f, 0.0f, 1.0f, 1.0f}, -5);
+		if (!red || !blue) {
+			std::fprintf(stderr, "queue offset materials failed\n");
+			return 1;
+		}
+		auto offsetMesh = renderer.addMesh(quad.vertices, quad.indices);
+		if (!offsetMesh) {
+			std::fprintf(stderr, "queue offset mesh failed\n");
+			return 1;
+		}
+		eos::render::Scene offsetScene;
+		offsetScene.camera = scene.camera;
+		offsetScene.lights = scene.lights;
+		offsetScene.camera.position = {0.0f, 0.0f, 3.0f};
+		offsetScene.camera.target = {0.0f, 0.0f, 0.0f};
+		offsetScene.lights.keyLight().direction = {0.0f, 0.0f, 1.0f};
+		const eos::render::Entity bottom = offsetScene.create();
+		offsetScene.renderables().add(bottom, {.mesh = offsetMesh->index, .material = blue->index});
+		const eos::render::Entity top = offsetScene.create();
+		offsetScene.renderables().add(top, {.mesh = offsetMesh->index, .material = red->index});
+		if (auto result = renderer.prepare(offsetScene, kColorFormat); !result) {
+			std::fprintf(stderr, "queue offset prepare failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer)) {
+			std::fprintf(stderr, "queue offset scene did not become ready\n");
+			return 1;
+		}
+		if (auto result = renderer.render(offsetScene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+			std::fprintf(stderr, "queue offset render failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!capture(context, target, png) || !decode(png, pixels)) {
+			std::fprintf(stderr, "queue offset readback failed\n");
+			return 1;
+		}
+		const Pixel centre = sample(pixels, kWidth, kHeight, 128, 128);
+		// Red has queue 3005 and draws after blue at 2995, so it is on top.
+		if (centre.r < 180 || centre.b > 80) {
+			std::fprintf(stderr, "queue offset order was not applied: (%u,%u,%u)\n", centre.r, centre.g, centre.b);
+			return 1;
+		}
 	}
 
 	if (context.errorCount() != 0) {

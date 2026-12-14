@@ -121,6 +121,7 @@ jobs:
       - name: Install web test dependencies
         run: |
           (cd tests/web && npm ci)
+          (cd tests/vrm_reference && npm ci)
           npx --yes "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium
 
       - name: Build wasm (debug)

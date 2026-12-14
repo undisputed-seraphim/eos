@@ -14,7 +14,7 @@ namespace {
 		   a.sampleCount == b.sampleCount && a.dimension == b.dimension && a.usage == b.usage;
 }
 
-[[nodiscard]] bool contains(const std::vector<TextureHandle>& handles, TextureHandle handle) noexcept {
+[[nodiscard]] bool contains(const std::vector<FrameTextureHandle>& handles, FrameTextureHandle handle) noexcept {
 	return std::find(handles.begin(), handles.end(), handle) != handles.end();
 }
 
@@ -58,17 +58,17 @@ void writeJsonString(std::ostream& out, std::string_view text) {
 
 } // namespace
 
-wgpu::TextureView PassContext::view(TextureHandle handle) const { return graph.textureView(handle); }
+wgpu::TextureView PassContext::view(FrameTextureHandle handle) const { return graph.textureView(handle); }
 
-wgpu::Texture PassContext::texture(TextureHandle handle) const { return graph.texture(handle); }
+wgpu::Texture PassContext::texture(FrameTextureHandle handle) const { return graph.texture(handle); }
 
-PassBuilder& PassBuilder::read(TextureHandle handle) {
+PassBuilder& PassBuilder::read(FrameTextureHandle handle) {
 	graph_.passes_[index_].reads.push_back(handle);
 	graph_.compiled_ = false;
 	return *this;
 }
 
-PassBuilder& PassBuilder::write(TextureHandle handle) {
+PassBuilder& PassBuilder::write(FrameTextureHandle handle) {
 	graph_.passes_[index_].writes.push_back(handle);
 	graph_.compiled_ = false;
 	return *this;
@@ -99,7 +99,7 @@ void FrameGraph::beginFrame() {
 	++frameIndex_;
 }
 
-TextureHandle FrameGraph::createTexture(uint64_t key, const TextureDesc& descriptor) {
+FrameTextureHandle FrameGraph::createTexture(uint64_t key, const TextureDesc& descriptor) {
 	for (size_t index = 0; index < textures_.size(); ++index) {
 		TextureEntry& entry = textures_[index];
 		if (entry.key != key)
@@ -125,7 +125,7 @@ TextureHandle FrameGraph::createTexture(uint64_t key, const TextureDesc& descrip
 	return {static_cast<uint32_t>(textures_.size() - 1)};
 }
 
-TextureHandle
+FrameTextureHandle
 FrameGraph::importTexture(uint64_t key, wgpu::Texture texture, wgpu::TextureView view, std::string_view label) {
 	for (size_t index = 0; index < textures_.size(); ++index) {
 		TextureEntry& entry = textures_[index];
@@ -150,7 +150,7 @@ FrameGraph::importTexture(uint64_t key, wgpu::Texture texture, wgpu::TextureView
 	return {static_cast<uint32_t>(textures_.size() - 1)};
 }
 
-void FrameGraph::preserve(TextureHandle handle) {
+void FrameGraph::preserve(FrameTextureHandle handle) {
 	if (handle.index >= textures_.size())
 		return;
 	textures_[handle.index].preserved = true;
@@ -172,7 +172,7 @@ void FrameGraph::compile() {
 		const Pass& pass = passes_[index];
 		if (pass.sideEffect)
 			live_[index] = true;
-		for (TextureHandle handle : pass.writes) {
+		for (FrameTextureHandle handle : pass.writes) {
 			if (handle.index >= textures_.size())
 				continue;
 			const TextureEntry& entry = textures_[handle.index];
@@ -187,7 +187,7 @@ void FrameGraph::compile() {
 		for (size_t index = 0; index < passes_.size(); ++index) {
 			if (!live_[index])
 				continue;
-			for (TextureHandle handle : passes_[index].reads) {
+			for (FrameTextureHandle handle : passes_[index].reads) {
 				for (size_t producer = index; producer-- > 0;) {
 					if (!contains(passes_[producer].writes, handle))
 						continue;
@@ -204,10 +204,10 @@ void FrameGraph::compile() {
 	for (size_t index = 0; index < passes_.size(); ++index) {
 		if (!live_[index])
 			continue;
-		for (TextureHandle handle : passes_[index].reads)
+		for (FrameTextureHandle handle : passes_[index].reads)
 			if (handle.index < textures_.size())
 				ensureTexture(textures_[handle.index]);
-		for (TextureHandle handle : passes_[index].writes)
+		for (FrameTextureHandle handle : passes_[index].writes)
 			if (handle.index < textures_.size())
 				ensureTexture(textures_[handle.index]);
 	}
@@ -230,13 +230,13 @@ void FrameGraph::execute(wgpu::CommandEncoder& encoder) {
 	}
 }
 
-wgpu::TextureView FrameGraph::textureView(TextureHandle handle) const {
+wgpu::TextureView FrameGraph::textureView(FrameTextureHandle handle) const {
 	if (handle.index >= textures_.size())
 		return {};
 	return textures_[handle.index].view;
 }
 
-wgpu::Texture FrameGraph::texture(TextureHandle handle) const {
+wgpu::Texture FrameGraph::texture(FrameTextureHandle handle) const {
 	if (handle.index >= textures_.size())
 		return {};
 	return textures_[handle.index].texture;

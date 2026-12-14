@@ -389,7 +389,7 @@ if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
     ENVIRONMENT "EOS_LOG_LEVEL=info")
 endif()
 
-if(TARGET eos_gltf_viewer_headless AND TARGET eos-imgdiff)
+if(TARGET eos_gltf_viewer_headless AND TARGET eos_vrm_viewer_headless AND TARGET eos-imgdiff)
   add_test(NAME gltf_viewer_native
     COMMAND ${CMAKE_COMMAND}
       -DEXE=$<TARGET_FILE:eos_gltf_viewer_headless>
@@ -440,18 +440,55 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos-imgdiff)
     TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")
 
-  add_test(NAME gltf_seed_san_native
+  # VRM conformance against the pinned three-vrm reference. Per-backend
+  # thresholds account for outline/rasterization and PBR-fallback differences.
+  add_test(NAME vrm_seed_san_native
     COMMAND ${CMAKE_COMMAND}
-      -DEXE=$<TARGET_FILE:eos_gltf_viewer_headless>
+      -DEXE=$<TARGET_FILE:eos_vrm_viewer_headless>
       -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
-      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/gltf_seed_san_${EOS_GOLDEN_BACKEND}_512.png
-      -DOUT=${CMAKE_BINARY_DIR}/tests/gltf_seed_san_native.png
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/vrm_seed_san_${EOS_GOLDEN_BACKEND}_512.png
+      -DREFERENCE=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/seed_san_three_vrm_512.png
+      -DREFERENCE_RMSE=0.015
+      -DREFERENCE_MAX_DELTA=128
+      -DOUT=${CMAKE_BINARY_DIR}/tests/vrm_seed_san_native.png
       -DICD=${EOS_TEST_ICD}
       -DWIDTH=512
       -DHEIGHT=512
-      "-DEXTRA=--model ${CMAKE_SOURCE_DIR}/tests/assets/Seed-san/vrm/Seed-san.vrm"
+      "-DEXTRA=--model ${CMAKE_SOURCE_DIR}/tests/assets/Seed-san/vrm/Seed-san.vrm --no-shadow"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
-  set_tests_properties(gltf_seed_san_native PROPERTIES
+  set_tests_properties(vrm_seed_san_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 180
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME vrm_seed_san_edges_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_vrm_viewer_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/vrm_seed_san_edges_${EOS_GOLDEN_BACKEND}_512.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/vrm_seed_san_edges_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=512
+      -DHEIGHT=512
+      "-DEXTRA=--model ${CMAKE_SOURCE_DIR}/tests/assets/Seed-san/vrm/Seed-san.vrm --no-shadow --edges"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(vrm_seed_san_edges_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 180
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME vrm_deform_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_vrm_viewer_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/vrm_deform_${EOS_GOLDEN_BACKEND}_512.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/vrm_deform_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=512
+      -DHEIGHT=512
+      "-DEXTRA=--model ${CMAKE_SOURCE_DIR}/tests/fixtures/VrmDeform.vrm --animation-time 0.65 --expect-prepass-draws 1 --expect-forward-draws 2 --expect-shadow-instances 4"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(vrm_deform_native PROPERTIES
     LABELS "image;native"
     TIMEOUT 180
     ENVIRONMENT "EOS_LOG_LEVEL=info")
@@ -810,6 +847,58 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
         --alpha
         --out "${CMAKE_BINARY_DIR}/tests/alpha_blend_web.png")
     set_tests_properties(alpha_blend_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 240
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME vrm_seed_san_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_vrm_viewer.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/02_vrm_viewer/eos_vrm_viewer.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/02_vrm_viewer"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/vrm_seed_san_chrome_512.png"
+        --model seed
+        --no-shadow
+        --reference-golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/seed_san_three_vrm_512.png"
+        --reference-rmse 0.015
+        --reference-max-delta 140
+        --out "${CMAKE_BINARY_DIR}/tests/vrm_seed_san_web.png")
+    set_tests_properties(vrm_seed_san_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 240
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME vrm_seed_san_edges_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_vrm_viewer.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/02_vrm_viewer/eos_vrm_viewer.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/02_vrm_viewer"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/vrm_seed_san_edges_chrome_512.png"
+        --model seed
+        --no-shadow
+        --edges
+        --out "${CMAKE_BINARY_DIR}/tests/vrm_seed_san_edges_web.png")
+    set_tests_properties(vrm_seed_san_edges_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 240
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME vrm_deform_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_vrm_viewer.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/02_vrm_viewer/eos_vrm_viewer.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/02_vrm_viewer"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/vrm_deform_chrome_512.png"
+        --model deform
+        --animation-time 0.65
+        --out "${CMAKE_BINARY_DIR}/tests/vrm_deform_web.png")
+    set_tests_properties(vrm_deform_web PROPERTIES
       LABELS "image;web"
       TIMEOUT 240
       ENVIRONMENT "${_eos_web_test_env}"

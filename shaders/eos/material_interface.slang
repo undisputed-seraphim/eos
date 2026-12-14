@@ -28,7 +28,7 @@ interface IMaterial {
     associatedtype Model : IShadingModel;
 
     static Model.Surface surface(StandardVaryings input, bool isFrontFace, out float alpha);
-    static float alpha(float2 uv);
+    static float alpha(float2 uv0, float2 uv1);
     static float alphaCutoff();
 
     // The engine needs these outside the shading model. Materials must supply

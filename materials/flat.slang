@@ -38,8 +38,8 @@ struct FlatMaterial : IMaterial {
         surface.selfShadow = 1.0;
         return surface;
     }
-    static float alpha(float2 uv) {
-        const float4 texel = albedoTex.Sample(albedoSampler, uv);
+    static float alpha(float2 uv0, float2 uv1) {
+        const float4 texel = albedoTex.Sample(albedoSampler, uv0);
         return texel.a * params.baseColor.a;
     }
     static float alphaCutoff() { return params.alphaCutoff; }

@@ -265,8 +265,8 @@ Result<void> TriangleRenderer::render(
 	sceneDescriptor.format = wgpu::TextureFormat::RGBA16Float;
 	sceneDescriptor.width = width;
 	sceneDescriptor.height = height;
-	const eos::render::TextureHandle scene = frameGraph_.createTexture(1, sceneDescriptor);
-	const eos::render::TextureHandle output = frameGraph_.importTexture(2, {}, target, "triangle output");
+	const eos::render::FrameTextureHandle scene = frameGraph_.createTexture(1, sceneDescriptor);
+	const eos::render::FrameTextureHandle output = frameGraph_.importTexture(2, {}, target, "triangle output");
 
 	frameGraph_.addPass("triangle scene").write(scene).execute([this, scene](eos::render::PassContext& context) {
 		wgpu::RenderPassColorAttachment attachment{};

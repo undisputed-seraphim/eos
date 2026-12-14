@@ -7,8 +7,8 @@
 namespace {
 
 using eos::render::FrameGraph;
+using eos::render::FrameTextureHandle;
 using eos::render::TextureDesc;
-using eos::render::TextureHandle;
 
 TextureDesc colorTarget(const char* label, uint32_t width = 64, uint32_t height = 64) {
 	TextureDesc descriptor;
@@ -23,9 +23,9 @@ BOOST_AUTO_TEST_SUITE(frame_graph_suite)
 
 BOOST_AUTO_TEST_CASE(culls_dead_passes_and_keeps_producers) {
 	FrameGraph graph;
-	const TextureHandle finalTarget = graph.importTexture(1, {}, {}, "final");
-	const TextureHandle intermediate = graph.createTexture(2, colorTarget("intermediate"));
-	const TextureHandle unused = graph.createTexture(3, colorTarget("unused"));
+	const FrameTextureHandle finalTarget = graph.importTexture(1, {}, {}, "final");
+	const FrameTextureHandle intermediate = graph.createTexture(2, colorTarget("intermediate"));
+	const FrameTextureHandle unused = graph.createTexture(3, colorTarget("unused"));
 
 	graph.addPass("producer").write(intermediate).execute([](auto&) {});
 	graph.addPass("consumer").read(intermediate).write(finalTarget).execute([](auto&) {});
@@ -44,8 +44,8 @@ BOOST_AUTO_TEST_CASE(culls_dead_passes_and_keeps_producers) {
 
 BOOST_AUTO_TEST_CASE(preserved_resources_keep_their_producer) {
 	FrameGraph graph;
-	const TextureHandle finalTarget = graph.importTexture(1, {}, {}, "final");
-	const TextureHandle normal = graph.createTexture(2, colorTarget("normal"));
+	const FrameTextureHandle finalTarget = graph.importTexture(1, {}, {}, "final");
+	const FrameTextureHandle normal = graph.createTexture(2, colorTarget("normal"));
 	graph.preserve(normal);
 
 	graph.addPass("prepass").write(normal).execute([](auto&) {});
@@ -58,7 +58,7 @@ BOOST_AUTO_TEST_CASE(preserved_resources_keep_their_producer) {
 
 BOOST_AUTO_TEST_CASE(dump_json_escapes_labels) {
 	FrameGraph graph;
-	const TextureHandle texture = graph.createTexture(1, colorTarget("a\"b\\c\n"));
+	const FrameTextureHandle texture = graph.createTexture(1, colorTarget("a\"b\\c\n"));
 	graph.addPass("p\"q").write(texture).execute([](auto&) {});
 	graph.compile();
 
@@ -69,9 +69,9 @@ BOOST_AUTO_TEST_CASE(dump_json_escapes_labels) {
 
 BOOST_AUTO_TEST_CASE(textures_persist_across_frames) {
 	FrameGraph graph;
-	const TextureHandle first = graph.createTexture(7, colorTarget("color"));
+	const FrameTextureHandle first = graph.createTexture(7, colorTarget("color"));
 	graph.beginFrame();
-	const TextureHandle second = graph.createTexture(7, colorTarget("color"));
+	const FrameTextureHandle second = graph.createTexture(7, colorTarget("color"));
 	BOOST_CHECK_EQUAL(first.index, second.index);
 }
 

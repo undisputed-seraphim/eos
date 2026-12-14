@@ -45,12 +45,30 @@ Checked against the pinned `@pixiv/three-vrm-materials-mtoon` 3.6.1 source:
   VRM conformance.
 - three-vrm adds a tiny `z += w * 1e-6` clip-space nudge. eos does the same.
 
-## Status
+## Harness and thresholds
 
-The dependency set and browser baseline are pinned here. The renderer page,
-fixed camera/light rig, reference capture script and comparison thresholds are
-not implemented yet; until then this directory is a dependency gate, not a
-test target.
+`render.html` renders Seed-san through the pinned three-vrm/three stack in the
+same canonical rig as `samples/02_vrm_viewer`: 512x512, 35 degree vertical FOV,
+camera `(0, 0.95, 3.2)` looking at `(0, 0.85, 0)`, key light direction
+`normalize(0.35, 0.8, 0.55)` with linear colour `(1.0, 0.96, 0.9)`, illuminance
+1.0, ambient fraction 0.05 and no tone mapping or shadows. The engine uses
+EV100 `-log2(1.2)` so physical exposure is exactly 1.0 at that light unit.
+
+`capture.mjs` drives the page in headless Chrome and writes the reference PNG.
+The committed reference is `tests/image/golden/seed_san_three_vrm_512.png`
+(credit VirtualCast, Inc. per the VRM Public License metadata). Regenerate it
+with:
+
+```sh
+node tests/vrm_reference/capture.mjs --out tests/image/golden/seed_san_three_vrm_512.png
+```
+
+Per-backend conformance thresholds live beside the native and Chrome tests in
+`tests/CMakeLists.txt`: native `rmse <= 0.015`, `max_delta <= 128`; Chrome
+`rmse <= 0.015`, `max_delta <= 140`. Each backend also compares against its own
+exact golden with the default `rmse <= 0.002`, `max_delta <= 2`. Remaining
+differences are concentrated on outlines, PBR-fallback metal/glass parts and
+software rasterizer edge filtering.
 
 ## Fallback
 

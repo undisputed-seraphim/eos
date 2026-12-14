@@ -26,6 +26,7 @@
 #include "eos/render/pipeline_desc.h"
 #include "eos/render/scene.h"
 #include "eos/render/shadow.h"
+#include "eos/render/texture_registry.h"
 
 namespace eos::render {
 
@@ -87,6 +88,7 @@ struct MeshDesc {
 
 struct MeshHandle {
 	uint32_t index = UINT32_MAX;
+	uint32_t generation = 0;
 
 	[[nodiscard]] constexpr explicit operator bool() const noexcept { return index != UINT32_MAX; }
 	[[nodiscard]] friend constexpr bool operator==(const MeshHandle&, const MeshHandle&) noexcept = default;
@@ -94,6 +96,7 @@ struct MeshHandle {
 
 struct MaterialHandle {
 	uint32_t index = UINT32_MAX;
+	uint32_t generation = 0;
 
 	[[nodiscard]] constexpr explicit operator bool() const noexcept { return index != UINT32_MAX; }
 	[[nodiscard]] friend constexpr bool operator==(const MaterialHandle&, const MaterialHandle&) noexcept = default;
@@ -124,6 +127,18 @@ struct ForwardSortKey {
 };
 
 [[nodiscard]] bool forwardSortLess(const ForwardSortKey& a, const ForwardSortKey& b) noexcept;
+
+// Applies a signed material queue offset while clamping into the sort-key
+// range. Pass offsets (for example outline +450) stay relative to the shifted
+// base.
+[[nodiscard]] constexpr uint32_t applyQueueOffset(uint32_t base, int32_t offset) noexcept {
+	const int64_t shifted = static_cast<int64_t>(base) + static_cast<int64_t>(offset);
+	if (shifted < 0)
+		return 0;
+	if (shifted > static_cast<int64_t>(UINT32_MAX))
+		return UINT32_MAX;
+	return static_cast<uint32_t>(shifted);
+}
 
 // One compiled material-pass entry. The owner supplies the material instance.
 struct PassVariantKey {
@@ -169,21 +184,11 @@ resolvePassFeatureMask(uint32_t required, uint32_t specializations, uint32_t var
 // testable without a GPU device.
 [[nodiscard]] Result<void> validateMeshDeformationAttributes(bool hasJoints, bool hasWeights);
 
-// One mip level for material texture upload. The data must stay alive for the
-// duration of addMaterial().
-struct TextureLevelView {
-	const uint8_t* data = nullptr;
-	uint32_t width = 0;
-	uint32_t height = 0;
-};
-
-// A named texture resource. The name must match a texture binding in the
-// selected material definition's group 2. Ramp and normal maps must set
-// srgb=false; albedo, emissive and matcap maps usually leave it true.
-struct MaterialTexture {
+// A material binding to a shared registry texture. addMaterial retains the
+// handle; destroyMaterial releases the material's reference.
+struct MaterialTextureBinding {
 	std::string_view name;
-	std::span<const TextureLevelView> levels;
-	bool srgb = true;
+	TextureHandle texture;
 };
 
 // A named sampler resource. Missing sampler resources fall back to a linear
@@ -246,7 +251,11 @@ struct MaterialDesc {
 	bool overrideBlend = false;
 	// VRM transparentWithZWrite: keep the blended material depth-writing.
 	bool transparentWithZWrite = false;
+	// Signed queue offset applied to every pass while preserving pass offsets
+	// (for example VRM renderQueueOffsetNumber).
+	int32_t queueOffset = 0;
 	std::span<const MaterialTexture> textures;
+	std::span<const MaterialTextureBinding> textureHandles;
 	std::span<const MaterialSampler> samplers;
 };
 
@@ -291,6 +300,8 @@ resolvePassCull(bool doubleSided, eos::material::PassKind kind, wgpu::CullMode a
 // live on Scene so a view cannot drift from the scene it renders.
 struct View {
 	uint32_t outputTransform = 1;
+	// When false, shadow sampling returns fully lit and casters are skipped.
+	bool shadows = true;
 };
 
 struct MaterialPackSource {
@@ -351,7 +362,14 @@ public:
 
 	Result<MeshHandle> addMesh(std::span<const Vertex> vertices, std::span<const uint32_t> indices);
 	Result<MeshHandle> addMesh(const MeshDesc& desc);
+	Result<void> destroyMesh(MeshHandle handle);
 	Result<MaterialHandle> addMaterial(const MaterialDesc& desc);
+	Result<void> destroyMaterial(MaterialHandle handle);
+	Result<TextureHandle> addTexture(const MaterialTexture& texture);
+	Result<void> retainTexture(TextureHandle handle);
+	Result<void> releaseTexture(TextureHandle handle);
+	Result<void> destroyTexture(TextureHandle handle);
+	[[nodiscard]] uint32_t textureRefCount(TextureHandle handle) const noexcept;
 	Result<void> setMaterialBaseColor(MaterialHandle handle, const eos::math::Vec4f& color);
 	Result<void> setMaterialAlphaCutoff(MaterialHandle handle, float cutoff);
 	Result<void>
@@ -450,6 +468,12 @@ private:
 		wgpu::TextureView view;
 	};
 
+	struct MaterialTextureRef {
+		std::string name;
+		wgpu::TextureView view;
+		TextureHandle handle;
+	};
+
 	struct SamplerResource {
 		std::string name;
 		wgpu::Sampler sampler;
@@ -473,6 +497,7 @@ private:
 
 	struct MaterialInstance {
 		uint32_t definition = UINT32_MAX;
+		int32_t queueOffset = 0;
 		bool doubleSided = false;
 		bool castShadow = true;
 		bool receiveShadow = true;
@@ -491,7 +516,7 @@ private:
 		eos::material::RenderState eyebrowState;
 		wgpu::Buffer uniformBuffer;
 		uint64_t uniformSize = 0;
-		std::vector<TextureResource> textures;
+		std::vector<MaterialTextureRef> textures;
 		std::vector<SamplerResource> samplers;
 		wgpu::BindGroup bindGroup;
 		wgpu::BindGroup prepassBindGroup;
@@ -504,6 +529,13 @@ private:
 		float outlineWidth = 0.0f;
 		std::string outlineEnableParameter;
 		bool hasOutline = false;
+	};
+
+	struct MaterialTextureGuard {
+		Renderer* renderer = nullptr;
+		std::vector<TextureHandle> handles;
+		~MaterialTextureGuard();
+		void release() noexcept { handles.clear(); }
 	};
 
 	struct CompiledVariant {
@@ -617,6 +649,11 @@ private:
 	Result<wgpu::Sampler> getSampler(const MaterialSampler& sampler, wgpu::SamplerBindingType type);
 	Result<wgpu::Sampler> getDefaultSampler(std::string_view name, wgpu::SamplerBindingType type);
 	Result<void> createTexture(const MaterialTexture& texture, TextureResource& out);
+	void releaseMaterialTextures(MaterialInstance& material);
+	[[nodiscard]] MaterialInstance* findMaterial(MaterialHandle handle) noexcept;
+	[[nodiscard]] const MaterialInstance* findMaterial(MaterialHandle handle) const noexcept;
+	[[nodiscard]] bool materialAlive(uint32_t index) const noexcept;
+	[[nodiscard]] bool meshAlive(uint32_t index) const noexcept;
 	Result<const TextureResource*> ensureDefaultTexture(std::string_view name);
 	Result<void> bindMaterial(MaterialInstance& material);
 	Result<void> buildMaterialBindGroups(
@@ -657,11 +694,16 @@ private:
 	[[nodiscard]] const eos::material::RenderState&
 	stateFor(const MaterialInstance& material, eos::material::PassKind kind) const noexcept;
 	void renderShadow(PassContext& context);
-	void renderPrepass(PassContext& context, TextureHandle normal, TextureHandle id, TextureHandle depth);
-	void renderForward(PassContext& context, TextureHandle color, TextureHandle resolved, TextureHandle depth);
-	void renderEdges(PassContext& context, TextureHandle target);
-	void renderEdgeMask(PassContext& context, TextureHandle target);
-	void renderOutput(PassContext& context, TextureHandle target, const wgpu::RenderPipeline& pipeline);
+	void
+	renderPrepass(PassContext& context, FrameTextureHandle normal, FrameTextureHandle id, FrameTextureHandle depth);
+	void renderForward(
+		PassContext& context,
+		FrameTextureHandle color,
+		FrameTextureHandle resolved,
+		FrameTextureHandle depth);
+	void renderEdges(PassContext& context, FrameTextureHandle target);
+	void renderEdgeMask(PassContext& context, FrameTextureHandle target);
+	void renderOutput(PassContext& context, FrameTextureHandle target, const wgpu::RenderPipeline& pipeline);
 	Result<void> ensureEdgeBindGroup(const wgpu::TextureView& mask);
 	Result<void> ensureEdgeMaskBindGroup(
 		const wgpu::TextureView& depth,
@@ -807,7 +849,14 @@ private:
 	};
 
 	std::vector<Mesh> meshes_;
+	std::vector<uint32_t> meshGenerations_;
+	std::vector<uint8_t> meshAlive_;
+	std::vector<uint32_t> freeMeshes_;
 	std::vector<MaterialInstance> materials_;
+	std::vector<uint32_t> materialGenerations_;
+	std::vector<uint8_t> materialAlive_;
+	std::vector<uint32_t> freeMaterials_;
+	TextureRegistry textureRegistry_;
 	std::vector<eos::render::RenderItem> preparedItems_;
 	std::vector<PreparedRequirement> preparedRequirements_;
 	FlatSet<uint64_t> reportedInvalidPairs_;

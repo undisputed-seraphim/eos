@@ -45,7 +45,7 @@ struct EyebrowMaterial : IMaterial {
     static override float3 shadingNormal(Model.Surface surface) { return surface.normal; }
     static override float receiveShadow(Model.Surface surface) { return surface.receiveShadow; }
     static override float eyebrowDepthPush() { return params.eyebrowDepthPush; }
-    static float alpha(float2 uv) { return albedoTex.Sample(albedoSampler, uv).a * params.baseColor.a; }
+    static float alpha(float2 uv0, float2 uv1) { return albedoTex.Sample(albedoSampler, uv0).a * params.baseColor.a; }
     static float alphaCutoff() { return params.alphaCutoff; }
 };
 

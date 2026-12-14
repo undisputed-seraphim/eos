@@ -79,10 +79,9 @@ struct MToon : IShadingModel {
     }
 
     float3 receivedLighting(MToonSurface surface, LightSample light, AmbientSample ambient) {
-        const float ndl = dot(normalize(surface.normal), normalize(light.direction));
-        const float toony = saturate(surface.shadingToony);
-        const float shifted = ndl + surface.shadingShift;
-        const float shading = mtoonLinearStep(-1.0 + toony, 1.0 - toony, shifted) * light.shadow;
+        // Rim lighting mixes with the received direct+ambient light colour,
+        // independent of the toon shade factor (three-vrm divides the summed
+        // irradiance by PI rather than multiplying it by diffuse shading).
         const bool normalized =
             surface.nonPhysical > 0.5 || surface.keyLightNormalization > 0.5;
         const float3 lightFactor = normalized
@@ -95,7 +94,7 @@ struct MToon : IShadingModel {
                 ? ambient.irradiance / max(ambient.illuminance, 1.0e-6)
                 : ambient.irradiance * view.cameraPosExposure.w / 3.141592653589793;
         }
-        return shading * lightFactor + indirect;
+        return lightFactor + indirect;
     }
 
     float3 finish(MToonSurface surface, float3 accum, float3 lighting) {

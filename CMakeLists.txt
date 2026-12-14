@@ -86,6 +86,7 @@ if(EOS_BUILD_SAMPLES)
   add_subdirectory(samples/00_triangle)
   add_subdirectory(samples/01_lit_cube)
   add_subdirectory(samples/01_gltf_viewer)
+  add_subdirectory(samples/02_vrm_viewer)
 endif()
 
 if(EOS_BUILD_TOOLS AND NOT EMSCRIPTEN)

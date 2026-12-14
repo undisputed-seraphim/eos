@@ -32,6 +32,24 @@ struct MToonParams {
     [eosDefault(0.0)] float outlineWidthMode;              // 164
     [eosDefault(0.0)] float outlineNormalSource;           // 168
     float pad2;                                            // 172
+    [eosDefault4(0.0, 0.0, 1.0, 1.0)] float4 albedoUv;     // 176
+    [eosDefault4(0.0, 0.0, 0.0, 0.0)] float4 albedoUvRotSet; // 192
+    [eosDefault4(0.0, 0.0, 1.0, 1.0)] float4 normalUv;     // 208
+    [eosDefault4(0.0, 0.0, 0.0, 0.0)] float4 normalUvRotSet; // 224
+    [eosDefault4(0.0, 0.0, 1.0, 1.0)] float4 shadeMultiplyUv; // 240
+    [eosDefault4(0.0, 0.0, 0.0, 0.0)] float4 shadeMultiplyUvRotSet; // 256
+    [eosDefault4(0.0, 0.0, 1.0, 1.0)] float4 shadingShiftUv; // 272
+    [eosDefault4(0.0, 0.0, 0.0, 0.0)] float4 shadingShiftUvRotSet; // 288
+    [eosDefault4(0.0, 0.0, 1.0, 1.0)] float4 rimMultiplyUv; // 304
+    [eosDefault4(0.0, 0.0, 0.0, 0.0)] float4 rimMultiplyUvRotSet; // 320
+    [eosDefault4(0.0, 0.0, 1.0, 1.0)] float4 matcapUv;     // 336
+    [eosDefault4(0.0, 0.0, 0.0, 0.0)] float4 matcapUvRotSet; // 352
+    [eosDefault4(0.0, 0.0, 1.0, 1.0)] float4 outlineWidthMultiplyUv; // 368
+    [eosDefault4(0.0, 0.0, 0.0, 0.0)] float4 outlineWidthMultiplyUvRotSet; // 384
+    [eosDefault4(0.0, 0.0, 1.0, 1.0)] float4 occlusionUv;  // 400
+    [eosDefault4(0.0, 0.0, 0.0, 0.0)] float4 occlusionUvRotSet; // 416
+    [eosDefault4(0.0, 0.0, 1.0, 1.0)] float4 emissiveUv;   // 432
+    [eosDefault4(0.0, 0.0, 0.0, 0.0)] float4 emissiveUvRotSet; // 448
 };
 
 #ifndef EOS_MATERIAL_ATTRIBUTES
@@ -89,13 +107,15 @@ float occlusionTexValue(float2 uv) {
     return occlusionTex.Sample(occlusionSampler, uv).r;
 }
 
-float mtoonAlpha(float2 uv) {
+float mtoonAlpha(float2 uv0, float2 uv1) {
+    const float2 uv = eosTransformUv(uv0, uv1, params.albedoUv, params.albedoUvRotSet);
     const float4 texel = albedoTex.Sample(albedoSampler, uv);
     return texel.a * params.baseColor.a;
 }
 
 MToonSurface mtoonSurface(StandardVaryings input, bool isFrontFace, out float alpha) {
-    const float4 texel = albedoTex.Sample(albedoSampler, input.uv0);
+    const float2 albedoUv = eosTransformUv(input.uv0, input.uv1, params.albedoUv, params.albedoUvRotSet);
+    const float4 texel = albedoTex.Sample(albedoSampler, albedoUv);
     alpha = texel.a * params.baseColor.a;
 
     const float3 geometricNormal = normalize(input.normal) * (isFrontFace ? 1.0 : -1.0);
@@ -106,24 +126,29 @@ MToonSurface mtoonSurface(StandardVaryings input, bool isFrontFace, out float al
     float3 B;
     mtoonTangentBasis(input, N, T, B);
 
-    float3 tangentNormal = normalTex.Sample(normalSampler, input.uv0).xyz * 2.0 - 1.0;
+    const float2 normalUv = eosTransformUv(input.uv0, input.uv1, params.normalUv, params.normalUvRotSet);
+    float3 tangentNormal = normalTex.Sample(normalSampler, normalUv).xyz * 2.0 - 1.0;
     tangentNormal.xy *= params.normalScale;
     N = normalize(T * tangentNormal.x + B * tangentNormal.y + N * tangentNormal.z);
 
-    float occlusion = occlusionTexValue(input.uv0);
+    const float2 occlusionUv = eosTransformUv(input.uv0, input.uv1, params.occlusionUv, params.occlusionUvRotSet);
+    float occlusion = occlusionTexValue(occlusionUv);
 
     MToonSurface surface;
     surface.normal = N;
     surface.geometricNormal = geometricNormal;
     surface.baseColor = texel.rgb * params.baseColor.rgb;
-    surface.shadeColor = params.shadeColor.rgb * shadeMultiplyTex.Sample(shadeMultiplySampler, input.uv0).rgb;
+    const float2 shadeMultiplyUv = eosTransformUv(input.uv0, input.uv1, params.shadeMultiplyUv, params.shadeMultiplyUvRotSet);
+    surface.shadeColor = params.shadeColor.rgb * shadeMultiplyTex.Sample(shadeMultiplySampler, shadeMultiplyUv).rgb;
     surface.rimColor = params.rimColor.rgb;
-    surface.rimMultiply = rimMultiplyTex.Sample(rimMultiplySampler, input.uv0).rgb;
+    const float2 rimMultiplyUv = eosTransformUv(input.uv0, input.uv1, params.rimMultiplyUv, params.rimMultiplyUvRotSet);
+    surface.rimMultiply = rimMultiplyTex.Sample(rimMultiplySampler, rimMultiplyUv).rgb;
     surface.rimFresnelPower = params.rimFresnelPower;
     surface.rimLift = params.rimLift;
     surface.rimLightingMix = params.rimLightingMix;
+    const float2 shadingShiftUv = eosTransformUv(input.uv0, input.uv1, params.shadingShiftUv, params.shadingShiftUvRotSet);
     surface.shadingShift = params.shadingShift +
-                           shadingShiftTex.Sample(shadingShiftSampler, input.uv0).r * params.shadingShiftTextureScale;
+                           shadingShiftTex.Sample(shadingShiftSampler, shadingShiftUv).r * params.shadingShiftTextureScale;
     surface.shadingToony = params.shadingToony;
     surface.giEqualization = params.giEqualization;
     surface.occlusion = lerp(1.0, occlusion, saturate(params.occlusionStrength));
@@ -134,17 +159,23 @@ MToonSurface mtoonSurface(StandardVaryings input, bool isFrontFace, out float al
     const float3 viewDir = normalize(mul(view.view, float4(V, 0.0)).xyz);
     const float3 matcapX = normalize(float3(viewDir.z, 0.0, -viewDir.x));
     const float3 matcapY = cross(viewDir, matcapX);
-    const float2 matcapUv = 0.5 + 0.5 * float2(dot(matcapX, viewNormal), -dot(matcapY, viewNormal));
+    const float2 matcapUv = eosApplyUvTransform(
+        0.5 + 0.5 * float2(dot(matcapX, viewNormal), -dot(matcapY, viewNormal)),
+        params.matcapUv,
+        params.matcapUvRotSet.x);
     surface.matcapColor = params.matcapColor.rgb * matcapTex.Sample(matcapSampler, matcapUv).rgb;
     surface.matcapIntensity = params.matcapIntensity;
-    surface.emissive = params.emissive.rgb * emissiveTex.Sample(emissiveSampler, input.uv0).rgb;
+    const float2 emissiveUv = eosTransformUv(input.uv0, input.uv1, params.emissiveUv, params.emissiveUvRotSet);
+    surface.emissive = params.emissive.rgb * emissiveTex.Sample(emissiveSampler, emissiveUv).rgb;
     surface.nonPhysical = params.nonPhysical;
     surface.keyLightNormalization =
         max(params.keyLightNormalization, characterForIndex(input.characterIndex).settings.x);
     surface.receiveShadow = params.receiveShadow;
     surface.selfShadow = params.selfShadow;
+    const float2 outlineWidthMultiplyUv = eosTransformUv(
+        input.uv0, input.uv1, params.outlineWidthMultiplyUv, params.outlineWidthMultiplyUvRotSet);
     surface.outlineWidth = params.outlineWidth *
-                           outlineWidthMultiplyTex.Sample(outlineWidthMultiplySampler, input.uv0).g;
+                           outlineWidthMultiplyTex.Sample(outlineWidthMultiplySampler, outlineWidthMultiplyUv).g;
     return surface;
 }
 
@@ -154,15 +185,17 @@ struct MToonMaterial : IMaterial {
     static Model.Surface surface(StandardVaryings input, bool isFrontFace, out float alpha) {
         return mtoonSurface(input, isFrontFace, alpha);
     }
-    static float alpha(float2 uv) { return mtoonAlpha(uv); }
+    static float alpha(float2 uv0, float2 uv1) { return mtoonAlpha(uv0, uv1); }
     static float alphaCutoff() { return params.alphaCutoff; }
     static override float3 shadingNormal(Model.Surface surface) { return surface.normal; }
     static override float receiveShadow(Model.Surface surface) { return surface.receiveShadow; }
     static override float outlineWidth(StandardVaryings input) {
         // Width multiply belongs to the vertex stage; an explicit LOD keeps the
         // sample legal outside fragment derivatives.
+        const float2 uv = eosTransformUv(
+            input.uv0, input.uv1, params.outlineWidthMultiplyUv, params.outlineWidthMultiplyUvRotSet);
         return params.outlineWidth *
-               outlineWidthMultiplyTex.SampleLevel(outlineWidthMultiplySampler, input.uv0, 0.0).g;
+               outlineWidthMultiplyTex.SampleLevel(outlineWidthMultiplySampler, uv, 0.0).g;
     }
     static override float outlineMode() { return params.outlineWidthMode; }
     static override float outlineNormalSource() { return params.outlineNormalSource; }

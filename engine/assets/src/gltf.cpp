@@ -7,8 +7,12 @@
 #include <fstream>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
+
+#include <boost/json.hpp>
 
 #include "cgltf.h"
 #include "stb_image.h"
@@ -163,6 +167,310 @@ void setFaceNormal(Mesh& mesh, size_t vertex, const eos::math::Vec3f& normal) {
 		mesh.tangents[vertex] = {tangent.x, tangent.y, tangent.z, mesh.tangents[vertex].w};
 	}
 	mesh.hasNormals = true;
+}
+
+[[nodiscard]] const boost::json::value* jsonMember(const boost::json::object& object, std::string_view key) noexcept {
+	return object.if_contains(key);
+}
+
+[[nodiscard]] const boost::json::object* jsonObject(const boost::json::value* value) noexcept {
+	if (value == nullptr || !value->is_object())
+		return nullptr;
+	return &value->as_object();
+}
+
+[[nodiscard]] const boost::json::array* jsonArray(const boost::json::value* value) noexcept {
+	if (value == nullptr || !value->is_array())
+		return nullptr;
+	return &value->as_array();
+}
+
+[[nodiscard]] float jsonFloat(const boost::json::value* value, float fallback = 0.0f) noexcept {
+	if (value == nullptr)
+		return fallback;
+	if (value->is_double())
+		return static_cast<float>(value->as_double());
+	if (value->is_int64())
+		return static_cast<float>(value->as_int64());
+	if (value->is_uint64())
+		return static_cast<float>(value->as_uint64());
+	return fallback;
+}
+
+[[nodiscard]] int64_t jsonInt(const boost::json::value* value, int64_t fallback = 0) noexcept {
+	if (value == nullptr)
+		return fallback;
+	if (value->is_int64())
+		return value->as_int64();
+	if (value->is_uint64())
+		return static_cast<int64_t>(value->as_uint64());
+	if (value->is_double())
+		return static_cast<int64_t>(value->as_double());
+	return fallback;
+}
+
+[[nodiscard]] bool jsonBool(const boost::json::value* value, bool fallback = false) noexcept {
+	if (value == nullptr || !value->is_bool())
+		return fallback;
+	return value->as_bool();
+}
+
+[[nodiscard]] std::string jsonString(const boost::json::value* value, std::string fallback = {}) {
+	if (value == nullptr || !value->is_string())
+		return fallback;
+	return std::string(value->as_string());
+}
+
+[[nodiscard]] eos::math::Vec3f jsonVec3(const boost::json::value* value, eos::math::Vec3f fallback = {}) {
+	const boost::json::array* array = jsonArray(value);
+	if (array == nullptr || array->size() < 3)
+		return fallback;
+	return {
+		jsonFloat(&(*array)[0], fallback.x), jsonFloat(&(*array)[1], fallback.y), jsonFloat(&(*array)[2], fallback.z)};
+}
+
+[[nodiscard]] eos::math::Vec4f jsonVec4(const boost::json::value* value, eos::math::Vec4f fallback = {}) {
+	const boost::json::array* array = jsonArray(value);
+	if (array == nullptr || array->size() < 3)
+		return fallback;
+	return {
+		jsonFloat(&(*array)[0], fallback.x),
+		jsonFloat(&(*array)[1], fallback.y),
+		jsonFloat(&(*array)[2], fallback.z),
+		array->size() > 3 ? jsonFloat(&(*array)[3], fallback.w) : fallback.w};
+}
+
+[[nodiscard]] std::vector<std::string> jsonStringArray(const boost::json::value* value) {
+	std::vector<std::string> result;
+	const boost::json::array* array = jsonArray(value);
+	if (array == nullptr)
+		return result;
+	result.reserve(array->size());
+	for (const boost::json::value& entry : *array)
+		if (entry.is_string())
+			result.push_back(std::string(entry.as_string()));
+	return result;
+}
+
+[[nodiscard]] int32_t jsonI32(const boost::json::value* value, int32_t fallback = 0) noexcept {
+	return static_cast<int32_t>(jsonInt(value, fallback));
+}
+
+[[nodiscard]] std::vector<uint32_t> jsonUintArray(const boost::json::value* value) {
+	std::vector<uint32_t> result;
+	const boost::json::array* array = jsonArray(value);
+	if (array == nullptr)
+		return result;
+	result.reserve(array->size());
+	for (const boost::json::value& entry : *array) {
+		const int64_t parsed = jsonInt(&entry, -1);
+		if (parsed >= 0)
+			result.push_back(static_cast<uint32_t>(parsed));
+	}
+	return result;
+}
+
+[[nodiscard]] TextureSlot
+parseVrmTextureSlot(const boost::json::value* value, const std::vector<uint32_t>& textureToAsset) {
+	TextureSlot slot;
+	const boost::json::object* object = jsonObject(value);
+	if (object == nullptr)
+		return slot;
+	const int64_t index = jsonInt(jsonMember(*object, "index"), -1);
+	if (index >= 0 && static_cast<size_t>(index) < textureToAsset.size())
+		slot.texture = textureToAsset[static_cast<size_t>(index)];
+	slot.texCoord = static_cast<uint32_t>(std::max<int64_t>(0, jsonInt(jsonMember(*object, "texCoord"), 0)));
+	const boost::json::object* extensions = jsonObject(jsonMember(*object, "extensions"));
+	const boost::json::object* transform =
+		extensions != nullptr ? jsonObject(jsonMember(*extensions, "KHR_texture_transform")) : nullptr;
+	if (transform != nullptr) {
+		if (const boost::json::value* offset = jsonMember(*transform, "offset")) {
+			const eos::math::Vec2f parsed = {
+				jsonFloat(
+					jsonArray(offset) != nullptr && jsonArray(offset)->size() > 0 ? &(*jsonArray(offset))[0] : nullptr,
+					0.0f),
+				jsonFloat(
+					jsonArray(offset) != nullptr && jsonArray(offset)->size() > 1 ? &(*jsonArray(offset))[1] : nullptr,
+					0.0f)};
+			slot.transform.offset = parsed;
+		}
+		slot.transform.rotation = jsonFloat(jsonMember(*transform, "rotation"), slot.transform.rotation);
+		if (const boost::json::value* scale = jsonMember(*transform, "scale")) {
+			const boost::json::array* array = jsonArray(scale);
+			if (array != nullptr && array->size() >= 2) {
+				slot.transform.scale = {jsonFloat(&(*array)[0], 1.0f), jsonFloat(&(*array)[1], 1.0f)};
+			}
+		}
+		if (const boost::json::value* texCoord = jsonMember(*transform, "texCoord"))
+			slot.texCoord = static_cast<uint32_t>(std::max<int64_t>(0, jsonInt(texCoord, 0)));
+	}
+	return slot;
+}
+
+[[nodiscard]] MToonMaterial
+parseMtoonMaterial(const boost::json::object& extension, const std::vector<uint32_t>& textureToAsset) {
+	MToonMaterial material;
+	material.present = true;
+	material.transparentWithZWrite = jsonBool(jsonMember(extension, "transparentWithZWrite"), false);
+	material.renderQueueOffsetNumber = jsonI32(jsonMember(extension, "renderQueueOffsetNumber"), 0);
+	material.shadeColorFactor = jsonVec4(jsonMember(extension, "shadeColorFactor"), {0.0f, 0.0f, 0.0f, 1.0f});
+	material.shadingShiftFactor = jsonFloat(jsonMember(extension, "shadingShiftFactor"), 0.0f);
+	const boost::json::object* shiftTexture = jsonObject(jsonMember(extension, "shadingShiftTexture"));
+	if (shiftTexture != nullptr) {
+		material.shadingShiftTexture =
+			parseVrmTextureSlot(jsonMember(extension, "shadingShiftTexture"), textureToAsset);
+		material.shadingShiftTextureScale = jsonFloat(jsonMember(*shiftTexture, "scale"), 1.0f);
+	}
+	material.shadingToonyFactor = jsonFloat(jsonMember(extension, "shadingToonyFactor"), 0.9f);
+	material.giEqualizationFactor = jsonFloat(jsonMember(extension, "giEqualizationFactor"), 0.9f);
+	material.matcapFactor = jsonVec4(jsonMember(extension, "matcapFactor"), {1.0f, 1.0f, 1.0f, 1.0f});
+	material.matcapTexture = parseVrmTextureSlot(jsonMember(extension, "matcapTexture"), textureToAsset);
+	material.parametricRimColorFactor =
+		jsonVec4(jsonMember(extension, "parametricRimColorFactor"), {0.0f, 0.0f, 0.0f, 1.0f});
+	material.parametricRimFresnelPowerFactor =
+		jsonFloat(jsonMember(extension, "parametricRimFresnelPowerFactor"), 5.0f);
+	material.parametricRimLiftFactor = jsonFloat(jsonMember(extension, "parametricRimLiftFactor"), 0.0f);
+	material.rimLightingMixFactor = jsonFloat(jsonMember(extension, "rimLightingMixFactor"), 1.0f);
+	material.rimMultiplyTexture = parseVrmTextureSlot(jsonMember(extension, "rimMultiplyTexture"), textureToAsset);
+	material.outlineColorFactor = jsonVec4(jsonMember(extension, "outlineColorFactor"), {0.0f, 0.0f, 0.0f, 1.0f});
+	material.outlineWidthFactor = jsonFloat(jsonMember(extension, "outlineWidthFactor"), 0.0f);
+	material.outlineLightingMixFactor = jsonFloat(jsonMember(extension, "outlineLightingMixFactor"), 1.0f);
+	material.outlineWidthMultiplyTexture =
+		parseVrmTextureSlot(jsonMember(extension, "outlineWidthMultiplyTexture"), textureToAsset);
+	material.uvAnimationMaskTexture =
+		parseVrmTextureSlot(jsonMember(extension, "uvAnimationMaskTexture"), textureToAsset);
+	material.uvAnimationScrollXSpeedFactor = jsonFloat(jsonMember(extension, "uvAnimationScrollXSpeedFactor"), 0.0f);
+	material.uvAnimationScrollYSpeedFactor = jsonFloat(jsonMember(extension, "uvAnimationScrollYSpeedFactor"), 0.0f);
+	material.uvAnimationRotationSpeedFactor = jsonFloat(jsonMember(extension, "uvAnimationRotationSpeedFactor"), 0.0f);
+	const std::string mode = jsonString(jsonMember(extension, "outlineWidthMode"), "none");
+	if (mode == "worldCoordinates")
+		material.outlineWidthMode = OutlineWidthMode::WorldCoordinates;
+	else if (mode == "screenCoordinates")
+		material.outlineWidthMode = OutlineWidthMode::ScreenCoordinates;
+	else
+		material.outlineWidthMode = OutlineWidthMode::None;
+	material.shadeMultiplyTexture = parseVrmTextureSlot(jsonMember(extension, "shadeMultiplyTexture"), textureToAsset);
+	return material;
+}
+
+[[nodiscard]] Result<VrmData> parseVrmDocument(const boost::json::value& document, size_t nodeCount) {
+	VrmData vrm;
+	const boost::json::value* rootValue = nullptr;
+	if (document.is_object()) {
+		const boost::json::object& root = document.as_object();
+		rootValue = jsonMember(root, "extensions");
+	}
+	const boost::json::object* extensions = jsonObject(rootValue);
+	if (extensions == nullptr)
+		return vrm;
+
+	const boost::json::object* vrmExtension = jsonObject(jsonMember(*extensions, "VRMC_vrm"));
+	if (vrmExtension != nullptr) {
+		vrm.present = true;
+		vrm.specVersion = jsonString(jsonMember(*vrmExtension, "specVersion"));
+		if (const boost::json::object* meta = jsonObject(jsonMember(*vrmExtension, "meta"))) {
+			vrm.meta.name = jsonString(jsonMember(*meta, "name"));
+			vrm.meta.authors = jsonStringArray(jsonMember(*meta, "authors"));
+			vrm.meta.licenseUrl = jsonString(jsonMember(*meta, "licenseUrl"));
+			vrm.meta.avatarPermission = jsonString(jsonMember(*meta, "avatarPermission"));
+			vrm.meta.commercialUsage = jsonString(jsonMember(*meta, "commercialUsage"));
+			vrm.meta.modification = jsonString(jsonMember(*meta, "modification"));
+			vrm.meta.allowRedistribution = jsonBool(jsonMember(*meta, "allowRedistribution"), false);
+		}
+		const boost::json::object* humanoid = jsonObject(jsonMember(*vrmExtension, "humanoid"));
+		const boost::json::object* humanBones =
+			humanoid != nullptr ? jsonObject(jsonMember(*humanoid, "humanBones")) : nullptr;
+		if (humanBones != nullptr) {
+			for (const auto& entry : *humanBones) {
+				const boost::json::object* bone = jsonObject(&entry.value());
+				if (bone == nullptr)
+					continue;
+				const int64_t node = jsonInt(jsonMember(*bone, "node"), -1);
+				if (node < 0 || static_cast<size_t>(node) >= nodeCount)
+					return makeError("VRM humanoid bone references an invalid node", "eos.assets");
+				vrm.humanoid.bones.push_back({std::string(entry.key()), static_cast<uint32_t>(node)});
+			}
+		}
+	}
+
+	const boost::json::object* spring = jsonObject(jsonMember(*extensions, "VRMC_springBone"));
+	if (spring == nullptr)
+		return vrm;
+	if (const boost::json::array* colliders = jsonArray(jsonMember(*spring, "colliders"))) {
+		for (const boost::json::value& entry : *colliders) {
+			const boost::json::object* object = jsonObject(&entry);
+			if (object == nullptr)
+				continue;
+			VrmSpringCollider collider;
+			const int64_t node = jsonInt(jsonMember(*object, "node"), -1);
+			if (node < 0 || static_cast<size_t>(node) >= nodeCount)
+				return makeError("VRMC_springBone collider references an invalid node", "eos.assets");
+			collider.node = static_cast<uint32_t>(node);
+			const boost::json::object* shape = jsonObject(jsonMember(*object, "shape"));
+			if (shape != nullptr) {
+				if (const boost::json::object* sphere = jsonObject(jsonMember(*shape, "sphere"))) {
+					collider.shape = VrmColliderShape::Sphere;
+					collider.offset = jsonVec3(jsonMember(*sphere, "offset"), {});
+					collider.radius = jsonFloat(jsonMember(*sphere, "radius"), 0.0f);
+				} else if (const boost::json::object* capsule = jsonObject(jsonMember(*shape, "capsule"))) {
+					collider.shape = VrmColliderShape::Capsule;
+					collider.offset = jsonVec3(jsonMember(*capsule, "offset"), {});
+					collider.tail = jsonVec3(jsonMember(*capsule, "tail"), {});
+					collider.radius = jsonFloat(jsonMember(*capsule, "radius"), 0.0f);
+				}
+			}
+			vrm.springBone.colliders.push_back(collider);
+		}
+	}
+	if (const boost::json::array* groups = jsonArray(jsonMember(*spring, "colliderGroups"))) {
+		for (const boost::json::value& entry : *groups) {
+			VrmSpringColliderGroup group;
+			if (const boost::json::object* object = jsonObject(&entry))
+				group.colliders = jsonUintArray(jsonMember(*object, "colliders"));
+			for (const uint32_t index : group.colliders) {
+				if (index >= vrm.springBone.colliders.size())
+					return makeError("VRMC_springBone group references an invalid collider", "eos.assets");
+			}
+			vrm.springBone.colliderGroups.push_back(std::move(group));
+		}
+	}
+	if (const boost::json::array* springs = jsonArray(jsonMember(*spring, "springs"))) {
+		for (const boost::json::value& entry : *springs) {
+			const boost::json::object* object = jsonObject(&entry);
+			if (object == nullptr)
+				continue;
+			VrmSpring springValue;
+			springValue.name = jsonString(jsonMember(*object, "name"));
+			const int64_t center = jsonInt(jsonMember(*object, "center"), -1);
+			if (center >= 0 && static_cast<size_t>(center) < nodeCount)
+				springValue.center = static_cast<uint32_t>(center);
+			springValue.colliderGroups = jsonUintArray(jsonMember(*object, "colliderGroups"));
+			for (const uint32_t index : springValue.colliderGroups) {
+				if (index >= vrm.springBone.colliderGroups.size())
+					return makeError("VRMC_springBone spring references an invalid collider group", "eos.assets");
+			}
+			if (const boost::json::array* joints = jsonArray(jsonMember(*object, "joints"))) {
+				for (const boost::json::value& jointValue : *joints) {
+					const boost::json::object* jointObject = jsonObject(&jointValue);
+					if (jointObject == nullptr)
+						continue;
+					VrmSpringJoint joint;
+					const int64_t node = jsonInt(jsonMember(*jointObject, "node"), -1);
+					if (node < 0 || static_cast<size_t>(node) >= nodeCount)
+						return makeError("VRMC_springBone joint references an invalid node", "eos.assets");
+					joint.node = static_cast<uint32_t>(node);
+					joint.hitRadius = jsonFloat(jsonMember(*jointObject, "hitRadius"), 0.0f);
+					joint.stiffness = jsonFloat(jsonMember(*jointObject, "stiffness"), 1.0f);
+					joint.gravityPower = jsonFloat(jsonMember(*jointObject, "gravityPower"), 0.0f);
+					joint.gravityDir = jsonVec3(jsonMember(*jointObject, "gravityDir"), {0.0f, -1.0f, 0.0f});
+					joint.dragForce = jsonFloat(jsonMember(*jointObject, "dragForce"), 0.5f);
+					springValue.joints.push_back(joint);
+				}
+			}
+			vrm.springBone.springs.push_back(std::move(springValue));
+		}
+	}
+	return vrm;
 }
 
 } // namespace
@@ -320,7 +628,50 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 	const cgltf_data& data = *guard.data;
 	GltfAsset asset;
 
+	boost::json::value document;
+	{
+		std::error_code error;
+		document = boost::json::parse(std::string_view(data.json, data.json_size), error);
+		if (error)
+			return makeError("failed to parse glTF JSON for extensions", "eos.assets");
+	}
+	if (auto parsedVrm = parseVrmDocument(document, data.nodes_count); !parsedVrm)
+		return makeError(parsedVrm.error().message, parsedVrm.error().code);
+	else
+		asset.vrm = std::move(*parsedVrm);
+
 	std::vector<bool> srgbImages(data.images_count, false);
+	const boost::json::value* rootDocument = document.is_object() ? &document : nullptr;
+	const boost::json::object* rootObject = jsonObject(rootDocument);
+	const boost::json::array* rawMaterials =
+		rootObject != nullptr ? jsonArray(jsonMember(*rootObject, "materials")) : nullptr;
+	if (rawMaterials != nullptr) {
+		const auto markRawTexture = [&](const boost::json::value* info) {
+			const boost::json::object* object = jsonObject(info);
+			if (object == nullptr)
+				return;
+			const int64_t textureIndex = jsonInt(jsonMember(*object, "index"), -1);
+			if (textureIndex < 0 || static_cast<size_t>(textureIndex) >= data.textures_count)
+				return;
+			const cgltf_texture& texture = data.textures[textureIndex];
+			if (texture.image != nullptr)
+				srgbImages[static_cast<size_t>(texture.image - data.images)] = true;
+		};
+		for (const boost::json::value& rawMaterial : *rawMaterials) {
+			const boost::json::object* materialObject = jsonObject(&rawMaterial);
+			if (materialObject == nullptr)
+				continue;
+			const boost::json::object* extensions = jsonObject(jsonMember(*materialObject, "extensions"));
+			const boost::json::object* mtoon =
+				extensions != nullptr ? jsonObject(jsonMember(*extensions, "VRMC_materials_mtoon")) : nullptr;
+			if (mtoon == nullptr)
+				continue;
+			markRawTexture(jsonMember(*mtoon, "shadeMultiplyTexture"));
+			markRawTexture(jsonMember(*mtoon, "shadingShiftTexture"));
+			markRawTexture(jsonMember(*mtoon, "rimMultiplyTexture"));
+			markRawTexture(jsonMember(*mtoon, "matcapTexture"));
+		}
+	}
 	for (cgltf_size index = 0; index < data.materials_count; ++index) {
 		const cgltf_material& material = data.materials[index];
 		if (material.pbr_metallic_roughness.base_color_texture.texture != nullptr) {
@@ -372,6 +723,23 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 		if (imageIndex < imageToTexture.size())
 			textureToAsset[static_cast<size_t>(index)] = imageToTexture[imageIndex];
 	}
+	const auto slotFromView = [&](const cgltf_texture_view& view) {
+		TextureSlot slot;
+		if (view.texture != nullptr) {
+			const size_t textureIndex = static_cast<size_t>(view.texture - data.textures);
+			if (textureIndex < textureToAsset.size())
+				slot.texture = textureToAsset[textureIndex];
+		}
+		slot.texCoord = static_cast<uint32_t>(std::max(0, view.texcoord));
+		if (view.has_transform) {
+			slot.transform.offset = {view.transform.offset[0], view.transform.offset[1]};
+			slot.transform.rotation = view.transform.rotation;
+			slot.transform.scale = {view.transform.scale[0], view.transform.scale[1]};
+			if (view.transform.has_texcoord)
+				slot.texCoord = static_cast<uint32_t>(std::max(0, view.transform.texcoord));
+		}
+		return slot;
+	};
 
 	for (cgltf_size index = 0; index < data.materials_count; ++index) {
 		const cgltf_material& source = data.materials[index];
@@ -383,7 +751,10 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 			source.emissive_factor[1],
 			source.emissive_factor[2],
 		};
+		if (source.has_emissive_strength)
+			material.emissive = material.emissive * source.emissive_strength.emissive_strength;
 		material.doubleSided = source.double_sided != 0;
+		material.unlit = source.unlit != 0;
 		switch (source.alpha_mode) {
 		case cgltf_alpha_mode_mask:
 			material.alphaMode = AlphaMode::Mask;
@@ -396,28 +767,26 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 			break;
 		}
 		material.alphaCutoff = source.alpha_cutoff;
-		if (source.pbr_metallic_roughness.base_color_texture.texture != nullptr) {
-			const size_t textureIndex =
-				static_cast<size_t>(source.pbr_metallic_roughness.base_color_texture.texture - data.textures);
-			if (textureIndex < textureToAsset.size())
-				material.baseColorTexture = textureToAsset[textureIndex];
-		}
-		if (source.emissive_texture.texture != nullptr) {
-			const size_t textureIndex = static_cast<size_t>(source.emissive_texture.texture - data.textures);
-			if (textureIndex < textureToAsset.size())
-				material.emissiveTexture = textureToAsset[textureIndex];
-		}
-		if (source.normal_texture.texture != nullptr) {
-			const size_t textureIndex = static_cast<size_t>(source.normal_texture.texture - data.textures);
-			if (textureIndex < textureToAsset.size())
-				material.normalTexture = textureToAsset[textureIndex];
+		material.baseColorSlot = slotFromView(source.pbr_metallic_roughness.base_color_texture);
+		material.baseColorTexture = material.baseColorSlot.texture;
+		material.emissiveSlot = slotFromView(source.emissive_texture);
+		material.emissiveTexture = material.emissiveSlot.texture;
+		material.normalSlot = slotFromView(source.normal_texture);
+		material.normalTexture = material.normalSlot.texture;
+		if (source.normal_texture.texture != nullptr)
 			material.normalScale = source.normal_texture.scale;
-		}
-		if (source.occlusion_texture.texture != nullptr) {
-			const size_t textureIndex = static_cast<size_t>(source.occlusion_texture.texture - data.textures);
-			if (textureIndex < textureToAsset.size())
-				material.occlusionTexture = textureToAsset[textureIndex];
+		material.occlusionSlot = slotFromView(source.occlusion_texture);
+		material.occlusionTexture = material.occlusionSlot.texture;
+		if (source.occlusion_texture.texture != nullptr)
 			material.occlusionStrength = source.occlusion_texture.scale;
+		if (rawMaterials != nullptr && static_cast<size_t>(index) < rawMaterials->size()) {
+			const boost::json::object* materialObject = jsonObject(&(*rawMaterials)[index]);
+			const boost::json::object* extensions =
+				materialObject != nullptr ? jsonObject(jsonMember(*materialObject, "extensions")) : nullptr;
+			const boost::json::object* mtoon =
+				extensions != nullptr ? jsonObject(jsonMember(*extensions, "VRMC_materials_mtoon")) : nullptr;
+			if (mtoon != nullptr)
+				material.mtoon = parseMtoonMaterial(*mtoon, textureToAsset);
 		}
 		asset.materials.push_back(std::move(material));
 	}
@@ -571,17 +940,10 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 			if (primitive.type != cgltf_primitive_type_triangles)
 				return makeError("unsupported glTF primitive type (only triangles are supported)", "eos.assets");
 
-			cgltf_size texcoordIndex = 0;
-			if (primitive.material != nullptr &&
-				primitive.material->pbr_metallic_roughness.base_color_texture.texture != nullptr &&
-				primitive.material->pbr_metallic_roughness.base_color_texture.texcoord > 0) {
-				texcoordIndex =
-					static_cast<cgltf_size>(primitive.material->pbr_metallic_roughness.base_color_texture.texcoord);
-			}
-
 			const cgltf_accessor* positions = nullptr;
 			const cgltf_accessor* normals = nullptr;
 			const cgltf_accessor* texcoords = nullptr;
+			const cgltf_accessor* texcoords1 = nullptr;
 			const cgltf_accessor* tangents = nullptr;
 			const cgltf_accessor* outlineNormals = nullptr;
 			const cgltf_accessor* faceNormals = nullptr;
@@ -608,17 +970,18 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 						outlineNormals = attribute.data;
 					else if (name == "_FACE_NORMAL")
 						faceNormals = attribute.data;
-				} else if (
-					attribute.type == cgltf_attribute_type_texcoord &&
-					static_cast<cgltf_size>(attribute.index) == texcoordIndex)
-					texcoords = attribute.data;
+				} else if (attribute.type == cgltf_attribute_type_texcoord) {
+					if (attribute.index == 0)
+						texcoords = attribute.data;
+					else if (attribute.index == 1)
+						texcoords1 = attribute.data;
+				}
 			}
 			if (positions == nullptr)
 				return makeError("glTF primitive has no POSITION attribute", "eos.assets");
-			if (texcoords == nullptr && texcoordIndex != 0)
-				return makeError("glTF primitive is missing the requested TEXCOORD set", "eos.assets");
 			if (positions->is_sparse || (normals != nullptr && normals->is_sparse) ||
-				(texcoords != nullptr && texcoords->is_sparse) || (tangents != nullptr && tangents->is_sparse) ||
+				(texcoords != nullptr && texcoords->is_sparse) || (texcoords1 != nullptr && texcoords1->is_sparse) ||
+				(tangents != nullptr && tangents->is_sparse) ||
 				(outlineNormals != nullptr && outlineNormals->is_sparse) ||
 				(faceNormals != nullptr && faceNormals->is_sparse) || (colors != nullptr && colors->is_sparse) ||
 				(joints != nullptr && joints->is_sparse) || (weights != nullptr && weights->is_sparse) ||
@@ -631,6 +994,7 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 			mesh.normals.resize(positions->count);
 			mesh.tangents.resize(positions->count);
 			mesh.uvs.resize(positions->count);
+			mesh.uv1s.resize(positions->count);
 			mesh.outlineNormals.resize(positions->count);
 			mesh.colors.resize(positions->count);
 			if (joints != nullptr || weights != nullptr) {
@@ -646,6 +1010,7 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 				float position[3] = {0.0f, 0.0f, 0.0f};
 				float normal[3] = {0.0f, 1.0f, 0.0f};
 				float uv[2] = {0.0f, 0.0f};
+				float uv1[2] = {0.0f, 0.0f};
 				float tangent[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 				float outlineNormal[3] = {0.0f, 0.0f, 0.0f};
 				float faceNormal[3] = {0.0f, 0.0f, 0.0f};
@@ -656,6 +1021,8 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 					return makeError("failed to read a glTF normal accessor", "eos.assets");
 				if (texcoords != nullptr && !readAccessorFloat(*texcoords, vertexIndex, uv, 2))
 					return makeError("failed to read a glTF texcoord accessor", "eos.assets");
+				if (texcoords1 != nullptr && !readAccessorFloat(*texcoords1, vertexIndex, uv1, 2))
+					return makeError("failed to read a glTF texcoord1 accessor", "eos.assets");
 				if (tangents != nullptr && !readAccessorFloat(*tangents, vertexIndex, tangent, 4))
 					return makeError("failed to read a glTF tangent accessor", "eos.assets");
 				if (outlineNormals != nullptr && !readAccessorFloat(*outlineNormals, vertexIndex, outlineNormal, 3))
@@ -671,6 +1038,7 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 				mesh.positions[vertexIndex] = {position[0], position[1], position[2]};
 				mesh.normals[vertexIndex] = {normal[0], normal[1], normal[2]};
 				mesh.uvs[vertexIndex] = {uv[0], uv[1]};
+				mesh.uv1s[vertexIndex] = {uv1[0], uv1[1]};
 				mesh.tangents[vertexIndex] = {tangent[0], tangent[1], tangent[2], tangent[3]};
 				mesh.outlineNormals[vertexIndex] = {outlineNormal[0], outlineNormal[1], outlineNormal[2]};
 				mesh.colors[vertexIndex] = {color[0], color[1], color[2], color[3]};

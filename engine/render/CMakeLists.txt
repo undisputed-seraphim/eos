@@ -9,6 +9,7 @@ add_library(eos_render STATIC
   src/scene.cpp
   src/shadow.cpp
   src/skeleton.cpp
+  src/texture_registry.cpp
   src/transform.cpp)
 
 eos_target_defaults(eos_render)

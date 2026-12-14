@@ -11,11 +11,12 @@
 
 namespace eos::render {
 
-struct TextureHandle {
+struct FrameTextureHandle {
 	uint32_t index = UINT32_MAX;
 
 	[[nodiscard]] constexpr explicit operator bool() const noexcept { return index != UINT32_MAX; }
-	[[nodiscard]] friend constexpr bool operator==(const TextureHandle&, const TextureHandle&) noexcept = default;
+	[[nodiscard]] friend constexpr bool
+	operator==(const FrameTextureHandle&, const FrameTextureHandle&) noexcept = default;
 };
 
 struct TextureDesc {
@@ -36,8 +37,8 @@ struct PassContext {
 	FrameGraph& graph;
 	wgpu::CommandEncoder& encoder;
 
-	[[nodiscard]] wgpu::TextureView view(TextureHandle handle) const;
-	[[nodiscard]] wgpu::Texture texture(TextureHandle handle) const;
+	[[nodiscard]] wgpu::TextureView view(FrameTextureHandle handle) const;
+	[[nodiscard]] wgpu::Texture texture(FrameTextureHandle handle) const;
 };
 
 class PassBuilder {
@@ -46,8 +47,8 @@ public:
 		: graph_(graph)
 		, index_(index) {}
 
-	PassBuilder& read(TextureHandle handle);
-	PassBuilder& write(TextureHandle handle);
+	PassBuilder& read(FrameTextureHandle handle);
+	PassBuilder& write(FrameTextureHandle handle);
 	PassBuilder& sideEffect();
 	PassBuilder& execute(std::function<void(PassContext&)> callback);
 
@@ -69,14 +70,14 @@ public:
 	// Keeps textures across frames, clears the pass list.
 	void beginFrame();
 
-	TextureHandle createTexture(uint64_t key, const TextureDesc& descriptor);
-	TextureHandle
+	FrameTextureHandle createTexture(uint64_t key, const TextureDesc& descriptor);
+	FrameTextureHandle
 	importTexture(uint64_t key, wgpu::Texture texture, wgpu::TextureView view, std::string_view label = {});
 
 	// Marks a resource as externally visible (debug view, future outlines) so
 	// its producer survives culling. Preservation is per frame: beginFrame()
 	// clears it.
-	void preserve(TextureHandle handle);
+	void preserve(FrameTextureHandle handle);
 
 	PassBuilder addPass(std::string_view name);
 
@@ -88,8 +89,8 @@ public:
 	// Executes live passes in declaration order.
 	void execute(wgpu::CommandEncoder& encoder);
 
-	[[nodiscard]] wgpu::TextureView textureView(TextureHandle handle) const;
-	[[nodiscard]] wgpu::Texture texture(TextureHandle handle) const;
+	[[nodiscard]] wgpu::TextureView textureView(FrameTextureHandle handle) const;
+	[[nodiscard]] wgpu::Texture texture(FrameTextureHandle handle) const;
 
 	[[nodiscard]] bool live(size_t passIndex) const;
 	[[nodiscard]] size_t passCount() const noexcept { return passes_.size(); }
@@ -99,8 +100,8 @@ public:
 private:
 	struct Pass {
 		std::string name;
-		std::vector<TextureHandle> reads;
-		std::vector<TextureHandle> writes;
+		std::vector<FrameTextureHandle> reads;
+		std::vector<FrameTextureHandle> writes;
 		std::function<void(PassContext&)> execute;
 		bool sideEffect = false;
 	};

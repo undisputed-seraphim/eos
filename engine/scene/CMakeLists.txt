@@ -1,5 +1,6 @@
 add_library(eos_scene STATIC
-  src/gltf_scene.cpp)
+  src/gltf_scene.cpp
+  src/spring_bone.cpp)
 
 eos_target_defaults(eos_scene)
 target_include_directories(eos_scene PUBLIC include)

@@ -119,6 +119,17 @@ BOOST_AUTO_TEST_CASE(stale_skin_handles_resolve_to_the_identity_palette) {
 	BOOST_CHECK_EQUAL(eos::render::skinIndex(outOfRange, generations), 0u);
 }
 
+BOOST_AUTO_TEST_CASE(queue_offsets_shift_material_base_and_clamp) {
+	BOOST_CHECK_EQUAL(eos::render::applyQueueOffset(2000, 0), 2000u);
+	BOOST_CHECK_EQUAL(eos::render::applyQueueOffset(2000, 7), 2007u);
+	BOOST_CHECK_EQUAL(eos::render::applyQueueOffset(3000, -4), 2996u);
+	BOOST_CHECK_EQUAL(eos::render::applyQueueOffset(2, -5), 0u);
+	BOOST_CHECK_EQUAL(eos::render::applyQueueOffset(UINT32_MAX, 5), UINT32_MAX);
+	// Authored pass offsets remain relative to the shifted base.
+	const uint32_t outlineOffset = eos::render::offsetOrderValue(2005, 2450, 2000);
+	BOOST_CHECK_EQUAL(outlineOffset, 2455u);
+}
+
 BOOST_AUTO_TEST_CASE(material_specializations_follow_the_resolved_parameter_block) {
 	eos::material::MaterialDesc description;
 	eos::material::ParameterDesc alphaCutoff;

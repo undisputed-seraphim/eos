@@ -28,6 +28,7 @@ add_executable(eos_unit_tests
   pass_state_test.cpp
   shadow_test.cpp
   skeleton_test.cpp
+  spring_bone_test.cpp
   variant_test.cpp)
 
 eos_target_defaults(eos_unit_tests)
@@ -36,7 +37,8 @@ target_link_libraries(eos_unit_tests PRIVATE
   eos::gpu
   eos::render
   eos::material
-  eos::assets)
+  eos::assets
+  eos::scene)
 target_include_directories(eos_unit_tests PRIVATE
   "${CMAKE_CURRENT_BINARY_DIR}/shaders/test_variant_axes"
   "${CMAKE_CURRENT_BINARY_DIR}/shaders/test_pass_state")
@@ -44,7 +46,8 @@ add_dependencies(eos_unit_tests
   eos_shader_pack_test_variant_axes
   eos_shader_pack_test_pass_state)
 target_compile_definitions(eos_unit_tests PRIVATE
-  EOS_ASSET_DIR="${CMAKE_SOURCE_DIR}/tests/assets")
+  EOS_ASSET_DIR="${CMAKE_SOURCE_DIR}/tests/assets"
+  EOS_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")
 
 if(NOT MSVC)
   # Boost.Test's registration macros use __COUNTER__, which clang reports as a

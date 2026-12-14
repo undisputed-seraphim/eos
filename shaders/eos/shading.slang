@@ -67,7 +67,7 @@ struct SurfaceData {
 // the stored reverse-Z depth is below the receiver reference, which is exactly
 // "nothing occludes this fragment".
 float sampleShadow(float3 worldPosition, float3 geometricNormal, float receiveShadow) {
-    if (receiveShadow < 0.5)
+    if (receiveShadow < 0.5 || view.shadowParams.z < 0.5)
         return 1.0;
 
     const float viewDepth = -mul(view.view, float4(worldPosition, 1.0)).z;
