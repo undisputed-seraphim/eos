@@ -64,6 +64,7 @@ constexpr uint32_t kCaptureHeight = 512;
 struct ViewerOptions {
 	std::string model = EOS_DEFAULT_MODEL;
 	float ev100 = 14.0f;
+	float animationTime = -1.0f;
 };
 
 bool parseFloat(std::string_view text, float& out) {
@@ -81,8 +82,11 @@ bool parseArgs(int argc, char** argv, ViewerOptions& options) {
 		} else if (arg == "--ev" && i + 1 < argc) {
 			if (!parseFloat(argv[++i], options.ev100))
 				return false;
+		} else if (arg == "--animation-time" && i + 1 < argc) {
+			if (!parseFloat(argv[++i], options.animationTime))
+				return false;
 		} else {
-			std::fprintf(stderr, "usage: eos_gltf_viewer [--model FILE] [--ev EV100]\n");
+			std::fprintf(stderr, "usage: eos_gltf_viewer [--model FILE] [--ev EV100] [--animation-time SECONDS]\n");
 			return false;
 		}
 	}
@@ -372,7 +376,7 @@ private:
 			return false;
 		}
 
-		auto built = eos::samples::buildGltfScene(renderer_, *asset, options_.ev100);
+		auto built = eos::samples::buildGltfScene(renderer_, *asset, options_.ev100, options_.animationTime);
 		if (!built) {
 			std::fprintf(stderr, "glTF scene setup failed: %s\n", built.error().message.c_str());
 			return false;

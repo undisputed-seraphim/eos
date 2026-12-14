@@ -157,7 +157,8 @@ SurfaceData toonSurface(StandardVaryings input, bool isFrontFace, out float alph
     surface.selfShadow = params.selfShadow;
     surface.rampMode = params.rampMode;
     surface.rampSteps = params.rampSteps;
-    surface.keyLightNormalization = params.keyLightNormalization;
+    surface.keyLightNormalization =
+        max(params.keyLightNormalization, characterForIndex(input.characterIndex).settings.x);
     return surface;
 }
 

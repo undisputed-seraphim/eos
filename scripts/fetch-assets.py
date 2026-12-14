@@ -28,6 +28,8 @@ GLTF_COMMIT = "e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea"
 GLTF_BASE = f"https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/{GLTF_COMMIT}/Models"
 DAMAGED_HELMET_BASE = f"{GLTF_BASE}/DamagedHelmet"
 ALPHA_BLEND_BASE = f"{GLTF_BASE}/AlphaBlendModeTest"
+RIGGED_FIGURE_BASE = f"{GLTF_BASE}/RiggedFigure"
+ANIMATED_MORPH_CUBE_BASE = f"{GLTF_BASE}/AnimatedMorphCube"
 
 VRM_COMMIT = "94e82dd346fa6cf0337c4421728640e5252dd38e"
 SEED_SAN_BASE = f"https://raw.githubusercontent.com/vrm-c/vrm-specification/{VRM_COMMIT}/samples/Seed-san"
@@ -92,6 +94,30 @@ ASSETS: dict[str, tuple[str, str]] = {
     "AlphaBlendModeTest/LICENSE.md": (
         f"{ALPHA_BLEND_BASE}/LICENSE.md",
         "9f7fca74f2c1da063520099e41854e237cd0874a7a0bcfb5b93f1d0e6d9ce268",
+    ),
+    "RiggedFigure/RiggedFigure.gltf": (
+        f"{RIGGED_FIGURE_BASE}/glTF/RiggedFigure.gltf",
+        "ca84ebbf6084d755ff7ac81b3b7c8bc388da68c8aa4b2cf236503b07d3858cc6",
+    ),
+    "RiggedFigure/RiggedFigure0.bin": (
+        f"{RIGGED_FIGURE_BASE}/glTF/RiggedFigure0.bin",
+        "28baa193dbc2f8bfad9cb8c13ae16191c592725ea3b2b22b7f05ab701618ce27",
+    ),
+    "RiggedFigure/README.md": (
+        f"{RIGGED_FIGURE_BASE}/README.md",
+        "fdac90fe042c2cbd4f4e988a473990f249da8466bae57746f871dbd5eeac8de7",
+    ),
+    "AnimatedMorphCube/AnimatedMorphCube.gltf": (
+        f"{ANIMATED_MORPH_CUBE_BASE}/glTF/AnimatedMorphCube.gltf",
+        "0b910ed4b52fd9fbb565911fc7f9f285edb0f30fa4913a93143466d439d1092e",
+    ),
+    "AnimatedMorphCube/AnimatedMorphCube.bin": (
+        f"{ANIMATED_MORPH_CUBE_BASE}/glTF/AnimatedMorphCube.bin",
+        "4aba93918adba56c1cc688a38c527bc647e26f2c386802e119b4d01b7250dd23",
+    ),
+    "AnimatedMorphCube/README.md": (
+        f"{ANIMATED_MORPH_CUBE_BASE}/README.md",
+        "b872b016a274f02a0060117976150b1180f4090aa5042e1b5861d5d178d0971d",
     ),
     "Seed-san/vrm/Seed-san.vrm": (
         f"{SEED_SAN_BASE}/vrm/Seed-san.vrm",

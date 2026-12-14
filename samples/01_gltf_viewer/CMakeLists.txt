@@ -4,6 +4,7 @@ if(NOT EMSCRIPTEN)
   target_link_libraries(eos_gltf_viewer_headless PRIVATE
     eos_lit_cube_content
     eos::assets
+    eos::scene
     eos::sample::common)
   target_compile_definitions(eos_gltf_viewer_headless PRIVATE
     EOS_DEFAULT_MODEL="${CMAKE_SOURCE_DIR}/tests/assets/DamagedHelmet/DamagedHelmet.gltf"
@@ -16,6 +17,7 @@ if(EOS_BUILD_WINDOWED)
   target_link_libraries(eos_gltf_viewer PRIVATE
     eos_lit_cube_content
     eos::assets
+    eos::scene
     eos::log
     eos::platform::sdl3
     eos::sdl3

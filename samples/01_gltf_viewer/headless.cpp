@@ -31,6 +31,7 @@ struct Options {
 	uint32_t width = 512;
 	uint32_t height = 512;
 	float ev100 = 14.0f;
+	float animationTime = -1.0f;
 	uint32_t tonemap = 1;
 	bool reloadMaterial = false;
 	std::string reloadMaterialPath = EOS_MATERIAL_JSON;
@@ -74,6 +75,9 @@ bool parseArgs(int argc, char** argv, Options& options) {
 				return false;
 		} else if (arg == "--ev" && i + 1 < argc) {
 			if (!parseFloat(argv[++i], options.ev100))
+				return false;
+		} else if (arg == "--animation-time" && i + 1 < argc) {
+			if (!parseFloat(argv[++i], options.animationTime))
 				return false;
 		} else if (arg == "--tonemap" && i + 1 < argc) {
 			if (!parseU32(argv[++i], options.tonemap))
@@ -160,7 +164,7 @@ int main(int argc, char** argv) {
 	if (!eos::samples::verifyDepthPath(context, renderer))
 		return 1;
 
-	auto built = eos::samples::buildGltfScene(renderer, *asset, options.ev100);
+	auto built = eos::samples::buildGltfScene(renderer, *asset, options.ev100, options.animationTime);
 	if (!built) {
 		std::fprintf(stderr, "glTF scene setup failed: %s\n", built.error().message.c_str());
 		return 1;

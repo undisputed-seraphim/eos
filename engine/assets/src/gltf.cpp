@@ -474,7 +474,7 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 
 	for (cgltf_size animationIndex = 0; animationIndex < data.animations_count; ++animationIndex) {
 		const cgltf_animation& source = data.animations[animationIndex];
-		Animation animation;
+		AnimationClip animation;
 		animation.name = source.name != nullptr ? source.name : "";
 		animation.samplers.resize(source.samplers_count);
 		for (cgltf_size samplerIndex = 0; samplerIndex < source.samplers_count; ++samplerIndex) {
@@ -853,6 +853,7 @@ Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOpt
 		for (uint32_t primitive : meshPrimitives[meshIndex]) {
 			RenderNode renderNode;
 			renderNode.transform = meshTransform;
+			renderNode.node = static_cast<uint32_t>(nodeIndex);
 			renderNode.mesh = primitive;
 			renderNode.material = primitiveMaterials[primitive];
 			renderNode.skin = skin;

@@ -2,20 +2,19 @@
 
 #include "eos/assets/gltf.h"
 #include "eos/core/error.h"
-#include "eos/render/renderer.h"
-#include "eos/render/scene.h"
+#include "eos/scene/gltf_scene.h"
 
 namespace eos::samples {
 
-struct GltfScene {
-	eos::render::Scene scene;
-	eos::render::View view;
-};
+using GltfScene = eos::scene::GltfScene;
 
-// Registers every mesh and material in the asset with the renderer, then builds
-// the entity scene from the glTF nodes. The renderer must already be
-// initialized.
-[[nodiscard]] eos::Result<GltfScene>
-buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& asset, float ev100);
+// Instantiates the glTF through the engine scene module and optionally applies
+// one animation clip at a fixed time for deterministic capture.
+[[nodiscard]] eos::Result<GltfScene> buildGltfScene(
+	eos::render::Renderer& renderer,
+	const eos::assets::GltfAsset& asset,
+	float ev100,
+	float animationTime = -1.0f,
+	size_t animationIndex = 0);
 
 } // namespace eos::samples

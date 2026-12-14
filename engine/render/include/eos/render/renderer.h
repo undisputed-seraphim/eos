@@ -751,6 +751,9 @@ private:
 	std::vector<uint64_t> objectSlotLastFrame_;
 	std::vector<uint32_t> freeObjectSlots_;
 	uint64_t objectFrame_ = 0;
+	mutable std::vector<eos::math::AABB> skinBoundsCache_;
+	mutable std::vector<uint32_t> skinBoundsStamp_;
+	mutable uint32_t skinBoundsFrame_ = 0;
 	std::vector<MorphDeltaVertex> morphData_;
 	uint32_t morphCapacity_ = 0;
 	std::vector<float> morphWeightData_;

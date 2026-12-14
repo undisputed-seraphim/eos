@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "eos/assets/texture.h"
+#include "eos/core/animation.h"
 #include "eos/core/error.h"
 #include "eos/core/math.h"
 
@@ -46,40 +47,11 @@ struct Skin {
 	std::vector<eos::math::Mat4f> inverseBindMatrices;
 };
 
-enum class AnimationInterpolation {
-	Step,
-	Linear,
-	CubicSpline,
-};
-
-enum class AnimationPath {
-	Translation,
-	Rotation,
-	Scale,
-	Weights,
-};
-
-struct AnimationSampler {
-	std::vector<float> times;
-	// TRS values are components-wide; weight values are flat key * weight.
-	std::vector<float> values;
-	uint32_t components = 0;
-	uint32_t weightCount = 0;
-	AnimationInterpolation interpolation = AnimationInterpolation::Linear;
-};
-
-struct AnimationChannel {
-	uint32_t node = UINT32_MAX;
-	uint32_t sampler = 0;
-	AnimationPath path = AnimationPath::Translation;
-};
-
-struct Animation {
-	std::string name;
-	std::vector<AnimationSampler> samplers;
-	std::vector<AnimationChannel> channels;
-	float duration = 0.0f;
-};
+using eos::AnimationChannel;
+using eos::AnimationClip;
+using eos::AnimationInterpolation;
+using eos::AnimationPath;
+using eos::AnimationSampler;
 
 // glTF node hierarchy, retained for joint traversal and future humanoid
 // mapping. RenderNode stays flattened per primitive for the renderer.
@@ -139,6 +111,7 @@ struct Material {
 // produces several RenderNodes that share the node transform.
 struct RenderNode {
 	eos::math::Mat4f transform = eos::math::Mat4f::identity();
+	uint32_t node = UINT32_MAX;
 	uint32_t mesh = 0;
 	uint32_t material = UINT32_MAX;
 	// UINT32_MAX means the primitive is not skinned.
@@ -154,7 +127,7 @@ struct GltfAsset {
 	std::vector<Texture> textures;
 	std::vector<Node> nodeHierarchy;
 	std::vector<Skin> skins;
-	std::vector<Animation> animations;
+	std::vector<AnimationClip> animations;
 	std::vector<RenderNode> nodes;
 	eos::math::AABB bounds = eos::math::AABB::empty();
 };

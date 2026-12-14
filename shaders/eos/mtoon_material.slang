@@ -139,7 +139,8 @@ MToonSurface mtoonSurface(StandardVaryings input, bool isFrontFace, out float al
     surface.matcapIntensity = params.matcapIntensity;
     surface.emissive = params.emissive.rgb * emissiveTex.Sample(emissiveSampler, input.uv0).rgb;
     surface.nonPhysical = params.nonPhysical;
-    surface.keyLightNormalization = params.keyLightNormalization;
+    surface.keyLightNormalization =
+        max(params.keyLightNormalization, characterForIndex(input.characterIndex).settings.x);
     surface.receiveShadow = params.receiveShadow;
     surface.selfShadow = params.selfShadow;
     surface.outlineWidth = params.outlineWidth *

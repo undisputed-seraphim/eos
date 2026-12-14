@@ -456,6 +456,38 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos-imgdiff)
     TIMEOUT 180
     ENVIRONMENT "EOS_LOG_LEVEL=info")
 
+  add_test(NAME gltf_rigged_figure_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_gltf_viewer_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/gltf_rigged_figure_${EOS_GOLDEN_BACKEND}_512.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/gltf_rigged_figure_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=512
+      -DHEIGHT=512
+      "-DEXTRA=--model ${CMAKE_SOURCE_DIR}/tests/assets/RiggedFigure/RiggedFigure.gltf --animation-time 1.0"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(gltf_rigged_figure_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME gltf_animated_morph_cube_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_gltf_viewer_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/gltf_animated_morph_cube_${EOS_GOLDEN_BACKEND}_512.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/gltf_animated_morph_cube_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=512
+      -DHEIGHT=512
+      "-DEXTRA=--model ${CMAKE_SOURCE_DIR}/tests/assets/AnimatedMorphCube/AnimatedMorphCube.gltf --animation-time 2.2"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(gltf_animated_morph_cube_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
   add_test(NAME alpha_blend_native
     COMMAND ${CMAKE_COMMAND}
       -DEXE=$<TARGET_FILE:eos_gltf_viewer_headless>

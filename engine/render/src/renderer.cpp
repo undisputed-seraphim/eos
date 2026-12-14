@@ -3046,9 +3046,17 @@ eos::math::AABB Renderer::worldBoundsFor(const RenderItem& item) const noexcept 
 		skin != 0 && !skins_[skin - 1].palette.empty() && mesh.maxJointIndex < skins_[skin - 1].palette.size();
 	if (!skinned)
 		return eos::math::transformed(mesh.bounds, item.transform);
+	if (skinBoundsCache_.size() < skins_.size()) {
+		skinBoundsCache_.resize(skins_.size());
+		skinBoundsStamp_.resize(skins_.size(), 0);
+	}
+	if (skinBoundsStamp_[skin - 1] == skinBoundsFrame_ && skinBoundsFrame_ != 0)
+		return skinBoundsCache_[skin - 1];
 	eos::math::AABB bounds = eos::math::AABB::empty();
 	for (const eos::math::Mat4f& joint : skins_[skin - 1].palette)
 		bounds = bounds.merged(eos::math::transformed(mesh.bounds, joint));
+	skinBoundsCache_[skin - 1] = bounds;
+	skinBoundsStamp_[skin - 1] = skinBoundsFrame_;
 	return bounds;
 }
 
@@ -3534,6 +3542,9 @@ Result<void> Renderer::render(
 	stats_.reset();
 	if (auto result = prepareScene(scene, targetFormat, false); !result)
 		return result;
+	++skinBoundsFrame_;
+	if (skinBoundsFrame_ == 0)
+		skinBoundsFrame_ = 1;
 	const wgpu::RenderPipeline outputPipeline =
 		preparedOutput_ ? pipelines_.get(preparedOutput_.pipelineId) : wgpu::RenderPipeline{};
 	if (!outputPipeline)
@@ -4365,6 +4376,9 @@ void Renderer::shutdown() {
 	objectSlotLastFrame_.clear();
 	freeObjectSlots_.clear();
 	objectFrame_ = 0;
+	skinBoundsCache_.clear();
+	skinBoundsStamp_.clear();
+	skinBoundsFrame_ = 0;
 	edgeGroupLayout_ = {};
 	edgeMaskGroupLayout_ = {};
 	edgePipelineLayout_ = {};
