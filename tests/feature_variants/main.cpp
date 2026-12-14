@@ -303,12 +303,24 @@ int main() {
 		std::fprintf(stderr, "unsupported material setup failed: %s\n", unsupportedMaterial.error().message.c_str());
 		return 1;
 	}
+	const eos::render::RenderableDesc unsupportedDesc{
+		.mesh = skinnedMesh->index, .material = unsupportedMaterial->index};
+	// The same rejection is available at add time instead of waiting for
+	// prepare/pipeline construction.
+	const auto addTime = renderer.validateRenderable(unsupportedDesc);
+	if (addTime || addTime.error().message.find("skinning") == std::string::npos) {
+		std::fprintf(
+			stderr,
+			"add-time renderable validation missed the unsupported pair: %s\n",
+			addTime ? "no error" : addTime.error().message.c_str());
+		return 1;
+	}
 	eos::render::Scene unsupportedScene;
 	unsupportedScene.camera = scene.camera;
 	unsupportedScene.lights = scene.lights;
 	const eos::render::Entity only = unsupportedScene.create();
 	unsupportedScene.transforms().setLocal(only, eos::math::translationMatrix({0.0f, 0.0f, 0.0f}));
-	unsupportedScene.renderables().add(only, {.mesh = skinnedMesh->index, .material = unsupportedMaterial->index});
+	unsupportedScene.renderables().add(only, unsupportedDesc);
 	const auto unsupported = renderer.prepare(unsupportedScene, kColorFormat);
 	const bool mentionsMaterial =
 		!unsupported && (unsupported.error().message.find("lit_unlit") != std::string::npos ||

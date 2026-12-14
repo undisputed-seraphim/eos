@@ -51,6 +51,21 @@ struct Node {
 [[nodiscard]] std::vector<eos::math::Vec3f>
 computeSmoothedNormals(std::span<const eos::math::Vec3f> positions, std::span<const uint32_t> indices);
 
+// Per-primitive input for edited face normals when the source has no
+// `_FACE_NORMAL` attribute. The callback returns one normal per vertex, or an
+// empty vector to keep the source normals.
+struct FaceNormalInput {
+	std::span<const eos::math::Vec3f> positions;
+	std::span<const uint32_t> indices;
+};
+
+using FaceNormalProvider = eos::Result<std::vector<eos::math::Vec3f>> (*)(void* context, const FaceNormalInput& input);
+
+struct GltfLoadOptions {
+	FaceNormalProvider faceNormalProvider = nullptr;
+	void* faceNormalContext = nullptr;
+};
+
 enum class AlphaMode {
 	Opaque,
 	Mask,
@@ -93,5 +108,6 @@ struct GltfAsset {
 };
 
 [[nodiscard]] Result<GltfAsset> loadGltf(std::string_view path);
+[[nodiscard]] Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& options);
 
 } // namespace eos::assets

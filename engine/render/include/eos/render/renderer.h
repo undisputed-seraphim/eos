@@ -328,6 +328,11 @@ public:
 	}
 	Result<void> setOverride(std::string_view name, double value);
 
+	// Checks mesh/material feature and pass compatibility without creating a
+	// pipeline. Asset loaders and other add-time code call this before
+	// RenderableManager::add so a bad pair is reported where it is introduced.
+	Result<void> validateRenderable(const RenderableDesc& desc) const;
+
 	// Allocates a dense screen-space edge group. Group 0 is reserved for "no
 	// edges"; the post pass reads the group id from the prepass ID target.
 	Result<EdgeGroupHandle> createEdgeGroup();

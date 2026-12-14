@@ -29,6 +29,9 @@ public:
 	// Diagnostics for dirty-update tests and profiling.
 	[[nodiscard]] std::size_t dirtyCount() const noexcept { return dirtyCount_; }
 	[[nodiscard]] std::size_t lastUpdatedCount() const noexcept { return lastUpdatedCount_; }
+	// Bumps once whenever update() recomputes at least one world matrix. Bone
+	// palettes use this to skip rebuilding when no joint moved.
+	[[nodiscard]] uint64_t revision() const noexcept { return revision_; }
 
 private:
 	struct Node {
@@ -55,6 +58,7 @@ private:
 	std::size_t alive_ = 0;
 	std::size_t dirtyCount_ = 0;
 	std::size_t lastUpdatedCount_ = 0;
+	uint64_t revision_ = 0;
 	bool orderDirty_ = true;
 };
 

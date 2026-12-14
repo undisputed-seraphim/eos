@@ -310,6 +310,17 @@ BOOST_AUTO_TEST_CASE(loads_skins_joints_and_inverse_bind_matrices) {
 	BOOST_CHECK_EQUAL(asset->nodes[0].skin, 0u);
 	BOOST_CHECK((asset->nodes[0].transform.data == eos::math::Mat4f::identity().data));
 
+	eos::assets::GltfLoadOptions options;
+	options.faceNormalProvider =
+		[](void*, const eos::assets::FaceNormalInput& input) -> eos::Result<std::vector<eos::math::Vec3f>> {
+		return std::vector<eos::math::Vec3f>(input.positions.size(), {1.0f, 0.0f, 0.0f});
+	};
+	auto edited = eos::assets::loadGltf(gltfPath.string(), options);
+	BOOST_REQUIRE(edited);
+	BOOST_REQUIRE_EQUAL(edited->meshes.size(), 1u);
+	BOOST_CHECK((edited->meshes[0].normals[0] == eos::math::Vec3f{1.0f, 0.0f, 0.0f}));
+	BOOST_CHECK(edited->meshes[0].hasNormals);
+
 	std::filesystem::remove(gltfPath);
 	std::filesystem::remove(binPath);
 }

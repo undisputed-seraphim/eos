@@ -2130,6 +2130,31 @@ Result<void> Renderer::setOverride(std::string_view name, double value) {
 	return requestPreparedPipelines();
 }
 
+Result<void> Renderer::validateRenderable(const RenderableDesc& desc) const {
+	if (!device_)
+		return makeError("renderer is not initialized", "eos.render");
+	if (desc.mesh >= meshes_.size())
+		return makeError("renderable references unknown mesh #" + std::to_string(desc.mesh), "eos.render");
+	if (desc.material == UINT32_MAX || desc.material >= materials_.size())
+		return makeError("renderable references unknown material #" + std::to_string(desc.material), "eos.render");
+
+	const Mesh& mesh = meshes_[desc.mesh];
+	const MaterialInstance& material = materials_[desc.material];
+	if (material.definition >= definitions_.size())
+		return makeError("material instance has no definition", "eos.render");
+	const MaterialDefinition& definition = definitions_[material.definition];
+	auto featureMask = resolveDrawFeatureMask(definition, material, mesh.featureMask, &mesh, desc.mesh);
+	if (!featureMask)
+		return makeError(featureMask.error().message, featureMask.error().code);
+	for (const eos::material::PassKind kind : requiredPasses(definition, material)) {
+		const uint32_t passMask =
+			resolvePassFeatureMask(mesh.featureMask, material.specializations, variantMaskFor(definition, kind));
+		if (auto result = validatePassRequirement(definition, kind, passMask, &mesh, desc.mesh); !result)
+			return makeError(result.error().message, result.error().code);
+	}
+	return {};
+}
+
 void Renderer::eraseDefinitionPipelines(uint32_t definition) {
 	const std::vector<uint32_t> ids = pipelineRegistry_.takeDefinition(definition);
 	for (const uint32_t id : ids)
@@ -2783,6 +2808,11 @@ Result<void> Renderer::requestPreparedPipelines() {
 
 Result<void> Renderer::prepareScene(Scene& scene, wgpu::TextureFormat format, bool failFast) {
 	preparedFormat_ = format;
+	scene.transforms().update();
+	for (const SkeletonUpdate& update : scene.skeletons().update(scene.transforms())) {
+		if (auto result = setSkinPalette(update.skin, update.palette); !result)
+			return makeError(result.error().message, result.error().code);
+	}
 	preparedItems_.clear();
 	preparedRequirements_.clear();
 	preparedOutput_ = {};

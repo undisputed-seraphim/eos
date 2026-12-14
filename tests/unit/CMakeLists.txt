@@ -26,6 +26,7 @@ add_executable(eos_unit_tests
   pipeline_desc_test.cpp
   pass_state_test.cpp
   shadow_test.cpp
+  skeleton_test.cpp
   variant_test.cpp)
 
 eos_target_defaults(eos_unit_tests)

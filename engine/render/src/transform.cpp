@@ -99,6 +99,7 @@ void TransformManager::update() noexcept {
 		rebuildOrder();
 
 	lastUpdatedCount_ = 0;
+	bool changed = false;
 	for (uint32_t index : order_) {
 		if (index >= nodes_.size())
 			continue;
@@ -121,7 +122,10 @@ void TransformManager::update() noexcept {
 		}
 		node.updated = true;
 		++lastUpdatedCount_;
+		changed = true;
 	}
+	if (changed)
+		++revision_;
 }
 
 TransformManager::Node* TransformManager::find(Entity entity) noexcept {

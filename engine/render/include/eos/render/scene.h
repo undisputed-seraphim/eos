@@ -10,6 +10,7 @@
 #include "eos/render/entity.h"
 #include "eos/render/light.h"
 #include "eos/render/renderable.h"
+#include "eos/render/skeleton.h"
 #include "eos/render/transform.h"
 
 namespace eos::render {
@@ -56,6 +57,7 @@ public:
 	void destroy(Entity entity) noexcept {
 		transforms_.remove(entity);
 		renderables_.remove(entity);
+		skeletons_.remove(entity);
 		entities_.destroy(entity);
 	}
 
@@ -63,6 +65,7 @@ public:
 		entities_.clear();
 		transforms_.clear();
 		renderables_.clear();
+		skeletons_.clear();
 		items_.clear();
 	}
 
@@ -72,6 +75,8 @@ public:
 	[[nodiscard]] const TransformManager& transforms() const noexcept { return transforms_; }
 	[[nodiscard]] RenderableManager& renderables() noexcept { return renderables_; }
 	[[nodiscard]] const RenderableManager& renderables() const noexcept { return renderables_; }
+	[[nodiscard]] SkeletonManager& skeletons() noexcept { return skeletons_; }
+	[[nodiscard]] const SkeletonManager& skeletons() const noexcept { return skeletons_; }
 
 	// Updates world transforms and returns the visible draw list. The renderer
 	// sorts it per pass; the span stays valid until the next call.
@@ -85,6 +90,7 @@ private:
 	EntityManager entities_;
 	TransformManager transforms_;
 	RenderableManager renderables_;
+	SkeletonManager skeletons_;
 	std::vector<RenderItem> items_;
 };
 

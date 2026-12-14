@@ -109,20 +109,10 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 
 	std::vector<eos::render::SkinHandle> skins;
 	skins.reserve(asset.skins.size());
-	for (const eos::assets::Skin& skin : asset.skins) {
+	for (size_t index = 0; index < asset.skins.size(); ++index) {
 		auto handle = renderer.createSkin();
 		if (!handle)
 			return eos::makeError(handle.error().message, handle.error().code);
-		std::vector<eos::math::Mat4f> palette;
-		palette.reserve(skin.joints.size());
-		for (size_t joint = 0; joint < skin.joints.size(); ++joint) {
-			const uint32_t node = skin.joints[joint];
-			if (node >= asset.nodeHierarchy.size() || joint >= skin.inverseBindMatrices.size())
-				return eos::makeError("glTF skin references an invalid joint", "eos.samples.gltf");
-			palette.push_back(asset.nodeHierarchy[node].world * skin.inverseBindMatrices[joint]);
-		}
-		if (auto result = renderer.setSkinPalette(*handle, palette); !result)
-			return eos::makeError(result.error().message, result.error().code);
 		skins.push_back(*handle);
 	}
 
@@ -139,6 +129,31 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 	result.scene.lights.keyLight().color = {1.0f, 0.96f, 0.9f};
 	result.scene.lights.keyLight().illuminance = 100000.0f;
 
+	std::vector<eos::render::Entity> nodeEntities(asset.nodeHierarchy.size());
+	for (size_t index = 0; index < asset.nodeHierarchy.size(); ++index) {
+		nodeEntities[index] = result.scene.create();
+		result.scene.transforms().setLocal(nodeEntities[index], asset.nodeHierarchy[index].local);
+	}
+	for (size_t index = 0; index < asset.nodeHierarchy.size(); ++index) {
+		const uint32_t parent = asset.nodeHierarchy[index].parent;
+		if (parent < nodeEntities.size())
+			result.scene.transforms().setParent(nodeEntities[index], nodeEntities[parent]);
+	}
+
+	for (size_t index = 0; index < asset.skins.size(); ++index) {
+		const eos::assets::Skin& skin = asset.skins[index];
+		std::vector<eos::render::SkinJoint> joints;
+		joints.reserve(skin.joints.size());
+		for (size_t joint = 0; joint < skin.joints.size(); ++joint) {
+			const uint32_t node = skin.joints[joint];
+			if (node >= nodeEntities.size() || joint >= skin.inverseBindMatrices.size())
+				return eos::makeError("glTF skin references an invalid joint", "eos.samples.gltf");
+			joints.push_back({nodeEntities[node], skin.inverseBindMatrices[joint]});
+		}
+		const eos::render::Entity owner = result.scene.create();
+		result.scene.skeletons().add(owner, skins[index], joints);
+	}
+
 	for (const eos::assets::RenderNode& node : asset.nodes) {
 		const eos::render::MaterialHandle material =
 			node.material < materials.size() ? materials[node.material] : defaultMaterial;
@@ -147,13 +162,15 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 		const bool needsSkin = !asset.meshes[node.mesh].joints.empty();
 		if (needsSkin && node.skin >= skins.size())
 			return eos::makeError("skinned glTF primitive has no skin", "eos.samples.gltf");
+		const eos::render::RenderableDesc desc{
+			.mesh = node.mesh,
+			.material = material.index,
+			.skin = node.skin < skins.size() ? skins[node.skin] : eos::render::SkinHandle{}};
+		if (auto valid = renderer.validateRenderable(desc); !valid)
+			return eos::makeError(valid.error().message, valid.error().code);
 		const eos::render::Entity entity = result.scene.create();
 		result.scene.transforms().setLocal(entity, node.transform);
-		result.scene.renderables().add(
-			entity,
-			{.mesh = node.mesh,
-			 .material = material.index,
-			 .skin = node.skin < skins.size() ? skins[node.skin] : eos::render::SkinHandle{}});
+		result.scene.renderables().add(entity, desc);
 	}
 
 	return result;

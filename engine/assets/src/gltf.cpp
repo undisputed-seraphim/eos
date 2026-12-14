@@ -148,6 +148,23 @@ struct CgltfGuard {
 	return static_cast<uint16_t>(std::clamp(value, 0.0f, 1.0f) * 65535.0f + 0.5f);
 }
 
+// Replaces one vertex normal and re-orthogonalizes its tangent, preserving the
+// authored bitangent sign.
+void setFaceNormal(Mesh& mesh, size_t vertex, const eos::math::Vec3f& normal) {
+	const float normalLength = eos::math::length(normal);
+	if (normalLength < 1.0e-8f)
+		return;
+	mesh.normals[vertex] = normal / normalLength;
+	eos::math::Vec3f tangent{mesh.tangents[vertex].x, mesh.tangents[vertex].y, mesh.tangents[vertex].z};
+	tangent = tangent - mesh.normals[vertex] * eos::math::dot(tangent, mesh.normals[vertex]);
+	const float tangentLength = eos::math::length(tangent);
+	if (tangentLength > 1.0e-8f) {
+		tangent = tangent / tangentLength;
+		mesh.tangents[vertex] = {tangent.x, tangent.y, tangent.z, mesh.tangents[vertex].w};
+	}
+	mesh.hasNormals = true;
+}
+
 } // namespace
 
 std::vector<eos::math::Vec3f>
@@ -275,7 +292,9 @@ computeSmoothedNormals(std::span<const eos::math::Vec3f> positions, std::span<co
 	return normals;
 }
 
-Result<GltfAsset> loadGltf(std::string_view path) {
+Result<GltfAsset> loadGltf(std::string_view path) { return loadGltf(path, {}); }
+
+Result<GltfAsset> loadGltf(std::string_view path, const GltfLoadOptions& loadOptions) {
 	const std::string pathString(path);
 	const std::string base = baseDirectory(path);
 
@@ -578,24 +597,8 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 						mesh.weights[vertexIndex][component] = toUnorm16(weight[component]);
 					}
 				}
-				if (faceNormals != nullptr) {
-					eos::math::Vec3f authoredNormal{faceNormal[0], faceNormal[1], faceNormal[2]};
-					const float normalLength = eos::math::length(authoredNormal);
-					if (normalLength > 1.0e-8f) {
-						mesh.normals[vertexIndex] = authoredNormal / normalLength;
-						eos::math::Vec3f authoredTangent = {
-							mesh.tangents[vertexIndex].x, mesh.tangents[vertexIndex].y, mesh.tangents[vertexIndex].z};
-						authoredTangent =
-							authoredTangent -
-							mesh.normals[vertexIndex] * eos::math::dot(authoredTangent, mesh.normals[vertexIndex]);
-						const float tangentLength = eos::math::length(authoredTangent);
-						if (tangentLength > 1.0e-8f) {
-							authoredTangent = authoredTangent / tangentLength;
-							mesh.tangents[vertexIndex] = {
-								authoredTangent.x, authoredTangent.y, authoredTangent.z, mesh.tangents[vertexIndex].w};
-						}
-					}
-				}
+				if (faceNormals != nullptr)
+					setFaceNormal(mesh, vertexIndex, {faceNormal[0], faceNormal[1], faceNormal[2]});
 				mesh.bounds = mesh.bounds.merged({mesh.positions[vertexIndex], mesh.positions[vertexIndex]});
 			}
 
@@ -607,6 +610,19 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 				mesh.indices.resize(mesh.positions.size());
 				for (size_t index = 0; index < mesh.indices.size(); ++index)
 					mesh.indices[index] = static_cast<uint32_t>(index);
+			}
+
+			if (faceNormals == nullptr && loadOptions.faceNormalProvider != nullptr) {
+				auto provided =
+					loadOptions.faceNormalProvider(loadOptions.faceNormalContext, {mesh.positions, mesh.indices});
+				if (!provided)
+					return makeError(provided.error().message, provided.error().code);
+				if (!provided->empty()) {
+					if (provided->size() != mesh.positions.size())
+						return makeError("face-normal provider returned the wrong vertex count", "eos.assets");
+					for (size_t vertexIndex = 0; vertexIndex < provided->size(); ++vertexIndex)
+						setFaceNormal(mesh, vertexIndex, (*provided)[vertexIndex]);
+				}
 			}
 
 			uint32_t materialIndex = UINT32_MAX;
