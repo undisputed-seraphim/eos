@@ -29,6 +29,24 @@ struct EdgeGroupHandle {
 	return handle.generation == generations[handle.index - 1] ? handle.index : 0;
 }
 
+// Dense joint-palette handle. 0 means "no skin"; palette 0 is reserved for the
+// identity matrix so unskinned draws can share the same storage layout.
+struct SkinHandle {
+	uint32_t index = 0;
+	uint32_t generation = 0;
+
+	[[nodiscard]] constexpr explicit operator bool() const noexcept { return index != 0; }
+	[[nodiscard]] friend constexpr bool operator==(const SkinHandle&, const SkinHandle&) noexcept = default;
+};
+
+// Stale skin handles resolve to 0, which makes the shader use the identity
+// matrix at palette offset 0 instead of another character's joints.
+[[nodiscard]] inline uint32_t skinIndex(SkinHandle handle, std::span<const uint32_t> generations) noexcept {
+	if (!handle || handle.index > generations.size())
+		return 0;
+	return handle.generation == generations[handle.index - 1] ? handle.index : 0;
+}
+
 // Applies a per-renderable queue/priority override as a shift of the forward
 // base. This keeps authored per-pass offsets such as outline +450 and eyebrow
 // +500 instead of flattening every pass to the override.
@@ -51,6 +69,8 @@ struct RenderableDesc {
 	uint32_t priority = UINT32_MAX;
 	// 0 means no screen-space edge group.
 	EdgeGroupHandle edgeGroup{};
+	// 0 means no joint palette; a skinned mesh falls back to the identity.
+	SkinHandle skin{};
 	// UINT32_MAX keeps the material's authored stencil reference.
 	uint32_t stencilReference = UINT32_MAX;
 	bool visible = true;
@@ -62,6 +82,7 @@ struct Renderable {
 	uint32_t queue = UINT32_MAX;
 	uint32_t priority = UINT32_MAX;
 	EdgeGroupHandle edgeGroup{};
+	SkinHandle skin{};
 	uint32_t stencilReference = UINT32_MAX;
 	bool visible = true;
 };
@@ -77,6 +98,7 @@ struct RenderItem {
 	uint32_t queue = UINT32_MAX;
 	uint32_t priority = UINT32_MAX;
 	EdgeGroupHandle edgeGroup{};
+	SkinHandle skin{};
 	// UINT32_MAX keeps the material's authored stencil reference.
 	uint32_t stencilReference = UINT32_MAX;
 	// Filled by Renderer::prepare/resolvePreparedItems; callers leave them zero.

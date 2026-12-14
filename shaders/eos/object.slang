@@ -4,7 +4,7 @@ struct ObjectData {
     float4x4 model;
     float4x4 normalMatrix;
     // id: entity id; edgeGroup: screen-space edge group (0 = none);
-    // characterIndex and skinOffset are reserved for M2.7.
+    // skinOffset: first joint matrix for this instance (0 = identity).
     uint id;
     uint edgeGroup;
     uint characterIndex;

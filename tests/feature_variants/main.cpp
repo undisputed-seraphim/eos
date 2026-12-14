@@ -164,10 +164,32 @@ std::string withoutSkinningVariants() {
 	return boost::json::serialize(document);
 }
 
+bool everySkinningVariantReadsTheJointPalette() {
+	const boost::json::value document = boost::json::parse(eos::generated::kFeatureVariantsMaterialJson());
+	const boost::json::object& material = document.as_object().at("materials").as_array()[0].as_object();
+	for (const boost::json::value& passValue : material.at("passes").as_array()) {
+		const boost::json::object& pass = passValue.as_object();
+		for (const boost::json::value& variantValue : pass.at("variants").as_array()) {
+			const boost::json::object& variant = variantValue.as_object();
+			if (variant.at("key").as_int64() == 0)
+				continue;
+			const std::string vertex = variant.at("vertexWgsl").as_string().c_str();
+			if (vertex.find("jointMatrices") == std::string::npos || vertex.find("skinOffset") == std::string::npos) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
 } // namespace
 
 int main() {
 	eos::log::initFromEnvironment();
+	if (!everySkinningVariantReadsTheJointPalette()) {
+		std::fprintf(stderr, "a skinning pass variant did not read the joint palette\n");
+		return 1;
+	}
 
 	wgpu::Instance instance = eos::gpu::Context::createInstance("eos-feature-variants");
 	eos::gpu::Context context;
@@ -407,6 +429,58 @@ int main() {
 	if (renderer.stats().forwardDraws != 1) {
 		std::fprintf(stderr, "mixed render drew %u forward passes, expected 1\n", renderer.stats().forwardDraws);
 		return 1;
+	}
+
+	// A joint palette rotates the skinned quad in scene space. The skinned
+	// renderable's own transform is ignored, matching glTF, so the forward,
+	// prepass and shadow variants all see the same deformed geometry.
+	{
+		auto skin = renderer.createSkin();
+		if (!skin) {
+			std::fprintf(stderr, "skin allocation failed: %s\n", skin.error().message.c_str());
+			return 1;
+		}
+		const std::array<eos::math::Mat4f, 1> palette = {
+			eos::math::rotationMatrix(eos::math::fromAxisAngle({0.0f, 0.0f, 1.0f}, eos::math::radians(90.0f)))};
+		if (auto result = renderer.setSkinPalette(*skin, palette); !result) {
+			std::fprintf(stderr, "skin palette setup failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		eos::render::Scene skinScene;
+		skinScene.camera = scene.camera;
+		skinScene.lights = scene.lights;
+		const eos::render::Entity entity = skinScene.create();
+		skinScene.renderables().add(entity, {.mesh = skinnedMesh->index, .material = materialIndex, .skin = *skin});
+		if (auto result = renderer.prepare(skinScene, kColorFormat); !result) {
+			std::fprintf(stderr, "skin scene prepare failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer)) {
+			std::fprintf(stderr, "skin scene did not become ready\n");
+			return 1;
+		}
+		if (auto result = renderer.render(skinScene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+			std::fprintf(stderr, "skin scene render failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!capture(context, target, png) || !decode(png, pixels)) {
+			std::fprintf(stderr, "skin scene readback failed\n");
+			return 1;
+		}
+		const Pixel centre = sample(pixels, kWidth, kHeight, 128, 128);
+		const Pixel side = sample(pixels, kWidth, kHeight, 200, 128);
+		if (centre.r < 150 || side.r > 100) {
+			std::fprintf(
+				stderr,
+				"joint palette was not applied: centre=(%u,%u,%u) side=(%u,%u,%u)\n",
+				centre.r,
+				centre.g,
+				centre.b,
+				side.r,
+				side.g,
+				side.b);
+			return 1;
+		}
 	}
 
 	// More than 64 groups exercise the growable storage table rather than a

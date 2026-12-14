@@ -12,8 +12,9 @@
     [[vk::location(3)]] float2 uv0 : TEXCOORD0,
     [[vk::location(4)]] float2 uv1 : TEXCOORD1,
     [[vk::location(5)]] float3 outlineNormal : OUTLINE_NORMAL,
+    EOS_SKIN_INPUTS
     uint instance : SV_InstanceID) {
-    const DeformedVertex deformed = deformVertex(position, normal, tangent, outlineNormal, uv0, uv1, instance);
+    const DeformedVertex deformed = EOS_DEFORM(position, normal, tangent, outlineNormal, uv0, uv1, instance);
     const ProjectedVertex projected = projectVertex(deformed, instance);
     StandardVaryings out;
     out.position = projected.position;

@@ -136,6 +136,18 @@ struct CgltfGuard {
 	return cgltf_accessor_read_float(&accessor, index, out, count) != 0;
 }
 
+[[nodiscard]] eos::math::Mat4f matrixFromColumnMajor(const float* values) {
+	eos::math::Mat4f out;
+	for (size_t column = 0; column < 4; ++column)
+		for (size_t row = 0; row < 4; ++row)
+			out(column, row) = values[column * 4 + row];
+	return out;
+}
+
+[[nodiscard]] uint16_t toUnorm16(float value) noexcept {
+	return static_cast<uint16_t>(std::clamp(value, 0.0f, 1.0f) * 65535.0f + 0.5f);
+}
+
 } // namespace
 
 std::vector<eos::math::Vec3f>
@@ -391,6 +403,56 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 		asset.materials.push_back(std::move(material));
 	}
 
+	// Retain the full node hierarchy. Skins reference these indices, and the
+	// VRM humanoid mapping in M2.8 needs the names and parent links.
+	asset.nodeHierarchy.resize(data.nodes_count);
+	for (cgltf_size index = 0; index < data.nodes_count; ++index) {
+		const cgltf_node& node = data.nodes[index];
+		Node& target = asset.nodeHierarchy[index];
+		target.name = node.name != nullptr ? node.name : "";
+		for (cgltf_size child = 0; child < node.children_count; ++child) {
+			const size_t childIndex = static_cast<size_t>(node.children[child] - data.nodes);
+			if (childIndex < asset.nodeHierarchy.size())
+				asset.nodeHierarchy[childIndex].parent = static_cast<uint32_t>(index);
+		}
+		float local[16] = {};
+		float world[16] = {};
+		cgltf_node_transform_local(&node, local);
+		cgltf_node_transform_world(&node, world);
+		target.local = matrixFromColumnMajor(local);
+		target.world = matrixFromColumnMajor(world);
+	}
+
+	for (cgltf_size index = 0; index < data.skins_count; ++index) {
+		const cgltf_skin& source = data.skins[index];
+		Skin skin;
+		skin.name = source.name != nullptr ? source.name : "";
+		skin.joints.reserve(source.joints_count);
+		for (cgltf_size joint = 0; joint < source.joints_count; ++joint) {
+			const size_t nodeIndex = static_cast<size_t>(source.joints[joint] - data.nodes);
+			if (nodeIndex >= asset.nodeHierarchy.size())
+				return makeError("glTF skin references an invalid joint node", "eos.assets");
+			skin.joints.push_back(static_cast<uint32_t>(nodeIndex));
+		}
+		skin.inverseBindMatrices.reserve(skin.joints.size());
+		if (source.inverse_bind_matrices != nullptr) {
+			if (source.inverse_bind_matrices->is_sparse)
+				return makeError("sparse glTF inverse bind matrices are not supported", "eos.assets");
+			if (source.inverse_bind_matrices->count != skin.joints.size())
+				return makeError("glTF inverse bind matrix count does not match the joint count", "eos.assets");
+			for (cgltf_size joint = 0; joint < skin.joints.size(); ++joint) {
+				float values[16] = {};
+				if (!readAccessorFloat(*source.inverse_bind_matrices, joint, values, 16))
+					return makeError("failed to read a glTF inverse bind matrix", "eos.assets");
+				skin.inverseBindMatrices.push_back(matrixFromColumnMajor(values));
+			}
+		} else {
+			for (size_t joint = 0; joint < skin.joints.size(); ++joint)
+				skin.inverseBindMatrices.push_back(eos::math::Mat4f::identity());
+		}
+		asset.skins.push_back(std::move(skin));
+	}
+
 	std::vector<std::vector<uint32_t>> meshPrimitives(data.meshes_count);
 	std::vector<uint32_t> primitiveMaterials;
 	for (cgltf_size meshIndex = 0; meshIndex < data.meshes_count; ++meshIndex) {
@@ -415,6 +477,8 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 			const cgltf_accessor* outlineNormals = nullptr;
 			const cgltf_accessor* faceNormals = nullptr;
 			const cgltf_accessor* colors = nullptr;
+			const cgltf_accessor* joints = nullptr;
+			const cgltf_accessor* weights = nullptr;
 			for (cgltf_size attributeIndex = 0; attributeIndex < primitive.attributes_count; ++attributeIndex) {
 				const cgltf_attribute& attribute = primitive.attributes[attributeIndex];
 				if (attribute.type == cgltf_attribute_type_position)
@@ -425,6 +489,10 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 					tangents = attribute.data;
 				else if (attribute.type == cgltf_attribute_type_color && attribute.index == 0)
 					colors = attribute.data;
+				else if (attribute.type == cgltf_attribute_type_joints && attribute.index == 0)
+					joints = attribute.data;
+				else if (attribute.type == cgltf_attribute_type_weights && attribute.index == 0)
+					weights = attribute.data;
 				else if (attribute.type == cgltf_attribute_type_custom && attribute.name != nullptr) {
 					const std::string_view name(attribute.name);
 					if (name == "_OUTLINE_NORMAL" || name == "_SMOOTHNORMAL")
@@ -444,6 +512,7 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 				(texcoords != nullptr && texcoords->is_sparse) || (tangents != nullptr && tangents->is_sparse) ||
 				(outlineNormals != nullptr && outlineNormals->is_sparse) ||
 				(faceNormals != nullptr && faceNormals->is_sparse) || (colors != nullptr && colors->is_sparse) ||
+				(joints != nullptr && joints->is_sparse) || (weights != nullptr && weights->is_sparse) ||
 				(primitive.indices != nullptr && primitive.indices->is_sparse)) {
 				return makeError("sparse glTF accessors are not supported", "eos.assets");
 			}
@@ -455,6 +524,12 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 			mesh.uvs.resize(positions->count);
 			mesh.outlineNormals.resize(positions->count);
 			mesh.colors.resize(positions->count);
+			if (joints != nullptr || weights != nullptr) {
+				if (joints == nullptr || weights == nullptr)
+					return makeError("glTF primitive must provide JOINTS_0 and WEIGHTS_0 together", "eos.assets");
+				mesh.joints.resize(positions->count);
+				mesh.weights.resize(positions->count);
+			}
 			mesh.hasNormals = normals != nullptr;
 			mesh.authoredOutlineNormals = outlineNormals != nullptr;
 			mesh.bounds = eos::math::AABB::empty();
@@ -490,6 +565,19 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 				mesh.tangents[vertexIndex] = {tangent[0], tangent[1], tangent[2], tangent[3]};
 				mesh.outlineNormals[vertexIndex] = {outlineNormal[0], outlineNormal[1], outlineNormal[2]};
 				mesh.colors[vertexIndex] = {color[0], color[1], color[2], color[3]};
+				if (joints != nullptr && weights != nullptr) {
+					float joint[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+					float weight[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+					if (!readAccessorFloat(*joints, vertexIndex, joint, 4))
+						return makeError("failed to read a glTF joint accessor", "eos.assets");
+					if (!readAccessorFloat(*weights, vertexIndex, weight, 4))
+						return makeError("failed to read a glTF weight accessor", "eos.assets");
+					for (size_t component = 0; component < 4; ++component) {
+						mesh.joints[vertexIndex][component] =
+							static_cast<uint16_t>(std::clamp(joint[component], 0.0f, 65535.0f));
+						mesh.weights[vertexIndex][component] = toUnorm16(weight[component]);
+					}
+				}
 				if (faceNormals != nullptr) {
 					eos::math::Vec3f authoredNormal{faceNormal[0], faceNormal[1], faceNormal[2]};
 					const float normalLength = eos::math::length(authoredNormal);
@@ -578,18 +666,23 @@ Result<GltfAsset> loadGltf(std::string_view path) {
 		if (meshIndex >= meshPrimitives.size())
 			continue;
 
-		float world[16] = {};
-		cgltf_node_transform_world(&node, world);
-		eos::math::Mat4f transform;
-		for (size_t column = 0; column < 4; ++column)
-			for (size_t row = 0; row < 4; ++row)
-				transform(column, row) = world[column * 4 + row];
+		uint32_t skin = UINT32_MAX;
+		if (node.skin != nullptr) {
+			const size_t skinIndex = static_cast<size_t>(node.skin - data.skins);
+			if (skinIndex < asset.skins.size())
+				skin = static_cast<uint32_t>(skinIndex);
+		}
+		const eos::math::Mat4f transform = asset.nodeHierarchy[static_cast<size_t>(nodeIndex)].world;
+		// glTF says a skinned mesh node's transform is ignored: joint matrices
+		// already place the vertices in scene space.
+		const eos::math::Mat4f meshTransform = skin != UINT32_MAX ? eos::math::Mat4f::identity() : transform;
 
 		for (uint32_t primitive : meshPrimitives[meshIndex]) {
 			RenderNode renderNode;
-			renderNode.transform = transform;
+			renderNode.transform = meshTransform;
 			renderNode.mesh = primitive;
 			renderNode.material = primitiveMaterials[primitive];
+			renderNode.skin = skin;
 			renderNode.name = node.name != nullptr ? node.name : "";
 			asset.nodes.push_back(std::move(renderNode));
 			asset.bounds = asset.bounds.merged(eos::math::transformed(asset.meshes[primitive].bounds, transform));

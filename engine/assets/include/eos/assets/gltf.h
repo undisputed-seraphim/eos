@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -19,10 +20,30 @@ struct Mesh {
 	std::vector<eos::math::Vec2f> uvs;
 	std::vector<eos::math::Vec3f> outlineNormals;
 	std::vector<eos::math::Vec4f> colors;
+	// JOINTS_0/WEIGHTS_0, already converted to the renderer's Uint16x4 and
+	// Unorm16x4 streams. The joint values index the owning skin's joint list.
+	std::vector<std::array<uint16_t, 4>> joints;
+	std::vector<std::array<uint16_t, 4>> weights;
 	bool hasNormals = false;
 	bool authoredOutlineNormals = false;
 	std::vector<uint32_t> indices;
 	eos::math::AABB bounds = eos::math::AABB::empty();
+};
+
+// One glTF skin. joints holds node indices into GltfAsset::nodeHierarchy.
+struct Skin {
+	std::string name;
+	std::vector<uint32_t> joints;
+	std::vector<eos::math::Mat4f> inverseBindMatrices;
+};
+
+// glTF node hierarchy, retained for joint traversal and future humanoid
+// mapping. RenderNode stays flattened per primitive for the renderer.
+struct Node {
+	std::string name;
+	uint32_t parent = UINT32_MAX;
+	eos::math::Mat4f local = eos::math::Mat4f::identity();
+	eos::math::Mat4f world = eos::math::Mat4f::identity();
 };
 
 // Welds vertices by quantized position and averages adjacent face normals,
@@ -56,6 +77,8 @@ struct RenderNode {
 	eos::math::Mat4f transform = eos::math::Mat4f::identity();
 	uint32_t mesh = 0;
 	uint32_t material = UINT32_MAX;
+	// UINT32_MAX means the primitive is not skinned.
+	uint32_t skin = UINT32_MAX;
 	std::string name;
 };
 
@@ -63,6 +86,8 @@ struct GltfAsset {
 	std::vector<Mesh> meshes;
 	std::vector<Material> materials;
 	std::vector<Texture> textures;
+	std::vector<Node> nodeHierarchy;
+	std::vector<Skin> skins;
 	std::vector<RenderNode> nodes;
 	eos::math::AABB bounds = eos::math::AABB::empty();
 };

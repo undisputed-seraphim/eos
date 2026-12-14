@@ -25,6 +25,8 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 		desc.uvs = mesh.uvs;
 		desc.outlineNormals = mesh.outlineNormals;
 		desc.colors = mesh.colors;
+		desc.joints = mesh.joints;
+		desc.weights = mesh.weights;
 		desc.indices = mesh.indices;
 		auto handle = renderer.addMesh(desc);
 		if (!handle)
@@ -105,6 +107,25 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 		defaultMaterial = *handle;
 	}
 
+	std::vector<eos::render::SkinHandle> skins;
+	skins.reserve(asset.skins.size());
+	for (const eos::assets::Skin& skin : asset.skins) {
+		auto handle = renderer.createSkin();
+		if (!handle)
+			return eos::makeError(handle.error().message, handle.error().code);
+		std::vector<eos::math::Mat4f> palette;
+		palette.reserve(skin.joints.size());
+		for (size_t joint = 0; joint < skin.joints.size(); ++joint) {
+			const uint32_t node = skin.joints[joint];
+			if (node >= asset.nodeHierarchy.size() || joint >= skin.inverseBindMatrices.size())
+				return eos::makeError("glTF skin references an invalid joint", "eos.samples.gltf");
+			palette.push_back(asset.nodeHierarchy[node].world * skin.inverseBindMatrices[joint]);
+		}
+		if (auto result = renderer.setSkinPalette(*handle, palette); !result)
+			return eos::makeError(result.error().message, result.error().code);
+		skins.push_back(*handle);
+	}
+
 	GltfScene result;
 	result.scene.camera.position = asset.bounds.center();
 	const eos::math::Vec3f extents = asset.bounds.extents();
@@ -123,9 +144,16 @@ buildGltfScene(eos::render::Renderer& renderer, const eos::assets::GltfAsset& as
 			node.material < materials.size() ? materials[node.material] : defaultMaterial;
 		if (node.mesh >= meshes.size() || !material)
 			continue;
+		const bool needsSkin = !asset.meshes[node.mesh].joints.empty();
+		if (needsSkin && node.skin >= skins.size())
+			return eos::makeError("skinned glTF primitive has no skin", "eos.samples.gltf");
 		const eos::render::Entity entity = result.scene.create();
 		result.scene.transforms().setLocal(entity, node.transform);
-		result.scene.renderables().add(entity, {.mesh = node.mesh, .material = material.index});
+		result.scene.renderables().add(
+			entity,
+			{.mesh = node.mesh,
+			 .material = material.index,
+			 .skin = node.skin < skins.size() ? skins[node.skin] : eos::render::SkinHandle{}});
 	}
 
 	return result;

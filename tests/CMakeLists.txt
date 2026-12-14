@@ -424,6 +424,22 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos-imgdiff)
     TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")
 
+  add_test(NAME gltf_seed_san_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_gltf_viewer_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/gltf_seed_san_${EOS_GOLDEN_BACKEND}_512.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/gltf_seed_san_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=512
+      -DHEIGHT=512
+      "-DEXTRA=--model ${CMAKE_SOURCE_DIR}/tests/assets/Seed-san/vrm/Seed-san.vrm"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(gltf_seed_san_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 180
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
   add_test(NAME alpha_blend_native
     COMMAND ${CMAKE_COMMAND}
       -DEXE=$<TARGET_FILE:eos_gltf_viewer_headless>

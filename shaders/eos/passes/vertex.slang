@@ -2,6 +2,25 @@
 
 #include "eos/material_interface.slang"
 
+#if EOS_SKINNING
+[[vk::binding(1, 3)]] StructuredBuffer<float4x4> jointMatrices;
+
+// Skinning inputs are compiled only into skinning variants. A static variant
+// must not require stream 2, so the entry-point parameter list is assembled
+// from these macros instead of always declaring JOINTS/WEIGHTS.
+#define EOS_SKIN_INPUTS [[vk::location(6)]] uint4 joints : JOINTS, [[vk::location(7)]] float4 weights : WEIGHTS,
+#define EOS_DEFORM(position, normal, tangent, outlineNormal, uv0, uv1, instance)                                       \
+    deformVertex(position, normal, tangent, outlineNormal, uv0, uv1, instance, joints, weights)
+#define EOS_TRANSFORM(position, normal, tangent, uv0, uv1, instance)                                                   \
+    transformVertex(position, normal, tangent, uv0, uv1, instance, joints, weights)
+#else
+#define EOS_SKIN_INPUTS
+#define EOS_DEFORM(position, normal, tangent, outlineNormal, uv0, uv1, instance)                                       \
+    deformVertex(position, normal, tangent, outlineNormal, uv0, uv1, instance)
+#define EOS_TRANSFORM(position, normal, tangent, uv0, uv1, instance)                                                   \
+    transformVertex(position, normal, tangent, uv0, uv1, instance)
+#endif
+
 // Object-space vertex data after skinning and morphs. Every pass calls
 // deformVertex() before projecting so prepass, shadow and outline cannot drift
 // from the forward pass.
@@ -31,6 +50,40 @@ DeformedVertex deformVertex(
     out.uv1 = uv1;
     return out;
 }
+
+#if EOS_SKINNING
+// A joint matrix already contains the inverse bind pose and puts the joint in
+// scene space. The skinned model transform is therefore the identity; render
+// items keep their transform for static meshes only.
+DeformedVertex deformVertex(
+    float3 position,
+    float3 normal,
+    float4 tangent,
+    float3 outlineNormal,
+    float2 uv0,
+    float2 uv1,
+    uint instance,
+    uint4 joints,
+    float4 weights) {
+    const float weightSum = dot(weights, float4(1.0, 1.0, 1.0, 1.0));
+    if (weightSum > 1.0e-8)
+        weights /= weightSum;
+    const uint offset = objects[instance].skinOffset;
+    const float4x4 skin = jointMatrices[offset + joints.x] * weights.x +
+                          jointMatrices[offset + joints.y] * weights.y +
+                          jointMatrices[offset + joints.z] * weights.z +
+                          jointMatrices[offset + joints.w] * weights.w;
+
+    DeformedVertex out;
+    out.position = mul(skin, float4(position, 1.0)).xyz;
+    out.normal = mul(skin, float4(normal, 0.0)).xyz;
+    out.tangent = float4(mul(skin, float4(tangent.xyz, 0.0)).xyz, tangent.w);
+    out.outlineNormal = mul(skin, float4(outlineNormal, 0.0)).xyz;
+    out.uv0 = uv0;
+    out.uv1 = uv1;
+    return out;
+}
+#endif
 
 // Projection result without varyings attributes. Prepass and shadow consume
 // this directly; only actual entry-point outputs use StandardVaryings.
@@ -76,3 +129,28 @@ StandardVaryings transformVertex(
     out.spare1 = float4(0.0, 0.0, 0.0, 0.0);
     return out;
 }
+
+#if EOS_SKINNING
+StandardVaryings transformVertex(
+    float3 position,
+    float3 normal,
+    float4 tangent,
+    float2 uv0,
+    float2 uv1,
+    uint instance,
+    uint4 joints,
+    float4 weights) {
+    const ProjectedVertex projected = projectVertex(
+        deformVertex(position, normal, tangent, float3(0.0, 0.0, 0.0), uv0, uv1, instance, joints, weights), instance);
+    StandardVaryings out;
+    out.position = projected.position;
+    out.worldPosition = projected.worldPosition;
+    out.normal = projected.normal;
+    out.tangent = projected.tangent;
+    out.uv0 = projected.uv0;
+    out.uv1 = projected.uv1;
+    out.spare0 = float4(0.0, 0.0, 0.0, 0.0);
+    out.spare1 = float4(0.0, 0.0, 0.0, 0.0);
+    return out;
+}
+#endif

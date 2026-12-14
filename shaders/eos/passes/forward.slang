@@ -22,8 +22,9 @@ float4 forwardShade<T : IMaterial>(StandardVaryings input, bool isFrontFace) {
     [[vk::location(2)]] float4 tangent : TANGENT,
     [[vk::location(3)]] float2 uv0 : TEXCOORD0,
     [[vk::location(4)]] float2 uv1 : TEXCOORD1,
+    EOS_SKIN_INPUTS
     uint instance : SV_InstanceID) {
-    return transformVertex(position, normal, tangent, uv0, uv1, instance);
+    return EOS_TRANSFORM(position, normal, tangent, uv0, uv1, instance);
 }
 
 [shader("fragment")] float4 fsForward<T : IMaterial>(
@@ -38,8 +39,9 @@ float4 forwardShade<T : IMaterial>(StandardVaryings input, bool isFrontFace) {
     [[vk::location(2)]] float4 tangent : TANGENT,
     [[vk::location(3)]] float2 uv0 : TEXCOORD0,
     [[vk::location(4)]] float2 uv1 : TEXCOORD1,
+    EOS_SKIN_INPUTS
     uint instance : SV_InstanceID) {
-    return transformVertex(position, normal, tangent, uv0, uv1, instance);
+    return EOS_TRANSFORM(position, normal, tangent, uv0, uv1, instance);
 }
 
 [shader("fragment")] float4 fsOverlay<T : IMaterial>(
@@ -54,8 +56,9 @@ float4 forwardShade<T : IMaterial>(StandardVaryings input, bool isFrontFace) {
     [[vk::location(2)]] float4 tangent : TANGENT,
     [[vk::location(3)]] float2 uv0 : TEXCOORD0,
     [[vk::location(4)]] float2 uv1 : TEXCOORD1,
+    EOS_SKIN_INPUTS
     uint instance : SV_InstanceID) {
-    StandardVaryings out = transformVertex(position, normal, tangent, uv0, uv1, instance);
+    StandardVaryings out = EOS_TRANSFORM(position, normal, tangent, uv0, uv1, instance);
     // A bounded, depth-only nudge. Keeping the shading position unmodified
     // avoids changing view-dependent shading, and the cap prevents an authored
     // value from pushing the eyebrow through the skull or past the camera.

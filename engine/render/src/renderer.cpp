@@ -881,6 +881,8 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 
 	if (auto result = ensureObjectBuffer(1); !result)
 		return result;
+	if (auto result = ensureSkinBuffer(1); !result)
+		return result;
 
 	{
 		wgpu::SamplerDescriptor descriptor{};
@@ -1051,15 +1053,19 @@ Result<void> Renderer::createEngineLayouts() {
 		passLayout_ = device_.CreateBindGroupLayout(&descriptor);
 	}
 	{
-		wgpu::BindGroupLayoutEntry entry{};
-		entry.binding = 0;
-		entry.visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
-		entry.buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
-		entry.buffer.minBindingSize = sizeof(ObjectData);
+		wgpu::BindGroupLayoutEntry entries[2]{};
+		entries[0].binding = 0;
+		entries[0].visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
+		entries[0].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
+		entries[0].buffer.minBindingSize = sizeof(ObjectData);
+		entries[1].binding = 1;
+		entries[1].visibility = wgpu::ShaderStage::Vertex;
+		entries[1].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
+		entries[1].buffer.minBindingSize = sizeof(eos::math::Mat4f);
 		wgpu::BindGroupLayoutDescriptor descriptor{};
 		descriptor.label = "engine object layout";
-		descriptor.entryCount = 1;
-		descriptor.entries = &entry;
+		descriptor.entryCount = 2;
+		descriptor.entries = entries;
 		objectLayout_ = device_.CreateBindGroupLayout(&descriptor);
 	}
 	if (!viewLayout_ || !passLayout_ || !objectLayout_)
@@ -1321,20 +1327,50 @@ Result<void> Renderer::ensureObjectBuffer(uint32_t count) {
 	if (!objectBuffer_)
 		return makeError("failed to grow the object buffer", "eos.render");
 	objectCapacity_ = capacity;
+	rebuildObjectBindGroup();
+	// During startup the skin buffer is created after the object buffer; the
+	// bind group is completed by ensureSkinBuffer().
+	if (skinBuffer_ && !objectBindGroup_)
+		return makeError("failed to create object bind group", "eos.render");
+	return {};
+}
 
-	wgpu::BindGroupEntry entry{};
-	entry.binding = 0;
-	entry.buffer = objectBuffer_;
-	entry.size = wgpu::kWholeSize;
-	wgpu::BindGroupDescriptor bindGroupDescriptor{};
-	bindGroupDescriptor.label = "object bind group";
-	bindGroupDescriptor.layout = objectLayout_;
-	bindGroupDescriptor.entryCount = 1;
-	bindGroupDescriptor.entries = &entry;
-	objectBindGroup_ = device_.CreateBindGroup(&bindGroupDescriptor);
+Result<void> Renderer::ensureSkinBuffer(uint32_t count) {
+	const uint32_t required = std::max(1u, count);
+	if (required <= skinCapacity_ && skinBuffer_ && objectBindGroup_)
+		return {};
+
+	const uint32_t capacity = std::max(required, skinCapacity_ * 2);
+	wgpu::BufferDescriptor descriptor{};
+	descriptor.label = "skin palette";
+	descriptor.size = static_cast<uint64_t>(capacity) * sizeof(eos::math::Mat4f);
+	descriptor.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst;
+	skinBuffer_ = device_.CreateBuffer(&descriptor);
+	if (!skinBuffer_)
+		return makeError("failed to grow the skin palette buffer", "eos.render");
+	skinCapacity_ = capacity;
+	rebuildObjectBindGroup();
 	if (!objectBindGroup_)
 		return makeError("failed to create object bind group", "eos.render");
 	return {};
+}
+
+void Renderer::rebuildObjectBindGroup() {
+	if (!objectLayout_ || !objectBuffer_ || !skinBuffer_)
+		return;
+	wgpu::BindGroupEntry entries[2]{};
+	entries[0].binding = 0;
+	entries[0].buffer = objectBuffer_;
+	entries[0].size = wgpu::kWholeSize;
+	entries[1].binding = 1;
+	entries[1].buffer = skinBuffer_;
+	entries[1].size = wgpu::kWholeSize;
+	wgpu::BindGroupDescriptor descriptor{};
+	descriptor.label = "object bind group";
+	descriptor.layout = objectLayout_;
+	descriptor.entryCount = 2;
+	descriptor.entries = entries;
+	objectBindGroup_ = device_.CreateBindGroup(&descriptor);
 }
 
 Result<MeshHandle> Renderer::addMesh(std::span<const Vertex> vertices, std::span<const uint32_t> indices) {
@@ -2107,6 +2143,46 @@ Result<void> Renderer::destroyEdgeGroup(EdgeGroupHandle handle) {
 	edgeGroups_[index] = EdgeGroupDesc{.enabled = false};
 	++edgeGroupGenerations_[index];
 	freeEdgeGroups_.push_back(index);
+	return {};
+}
+
+Result<SkinHandle> Renderer::createSkin() {
+	if (!device_)
+		return makeError("renderer is not initialized", "eos.render");
+	uint32_t index = UINT32_MAX;
+	if (!freeSkins_.empty()) {
+		index = freeSkins_.back();
+		freeSkins_.pop_back();
+		++skinGenerations_[index];
+		skins_[index] = {};
+	} else {
+		index = static_cast<uint32_t>(skins_.size());
+		skins_.push_back({});
+		skinGenerations_.push_back(1);
+	}
+	return SkinHandle{index + 1, skinGenerations_[index]};
+}
+
+Result<void> Renderer::setSkinPalette(SkinHandle handle, std::span<const eos::math::Mat4f> palette) {
+	if (!device_)
+		return makeError("renderer is not initialized", "eos.render");
+	if (!handle || handle.index > skins_.size() || handle.generation != skinGenerations_[handle.index - 1])
+		return makeError("invalid skin handle", "eos.render");
+	if (palette.size() > 65535)
+		return makeError("skin palette has too many joints (limit 65535)", "eos.render");
+	skins_[handle.index - 1].palette.assign(palette.begin(), palette.end());
+	return {};
+}
+
+Result<void> Renderer::destroySkin(SkinHandle handle) {
+	if (!device_)
+		return makeError("renderer is not initialized", "eos.render");
+	if (!handle || handle.index > skins_.size() || handle.generation != skinGenerations_[handle.index - 1])
+		return makeError("invalid skin handle", "eos.render");
+	const uint32_t index = handle.index - 1;
+	skins_[index] = {};
+	++skinGenerations_[index];
+	freeSkins_.push_back(index);
 	return {};
 }
 
@@ -2974,15 +3050,39 @@ Result<void> Renderer::updateFrameData(const Scene& scene, const View& view, uin
 	}
 
 	objectData_.resize(renderItems_.size());
+	// Palette 0 is always the identity matrix. A missing or stale skin handle
+	// points here, so a skinned draw can never read an unrelated character.
+	skinData_.assign(1, eos::math::Mat4f::identity());
 	for (size_t index = 0; index < renderItems_.size(); ++index) {
 		const RenderItem& item = renderItems_[index];
 		ObjectData& object = objectData_[index];
-		object.model = item.transform;
-		object.normalMatrix = eos::math::normalMatrix4(item.transform);
+		const uint32_t skin = skinIndex(item.skin, skinGenerations_);
+		const bool meshSkinned =
+			item.mesh < meshes_.size() &&
+			(meshes_[item.mesh].featureMask & eos::material::featureBit(eos::material::Feature::Skinning)) != 0;
+		const bool skinned = meshSkinned && skin != 0 && !skins_[skin - 1].palette.empty();
+		// Joint palettes already contain the full scene transform, matching the
+		// glTF rule that a skinned node's own transform is ignored.
+		object.model = skinned ? eos::math::Mat4f::identity() : item.transform;
+		object.normalMatrix = skinned ? eos::math::Mat4f::identity() : eos::math::normalMatrix4(item.transform);
 		object.id = item.objectId;
 		object.edgeGroup = edgeGroupIndex(item.edgeGroup, edgeGroupGenerations_);
-		object.characterIndex = 0;
-		object.skinOffset = 0;
+		if (skinned) {
+			object.characterIndex = skin;
+			object.skinOffset = static_cast<uint32_t>(skinData_.size());
+			const std::span<const eos::math::Mat4f> palette = skins_[skin - 1].palette;
+			skinData_.insert(skinData_.end(), palette.begin(), palette.end());
+		} else {
+			object.characterIndex = 0;
+			object.skinOffset = 0;
+		}
+	}
+	if (auto result = ensureSkinBuffer(static_cast<uint32_t>(skinData_.size())); !result)
+		return result;
+	if (!skinData_.empty()) {
+		if (auto result = upload_.write(skinBuffer_, 0, skinData_.data(), skinData_.size() * sizeof(eos::math::Mat4f));
+			!result)
+			return result;
 	}
 	if (!objectData_.empty()) {
 		if (auto result = upload_.write(objectBuffer_, 0, objectData_.data(), objectData_.size() * sizeof(ObjectData));
@@ -3856,6 +3956,12 @@ void Renderer::shutdown() {
 	edgeGroupData_.clear();
 	edgeBindGroup_ = {};
 	edgeMaskBindGroup_ = {};
+	skins_.clear();
+	skinGenerations_.clear();
+	freeSkins_.clear();
+	skinData_.clear();
+	skinBuffer_ = {};
+	skinCapacity_ = 0;
 	edgeGroupLayout_ = {};
 	edgeMaskGroupLayout_ = {};
 	edgePipelineLayout_ = {};

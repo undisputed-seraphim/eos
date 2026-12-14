@@ -561,6 +561,10 @@ def parameter_type(type_info: dict) -> str:
         scalar = type_info.get("elementType", {}).get("scalarType")
         if scalar in ("float16", "float32", "float64") and count in (2, 3, 4):
             return f"vec{count}"
+        if scalar in ("int8", "int16", "int32") and count in (2, 3, 4):
+            return f"ivec{count}"
+        if scalar in ("uint8", "uint16", "uint32") and count in (2, 3, 4):
+            return f"uvec{count}"
     return "unknown"
 
 

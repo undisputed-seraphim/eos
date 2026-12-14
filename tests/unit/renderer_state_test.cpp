@@ -107,6 +107,18 @@ BOOST_AUTO_TEST_CASE(stale_edge_group_handles_resolve_to_no_edges) {
 	BOOST_CHECK_EQUAL(eos::render::edgeGroupIndex(outOfRange, generations), 0u);
 }
 
+BOOST_AUTO_TEST_CASE(stale_skin_handles_resolve_to_the_identity_palette) {
+	const std::vector<uint32_t> generations = {2, 4};
+	const eos::render::SkinHandle stale{1, 1};
+	const eos::render::SkinHandle live{2, 4};
+	const eos::render::SkinHandle none{};
+	const eos::render::SkinHandle outOfRange{3, 1};
+	BOOST_CHECK_EQUAL(eos::render::skinIndex(stale, generations), 0u);
+	BOOST_CHECK_EQUAL(eos::render::skinIndex(live, generations), 2u);
+	BOOST_CHECK_EQUAL(eos::render::skinIndex(none, generations), 0u);
+	BOOST_CHECK_EQUAL(eos::render::skinIndex(outOfRange, generations), 0u);
+}
+
 BOOST_AUTO_TEST_CASE(material_specializations_follow_the_resolved_parameter_block) {
 	eos::material::MaterialDesc description;
 	eos::material::ParameterDesc alphaCutoff;

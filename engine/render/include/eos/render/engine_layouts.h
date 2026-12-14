@@ -49,14 +49,23 @@ inline constexpr std::array<eos::material::LayoutBinding, 1> kEngineGroup1Bindin
 	},
 }};
 
-// Engine-owned group 3: one ObjectData entry per instance.
-inline constexpr std::array<eos::material::LayoutBinding, 1> kEngineGroup3Bindings{{
+// Engine-owned group 3: one ObjectData entry per instance plus the joint
+// palette read by skinning vertex variants. Static variants may omit binding 1;
+// the runtime still binds an identity palette at offset 0.
+inline constexpr std::array<eos::material::LayoutBinding, 2> kEngineGroup3Bindings{{
 	{
 		.binding = 0,
 		.kind = eos::material::BindingKind::StorageBuffer,
 		.visibility = kVertexFragmentStage,
 		.readOnly = true,
 		.minBindingSize = 144,
+	},
+	{
+		.binding = 1,
+		.kind = eos::material::BindingKind::StorageBuffer,
+		.visibility = static_cast<uint32_t>(wgpu::ShaderStage::Vertex),
+		.readOnly = true,
+		.minBindingSize = 64,
 	},
 }};
 

@@ -129,6 +129,14 @@ BOOST_AUTO_TEST_CASE(load_seed_san) {
 	BOOST_CHECK_EQUAL(asset->meshes.size(), 21u);
 	BOOST_CHECK_EQUAL(asset->materials.size(), 17u);
 	BOOST_CHECK_EQUAL(asset->nodes.size(), 21u);
+	BOOST_CHECK_EQUAL(asset->nodeHierarchy.size(), 147u);
+	BOOST_REQUIRE_EQUAL(asset->skins.size(), 5u);
+	BOOST_CHECK_EQUAL(asset->skins[0].joints.size(), 23u);
+	BOOST_CHECK_EQUAL(asset->skins[0].inverseBindMatrices.size(), 23u);
+	BOOST_REQUIRE(!asset->meshes.empty());
+	BOOST_CHECK_EQUAL(asset->meshes[0].joints.size(), asset->meshes[0].positions.size());
+	BOOST_CHECK_EQUAL(asset->meshes[0].weights.size(), asset->meshes[0].positions.size());
+	BOOST_CHECK(asset->nodes[0].skin != UINT32_MAX);
 	BOOST_CHECK(!asset->textures.empty());
 	BOOST_CHECK(asset->bounds.valid());
 }
@@ -185,6 +193,121 @@ BOOST_AUTO_TEST_CASE(loads_custom_vertex_attributes) {
 	BOOST_CHECK_CLOSE(mesh.tangents[0].x, 1.0f, 0.001f);
 	BOOST_CHECK_SMALL(mesh.tangents[0].y, 1.0e-4f);
 	BOOST_CHECK_SMALL(mesh.tangents[0].z, 1.0e-4f);
+}
+
+BOOST_AUTO_TEST_CASE(loads_skins_joints_and_inverse_bind_matrices) {
+	const std::filesystem::path directory = std::filesystem::temp_directory_path();
+	const std::filesystem::path binPath = directory / "eos_skinned.bin";
+	const std::filesystem::path gltfPath = directory / "eos_skinned.gltf";
+
+	std::vector<uint8_t> binary;
+	const auto append = [&](const void* data, size_t bytes) {
+		const size_t offset = binary.size();
+		const auto* bytesData = static_cast<const uint8_t*>(data);
+		binary.insert(binary.end(), bytesData, bytesData + bytes);
+		return offset;
+	};
+	const auto align4 = [&]() { binary.resize((binary.size() + 3) & ~size_t{3}); };
+
+	const float positions[9] = {-0.5f, -0.5f, 0.0f, 0.5f, -0.5f, 0.0f, 0.0f, 0.5f, 0.0f};
+	const float normals[9] = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f};
+	const float uvs[6] = {0.0f, 1.0f, 1.0f, 1.0f, 0.5f, 0.0f};
+	const uint16_t joints[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+	const float weights[12] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f};
+	const uint16_t indices[3] = {0, 1, 2};
+	const float identity[16] = {
+		1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+
+	const size_t positionOffset = append(positions, sizeof(positions));
+	align4();
+	const size_t normalOffset = append(normals, sizeof(normals));
+	align4();
+	const size_t uvOffset = append(uvs, sizeof(uvs));
+	align4();
+	const size_t jointOffset = append(joints, sizeof(joints));
+	align4();
+	const size_t weightOffset = append(weights, sizeof(weights));
+	align4();
+	const size_t indexOffset = append(indices, sizeof(indices));
+	align4();
+	const size_t inverseBindOffset = append(identity, sizeof(identity));
+	align4();
+
+	{
+		std::ofstream file(binPath, std::ios::binary);
+		file.write(reinterpret_cast<const char*>(binary.data()), static_cast<std::streamsize>(binary.size()));
+	}
+	{
+		const std::string json = R"json({
+  "asset": {"version": "2.0"},
+  "buffers": [{"uri": "eos_skinned.bin", "byteLength": )json" +
+								 std::to_string(binary.size()) + R"json(}],
+  "bufferViews": [
+    {"buffer": 0, "byteOffset": )json" +
+								 std::to_string(positionOffset) + R"json(, "byteLength": 36},
+    {"buffer": 0, "byteOffset": )json" +
+								 std::to_string(normalOffset) + R"json(, "byteLength": 36},
+    {"buffer": 0, "byteOffset": )json" +
+								 std::to_string(uvOffset) + R"json(, "byteLength": 24},
+    {"buffer": 0, "byteOffset": )json" +
+								 std::to_string(jointOffset) + R"json(, "byteLength": 24},
+    {"buffer": 0, "byteOffset": )json" +
+								 std::to_string(weightOffset) + R"json(, "byteLength": 48},
+    {"buffer": 0, "byteOffset": )json" +
+								 std::to_string(indexOffset) + R"json(, "byteLength": 6},
+    {"buffer": 0, "byteOffset": )json" +
+								 std::to_string(inverseBindOffset) + R"json(, "byteLength": 64}
+  ],
+  "accessors": [
+    {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+    {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
+    {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2"},
+    {"bufferView": 3, "componentType": 5123, "count": 3, "type": "VEC4"},
+    {"bufferView": 4, "componentType": 5126, "count": 3, "type": "VEC4"},
+    {"bufferView": 5, "componentType": 5123, "count": 3, "type": "SCALAR"},
+    {"bufferView": 6, "componentType": 5126, "count": 1, "type": "MAT4"}
+  ],
+  "meshes": [{"primitives": [{
+    "attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "JOINTS_0": 3, "WEIGHTS_0": 4},
+    "indices": 5
+  }]}],
+  "skins": [{"joints": [0], "inverseBindMatrices": 6}],
+  "nodes": [
+    {"name": "joint", "translation": [0.0, 1.0, 0.0]},
+    {"name": "skin", "mesh": 0, "skin": 0}
+  ],
+  "scenes": [{"nodes": [0, 1]}],
+  "scene": 0
+})json";
+		std::ofstream file(gltfPath, std::ios::binary);
+		file << json;
+	}
+
+	auto asset = eos::assets::loadGltf(gltfPath.string());
+	BOOST_REQUIRE(asset);
+	BOOST_REQUIRE_EQUAL(asset->nodeHierarchy.size(), 2u);
+	BOOST_CHECK_EQUAL(asset->nodeHierarchy[0].name, "joint");
+	BOOST_CHECK_CLOSE(asset->nodeHierarchy[0].world(3, 1), 1.0f, 0.001f);
+	BOOST_REQUIRE_EQUAL(asset->skins.size(), 1u);
+	BOOST_REQUIRE_EQUAL(asset->skins[0].joints.size(), 1u);
+	BOOST_CHECK_EQUAL(asset->skins[0].joints[0], 0u);
+	BOOST_REQUIRE_EQUAL(asset->skins[0].inverseBindMatrices.size(), 1u);
+	BOOST_CHECK_CLOSE(asset->skins[0].inverseBindMatrices[0](0, 0), 1.0f, 0.001f);
+
+	BOOST_REQUIRE_EQUAL(asset->meshes.size(), 1u);
+	const eos::assets::Mesh& mesh = asset->meshes[0];
+	BOOST_REQUIRE_EQUAL(mesh.joints.size(), 3u);
+	BOOST_REQUIRE_EQUAL(mesh.weights.size(), 3u);
+	BOOST_CHECK_EQUAL(mesh.joints[0][0], 0u);
+	BOOST_CHECK_EQUAL(mesh.weights[0][0], 65535u);
+	BOOST_CHECK_EQUAL(mesh.weights[0][1], 0u);
+
+	BOOST_REQUIRE_EQUAL(asset->nodes.size(), 1u);
+	BOOST_CHECK_EQUAL(asset->nodes[0].skin, 0u);
+	BOOST_CHECK((asset->nodes[0].transform.data == eos::math::Mat4f::identity().data));
+
+	std::filesystem::remove(gltfPath);
+	std::filesystem::remove(binPath);
 }
 
 BOOST_AUTO_TEST_CASE(rejects_malformed_gltf) {

@@ -334,6 +334,13 @@ public:
 	Result<void> configureEdgeGroup(EdgeGroupHandle handle, const EdgeGroupDesc& desc);
 	Result<void> destroyEdgeGroup(EdgeGroupHandle handle);
 
+	// Allocates a per-instance joint palette. Palette 0 is the identity matrix
+	// used by unskinned draws; setSkinPalette replaces one skin's matrices,
+	// which are uploaded once per frame from the prepared render list.
+	Result<SkinHandle> createSkin();
+	Result<void> setSkinPalette(SkinHandle handle, std::span<const eos::math::Mat4f> palette);
+	Result<void> destroySkin(SkinHandle handle);
+
 	// The forward depth-stencil format chosen for this device.
 	[[nodiscard]] wgpu::TextureFormat depthStencilFormat() const noexcept { return depthStencilFormat_; }
 	[[nodiscard]] bool uses32BitDepth() const noexcept {
@@ -390,6 +397,10 @@ private:
 	struct SamplerResource {
 		std::string name;
 		wgpu::Sampler sampler;
+	};
+
+	struct SkinResource {
+		std::vector<eos::math::Mat4f> palette;
 	};
 
 	struct MaterialInstance {
@@ -548,6 +559,8 @@ private:
 	rebuildDefinition(const MaterialDefinition& definition, const eos::material::MaterialDesc& description);
 	Result<void> ensureHdrBindGroup(const wgpu::TextureView& view);
 	Result<void> ensureObjectBuffer(uint32_t count);
+	Result<void> ensureSkinBuffer(uint32_t count);
+	void rebuildObjectBindGroup();
 	Result<void> ensureDefaultVertexBuffer(uint32_t vertexCount);
 	void bindVertexStreams(
 		wgpu::RenderPassEncoder& pass,
@@ -637,11 +650,17 @@ private:
 
 	wgpu::Buffer viewBuffer_;
 	wgpu::Buffer objectBuffer_;
+	wgpu::Buffer skinBuffer_;
 	wgpu::Buffer outputBuffer_;
 	wgpu::Buffer edgeParamsBuffer_;
 	wgpu::Buffer edgeGroupBuffer_;
 	uint32_t edgeGroupCapacity_ = 0;
 	std::vector<EdgeGroupParams> edgeGroupData_;
+	std::vector<SkinResource> skins_;
+	std::vector<uint32_t> skinGenerations_;
+	std::vector<uint32_t> freeSkins_;
+	std::vector<eos::math::Mat4f> skinData_;
+	uint32_t skinCapacity_ = 0;
 	wgpu::Buffer passParamsBuffer_;
 	wgpu::BindGroup passParamsBindGroup_;
 	uint32_t passParamsStride_ = 0;
