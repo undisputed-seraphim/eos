@@ -2941,11 +2941,6 @@ Result<void> Renderer::render(
 		return makeError("render target is null", "eos.render");
 	if (width == 0 || height == 0)
 		return makeError("render target has zero size", "eos.render");
-	if (meshes_.empty())
-		return makeError("no meshes were added", "eos.render");
-	if (materials_.empty())
-		return makeError("no materials were added", "eos.render");
-
 	stats_.reset();
 	skinBoundsCache_.advanceFrame();
 	if (auto result = prepareScene(scene, targetFormat, false); !result)
@@ -2959,8 +2954,6 @@ Result<void> Renderer::render(
 		return makeError("edge pipeline is not ready", "eos.render");
 	sortRenderItems(preparedItems_, sceneExtractor_.camera());
 	buildBatches(sceneExtractor_.camera());
-	if (forwardDraws_.empty())
-		return makeError("no drawable render items", "eos.render");
 	if (auto result = updateFrameData(view, width, height); !result)
 		return result;
 	if (!objectBindGroup_)

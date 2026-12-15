@@ -82,6 +82,11 @@ bool decode(const std::vector<uint8_t>& png, std::vector<uint8_t>& pixels) {
 	return true;
 }
 
+bool isClearBackground(const Pixel& pixel) {
+	return pixel.r >= 23 && pixel.r <= 27 && pixel.g >= 23 && pixel.g <= 27 && pixel.b >= 27 && pixel.b <= 31 &&
+		   pixel.a == 255;
+}
+
 eos::Result<eos::render::MeshHandle> makeSkinnedQuad(
 	eos::render::Renderer& renderer,
 	const eos::samples::MeshData& quad,
@@ -208,6 +213,22 @@ std::string withoutSkinningVariants() {
 	return boost::json::serialize(document);
 }
 
+std::string withForwardCull(std::string_view cull) {
+	boost::json::value document = boost::json::parse(eos::generated::kFeatureVariantsMaterialJson());
+	boost::json::object& material = document.as_object()["materials"].as_array()[0].as_object();
+	bool found = false;
+	for (boost::json::value& passValue : material["passes"].as_array()) {
+		boost::json::object& pass = passValue.as_object();
+		if (pass.at("kind").as_string() != "forward")
+			continue;
+		pass["renderState"].as_object()["cull"] = cull;
+		found = true;
+	}
+	if (!found)
+		return {};
+	return boost::json::serialize(document);
+}
+
 bool everySkinningVariantReadsTheJointPalette() {
 	const boost::json::value document = boost::json::parse(eos::generated::kFeatureVariantsMaterialJson());
 	const boost::json::object& material = document.as_object().at("materials").as_array()[0].as_object();
@@ -269,6 +290,58 @@ int main() {
 		return 1;
 	}
 
+	// An empty scene must clear and present without requiring any meshes,
+	// materials or drawable items. This also completes the engine-owned output
+	// and edge pipelines before the pending-pipeline test below.
+	{
+		eos::world::Scene emptyScene;
+		eos::render::View emptyView;
+		emptyView.outputTransform = 0;
+		if (auto result = renderer.prepare(emptyScene, kColorFormat); !result) {
+			std::fprintf(stderr, "empty scene prepare failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer)) {
+			std::fprintf(stderr, "empty scene pipelines did not become ready\n");
+			return 1;
+		}
+		if (auto result = renderer.render(emptyScene, emptyView, view, kColorFormat, kWidth, kHeight); !result) {
+			std::fprintf(stderr, "empty scene render failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (renderer.stats().forwardDraws != 0 || renderer.stats().prepassInstances != 0 ||
+			renderer.stats().shadowInstances != 0) {
+			std::fprintf(
+				stderr,
+				"empty scene drew geometry: forward=%u prepass=%u shadow=%u\n",
+				renderer.stats().forwardDraws,
+				renderer.stats().prepassInstances,
+				renderer.stats().shadowInstances);
+			return 1;
+		}
+		std::vector<uint8_t> emptyPng;
+		std::vector<uint8_t> emptyPixels;
+		if (!capture(context, target, emptyPng) || !decode(emptyPng, emptyPixels)) {
+			std::fprintf(stderr, "empty scene readback failed\n");
+			return 1;
+		}
+		const Pixel center = sample(emptyPixels, kWidth, kHeight, 128, 128);
+		if (!isClearBackground(center)) {
+			std::fprintf(
+				stderr,
+				"empty scene did not clear to the background: (%u,%u,%u,%u)\n",
+				center.r,
+				center.g,
+				center.b,
+				center.a);
+			return 1;
+		}
+		if (context.errorCount() != 0) {
+			std::fprintf(stderr, "empty scene reported %u WebGPU error(s)\n", context.errorCount());
+			return 1;
+		}
+	}
+
 	const eos::samples::MeshData quad = eos::samples::makeQuadMesh();
 	auto staticMesh = eos::samples::addSampleMesh(renderer, quad);
 	if (!staticMesh) {
@@ -298,6 +371,41 @@ int main() {
 	if (auto result = renderer.prepare(scene, kColorFormat); !result) {
 		std::fprintf(stderr, "prepare failed: %s\n", result.error().message.c_str());
 		return 1;
+	}
+	// Rendering before the async material pipelines complete must succeed and
+	// skip the pending draws rather than issuing them or failing.
+	if (auto result = renderer.render(scene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+		std::fprintf(stderr, "pending-pipeline render failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
+	if (renderer.stats().forwardDraws != 0 || renderer.stats().prepassDraws != 0 ||
+		renderer.stats().shadowDraws != 0) {
+		std::fprintf(
+			stderr,
+			"pending pipelines still drew: forward=%u prepass=%u shadow=%u\n",
+			renderer.stats().forwardDraws,
+			renderer.stats().prepassDraws,
+			renderer.stats().shadowDraws);
+		return 1;
+	}
+	{
+		std::vector<uint8_t> pendingPng;
+		std::vector<uint8_t> pendingPixels;
+		if (!capture(context, target, pendingPng) || !decode(pendingPng, pendingPixels)) {
+			std::fprintf(stderr, "pending-pipeline readback failed\n");
+			return 1;
+		}
+		const Pixel center = sample(pendingPixels, kWidth, kHeight, 128, 128);
+		if (!isClearBackground(center)) {
+			std::fprintf(
+				stderr,
+				"pending pipeline draw left pixels: (%u,%u,%u,%u)\n",
+				center.r,
+				center.g,
+				center.b,
+				center.a);
+			return 1;
+		}
 	}
 	if (!waitUntilReady(context, renderer)) {
 		std::fprintf(stderr, "pipelines did not become ready\n");
@@ -1348,6 +1456,77 @@ int main() {
 		// Red has queue 3005 and draws after blue at 2995, so it is on top.
 		if (centre.r < 180 || centre.b > 80) {
 			std::fprintf(stderr, "queue offset order was not applied: (%u,%u,%u)\n", centre.r, centre.g, centre.b);
+			return 1;
+		}
+	}
+
+	// A successful reload with a pipeline-affecting state change must discard
+	// the old cached pipelines. The replacement pipelines are pending until
+	// polled; rendering in that window skips draws, and the next completed frame
+	// uses the new front-face cull (leaving only the clear background).
+	{
+		if (auto result = renderer.prepare(scene, kColorFormat); !result) {
+			std::fprintf(stderr, "reload scene prepare failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer)) {
+			std::fprintf(stderr, "reload scene did not become ready before reload\n");
+			return 1;
+		}
+		const std::string culled = withForwardCull("front");
+		if (culled.empty()) {
+			std::fprintf(stderr, "could not construct cull-front material pack\n");
+			return 1;
+		}
+		if (auto result = renderer.reloadMaterialPack(culled); !result) {
+			std::fprintf(stderr, "cull-front reload failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (renderer.ready(kColorFormat)) {
+			std::fprintf(stderr, "reload left old pipelines marked ready\n");
+			return 1;
+		}
+		if (auto result = renderer.render(scene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+			std::fprintf(stderr, "render during reload invalidation failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (renderer.stats().forwardDraws != 0 || renderer.stats().prepassDraws != 0 ||
+			renderer.stats().shadowDraws != 0) {
+			std::fprintf(
+				stderr,
+				"reloaded pending pipelines still drew: forward=%u prepass=%u shadow=%u\n",
+				renderer.stats().forwardDraws,
+				renderer.stats().prepassDraws,
+				renderer.stats().shadowDraws);
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer)) {
+			std::fprintf(stderr, "reloaded pipelines did not become ready\n");
+			return 1;
+		}
+		if (auto result = renderer.render(scene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+			std::fprintf(stderr, "post-reload render failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (renderer.stats().forwardDraws == 0) {
+			std::fprintf(stderr, "reloaded material did not draw after invalidation\n");
+			return 1;
+		}
+		std::vector<uint8_t> reloadPng;
+		std::vector<uint8_t> reloadPixels;
+		if (!capture(context, target, reloadPng) || !decode(reloadPng, reloadPixels)) {
+			std::fprintf(stderr, "reload invalidation readback failed\n");
+			return 1;
+		}
+		const Pixel center = sample(reloadPixels, kWidth, kHeight, 128, 128);
+		if (!isClearBackground(center)) {
+			std::fprintf(
+				stderr,
+				"reloaded cull-front pipeline did not take effect: (%u,%u,%u,%u)\n",
+				center.r,
+				center.g,
+				center.b,
+				center.a);
 			return 1;
 		}
 	}
