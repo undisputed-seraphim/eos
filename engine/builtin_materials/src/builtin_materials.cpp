@@ -1,5 +1,7 @@
 #include "eos/builtin_materials/materials.h"
 
+#include "lit_bloom_down_material.h"
+#include "lit_bloom_up_material.h"
 #include "lit_edge_mask_material.h"
 #include "lit_edges_material.h"
 #include "lit_eyebrow_material.h"
@@ -34,6 +36,8 @@ const MaterialAssets& materialAssets() {
 		eos::generated::kLitShadowMaterialJson(),
 		eos::generated::kLitEdgesMaterialJson(),
 		eos::generated::kLitEdgeMaskMaterialJson(),
+		eos::generated::kLitBloomDownMaterialJson(),
+		eos::generated::kLitBloomUpMaterialJson(),
 	};
 	return assets;
 }

@@ -18,6 +18,8 @@ struct MaterialAssets {
 	std::string_view shadowJson;
 	std::string_view edgeJson;
 	std::string_view edgeMaskJson;
+	std::string_view bloomDownJson;
+	std::string_view bloomUpJson;
 };
 
 [[nodiscard]] const MaterialAssets& materialAssets();

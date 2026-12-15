@@ -32,6 +32,10 @@ struct PassResources {
 	wgpu::RenderPipeline edgeMaskPipeline;
 	wgpu::RenderPipeline edgePipeline;
 	wgpu::RenderPipeline outputPipeline;
+	wgpu::RenderPipeline bloomDownPipeline;
+	wgpu::RenderPipeline bloomUpPipeline;
+	std::span<const wgpu::BindGroup> bloomDownBindGroups;
+	std::span<const wgpu::BindGroup> bloomUpBindGroups;
 	eos::gpu::FrameStats* stats = nullptr;
 
 	using DrawBatchesFn = void (*)(
@@ -116,6 +120,32 @@ public:
 
 private:
 	void record(PassResources& resources, PassContext& context, FrameTextureHandle target);
+};
+
+class BloomDownPass {
+public:
+	void addToFrameGraph(
+		FrameGraph& graph,
+		PassResources& resources,
+		uint32_t index,
+		FrameTextureHandle source,
+		FrameTextureHandle target);
+
+private:
+	void record(PassResources& resources, PassContext& context, uint32_t index, FrameTextureHandle target);
+};
+
+class BloomUpPass {
+public:
+	void addToFrameGraph(
+		FrameGraph& graph,
+		PassResources& resources,
+		uint32_t index,
+		FrameTextureHandle source,
+		FrameTextureHandle target);
+
+private:
+	void record(PassResources& resources, PassContext& context, uint32_t index, FrameTextureHandle target);
 };
 
 class OutputPass {

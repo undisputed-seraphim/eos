@@ -76,6 +76,19 @@ BOOST_AUTO_TEST_CASE(depth_stencil_path_names_match_selection) {
 	BOOST_CHECK_EQUAL(eos::render::forwardDepthStencilPathName(caps), "depth24plus-stencil8-fallback");
 }
 
+BOOST_AUTO_TEST_CASE(bloom_level_count_caps_the_downsample_chain) {
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(256, 256), 5u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(512, 512), 5u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(128, 128), 5u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(64, 64), 5u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(8, 8), 3u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(2, 2), 1u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(1, 1), 0u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(256, 1), 0u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(256, 8), 3u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(1920, 1080), 5u);
+}
+
 BOOST_AUTO_TEST_CASE(feature_mask_resolution_keeps_required_bits) {
 	using eos::material::Feature;
 	using eos::material::featureBit;

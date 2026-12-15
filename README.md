@@ -13,6 +13,17 @@ The repository currently covers the foundation and core-renderer milestones:
 GPU context/surface, frame graph, material compiler and runtime, glTF loading,
 and a native/Chrome image-test harness.
 
+Committed guides:
+
+- [`docs/material-authoring.md`](docs/material-authoring.md): material packs,
+  attributes, bindings, pass state, variants and hot reload.
+- [`docs/shading-models.md`](docs/shading-models.md): `IShadingModel` and
+  `IMaterial` reference, built-in PBCel/MToon/Unlit models.
+- [`docs/frame-graph-passes.md`](docs/frame-graph-passes.md): frame-graph rules,
+  pass order, MSAA/prepass/bloom resources and pipeline identity.
+- [`docs/device-checklist.md`](docs/device-checklist.md): Android/iOS/Safari and
+  Firefox M3 verification checklist.
+
 ## Dependencies
 
 Build:
@@ -74,6 +85,14 @@ configurations, and runs the native, Chrome and Slang tests. The main presets ar
 cmake --preset linux-debug
 cmake --build --preset linux-debug
 ctest --preset linux-debug
+```
+
+Release WASM artifacts are size-checked in CI:
+
+```sh
+cmake --preset wasm-release
+cmake --build --preset wasm-release
+python3 scripts/check-wasm-size.py --build-dir build/wasm-release
 ```
 
 ## Samples and shaders

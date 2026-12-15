@@ -29,6 +29,7 @@ function parseArgs() {
     edges: false,
     eyebrow: false,
     deform: false,
+    bloom: false,
   };
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; ++i) {
@@ -51,6 +52,7 @@ function parseArgs() {
     else if (argv[i] === '--edges') args.edges = true;
     else if (argv[i] === '--eyebrow') args.eyebrow = true;
     else if (argv[i] === '--deform') args.deform = true;
+    else if (argv[i] === '--bloom') args.bloom = true;
     else if (argv[i] === '--update-golden') args.updateGolden = true;
     else throw new Error(`unknown argument: ${argv[i]}`);
   }
@@ -59,7 +61,7 @@ function parseArgs() {
       'usage: run_lit_cube.mjs --app FILE --root DIR --imgdiff FILE --golden FILE ' +
         '[--variant N] [--gain F] [--tonemap N] [--multi-material] ' +
         '[--multi-definition] [--mtoon] [--shadows] [--shadows-low] [--outline-world] ' +
-        '[--outline-screen] [--outline-lit] [--edges] [--eyebrow] [--deform] [--update-golden]'
+        '[--outline-screen] [--outline-lit] [--edges] [--eyebrow] [--deform] [--bloom] [--update-golden]'
     );
   }
   return args;
@@ -106,6 +108,7 @@ async function main() {
     if (args.edges) query.set('edges', '1');
     if (args.eyebrow) query.set('eyebrow', '1');
     if (args.deform) query.set('deform', '1');
+    if (args.bloom) query.set('bloom', '1');
     await page.goto(`http://127.0.0.1:${port}/${relative}?${query.toString()}`);
     await page.waitForFunction(() => window.eosCaptureDone === true, null, {
       timeout: 120000,

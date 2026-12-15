@@ -73,6 +73,26 @@ eos_add_shader_pack(lit_edge_mask
 list(APPEND _builtin_include_dirs "${EOS_SHADER_lit_edge_mask_OUT_DIR}")
 list(APPEND _builtin_pack_targets eos_shader_pack_lit_edge_mask)
 
+eos_add_shader_pack(lit_bloom_down
+  SOURCE "${CMAKE_SOURCE_DIR}/shaders/eos/bloom_down.slang"
+  VARIANTS 1
+  LEGACY_PASS_SPEC
+  PASS_NAME bloom_down
+  PASS_KIND custom
+  INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
+list(APPEND _builtin_include_dirs "${EOS_SHADER_lit_bloom_down_OUT_DIR}")
+list(APPEND _builtin_pack_targets eos_shader_pack_lit_bloom_down)
+
+eos_add_shader_pack(lit_bloom_up
+  SOURCE "${CMAKE_SOURCE_DIR}/shaders/eos/bloom_up.slang"
+  VARIANTS 1
+  LEGACY_PASS_SPEC
+  PASS_NAME bloom_up
+  PASS_KIND custom
+  INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
+list(APPEND _builtin_include_dirs "${EOS_SHADER_lit_bloom_up_OUT_DIR}")
+list(APPEND _builtin_pack_targets eos_shader_pack_lit_bloom_up)
+
 add_library(eos_builtin_materials STATIC
   src/builtin_materials.cpp)
 

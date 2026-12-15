@@ -129,6 +129,14 @@ jobs:
           cmake --preset wasm-debug
           cmake --build --preset wasm-debug
 
+      - name: Build wasm (release)
+        run: |
+          cmake --preset wasm-release
+          cmake --build --preset wasm-release
+
+      - name: Check wasm size budget
+        run: python3 scripts/check-wasm-size.py --build-dir build/wasm-release
+
       - name: Build native (debug)
         run: |
           cmake --preset linux-debug \

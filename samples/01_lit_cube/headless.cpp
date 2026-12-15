@@ -46,6 +46,7 @@ struct Options {
 	bool eyebrow = false;
 	bool eyebrowDeepOccluder = false;
 	bool measureOutline = false;
+	bool bloom = false;
 	float illuminance = 100000.0f;
 	float ambientFraction = 0.05f;
 	std::string reloadMaterialPath;
@@ -111,6 +112,8 @@ bool parseArgs(int argc, char** argv, Options& options) {
 			options.eyebrowDeepOccluder = true;
 		} else if (arg == "--measure-outline") {
 			options.measureOutline = true;
+		} else if (arg == "--bloom") {
+			options.bloom = true;
 		} else if (arg == "--illuminance" && i + 1 < argc) {
 			double value = 0.0;
 			if (!parseF64(argv[++i], value) || value < 0.0)
@@ -223,7 +226,7 @@ int main(int argc, char** argv) {
 			"[--shadows-low] [--outline-world] [--outline-screen] [--outline-lit] [--blend-outline] [--deform] "
 			"[--edges] "
 			"[--eyebrow] "
-			"[--eyebrow-deep-occluder] [--measure-outline] "
+			"[--eyebrow-deep-occluder] [--measure-outline] [--bloom] "
 			"[--illuminance F] [--ambient-fraction F] [--reload-material-path FILE]\n");
 		return 2;
 	}
@@ -639,6 +642,7 @@ int main(int argc, char** argv) {
 
 	eos::render::View renderView;
 	renderView.outputTransform = options.tonemap;
+	renderView.bloom.enabled = options.bloom;
 
 	if (!options.reloadMaterialPath.empty()) {
 		if (auto result = renderer.reloadMaterialPackFromFile(options.reloadMaterialPath); !result) {
@@ -665,7 +669,8 @@ int main(int argc, char** argv) {
 	}
 	if (options.multiMaterial) {
 		const eos::gpu::FrameStats& stats = renderer.stats();
-		if (stats.draws != 5 || stats.instances != 8) {
+		// No edge groups are enabled, so the prepass is culled.
+		if (stats.draws != 3 || stats.instances != 4 || stats.prepassDraws != 0) {
 			std::fprintf(
 				stderr, "multi-material stats mismatch: draws=%u instances=%u\n", stats.draws, stats.instances);
 			return 1;
@@ -673,7 +678,7 @@ int main(int argc, char** argv) {
 	}
 	if (options.multiDefinition) {
 		const eos::gpu::FrameStats& stats = renderer.stats();
-		if (stats.draws != 5 || stats.instances != 4) {
+		if (stats.draws != 3 || stats.instances != 2 || stats.prepassDraws != 0) {
 			std::fprintf(
 				stderr, "multi-definition stats mismatch: draws=%u instances=%u\n", stats.draws, stats.instances);
 			return 1;
@@ -681,7 +686,7 @@ int main(int argc, char** argv) {
 	}
 	if (options.mtoonCards) {
 		const eos::gpu::FrameStats& stats = renderer.stats();
-		if (stats.prepassDraws != 9 || stats.forwardDraws != 9) {
+		if (stats.prepassDraws != 0 || stats.forwardDraws != 9) {
 			std::fprintf(
 				stderr, "MToon card stats mismatch: prepass=%u forward=%u\n", stats.prepassDraws, stats.forwardDraws);
 			return 1;

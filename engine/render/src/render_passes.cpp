@@ -55,6 +55,32 @@ void EdgePass::addToFrameGraph(
 		[&resources, target](PassContext& context) { EdgePass{}.record(resources, context, target); });
 }
 
+void BloomDownPass::addToFrameGraph(
+	FrameGraph& graph,
+	PassResources& resources,
+	uint32_t index,
+	FrameTextureHandle source,
+	FrameTextureHandle target) {
+	graph.addPass("bloom down").read(source).write(target).execute([&resources, index, target](PassContext& context) {
+		BloomDownPass{}.record(resources, context, index, target);
+	});
+}
+
+void BloomUpPass::addToFrameGraph(
+	FrameGraph& graph,
+	PassResources& resources,
+	uint32_t index,
+	FrameTextureHandle source,
+	FrameTextureHandle target) {
+	graph.addPass("bloom up")
+		.read(source)
+		.read(target)
+		.write(target)
+		.execute([&resources, index, target](PassContext& context) {
+			BloomUpPass{}.record(resources, context, index, target);
+		});
+}
+
 void OutputPass::addToFrameGraph(
 	FrameGraph& graph,
 	PassResources& resources,
@@ -134,13 +160,16 @@ void ForwardPass::record(
 	colorAttachment.view = context.view(color);
 	colorAttachment.resolveTarget = context.view(resolved);
 	colorAttachment.loadOp = wgpu::LoadOp::Clear;
-	colorAttachment.storeOp = wgpu::StoreOp::Store;
+	// The MSAA colour is resolved into hdrResolved and never read again.
+	colorAttachment.storeOp = wgpu::StoreOp::Discard;
 	colorAttachment.clearValue = {0.01, 0.01, 0.012, 1.0};
 
 	wgpu::RenderPassDepthStencilAttachment depthAttachment{};
 	depthAttachment.view = context.view(depth);
 	depthAttachment.depthLoadOp = wgpu::LoadOp::Clear;
-	depthAttachment.depthStoreOp = wgpu::StoreOp::Store;
+	// The forward MSAA depth/stencil is pass-local; screen-space edges use the
+	// single-sample prepass depth target instead.
+	depthAttachment.depthStoreOp = wgpu::StoreOp::Discard;
 	depthAttachment.depthClearValue = 0.0f;
 	depthAttachment.stencilLoadOp = wgpu::LoadOp::Clear;
 	depthAttachment.stencilStoreOp = wgpu::StoreOp::Discard;
@@ -210,6 +239,63 @@ void EdgePass::record(PassResources& resources, PassContext& context, FrameTextu
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
 	pass.SetPipeline(resources.edgePipeline);
 	pass.SetBindGroup(0, resources.edgeBindGroup);
+	pass.Draw(3);
+	pass.End();
+
+	++resources.stats->passes;
+	++resources.stats->draws;
+	resources.stats->bindGroups += 1;
+	++resources.stats->pipelineBinds;
+}
+
+void BloomDownPass::record(PassResources& resources, PassContext& context, uint32_t index, FrameTextureHandle target) {
+	wgpu::RenderPassColorAttachment colorAttachment{};
+	colorAttachment.view = context.view(target);
+	colorAttachment.loadOp = wgpu::LoadOp::Clear;
+	colorAttachment.storeOp = wgpu::StoreOp::Store;
+	colorAttachment.clearValue = {0.0, 0.0, 0.0, 0.0};
+
+	wgpu::RenderPassDescriptor descriptor{};
+	descriptor.label = "bloom down";
+	descriptor.colorAttachmentCount = 1;
+	descriptor.colorAttachments = &colorAttachment;
+
+	if (!resources.bloomDownPipeline || index >= resources.bloomDownBindGroups.size() ||
+		!resources.bloomDownBindGroups[index]) {
+		++resources.stats->passes;
+		return;
+	}
+	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
+	pass.SetPipeline(resources.bloomDownPipeline);
+	pass.SetBindGroup(0, resources.bloomDownBindGroups[index]);
+	pass.Draw(3);
+	pass.End();
+
+	++resources.stats->passes;
+	++resources.stats->draws;
+	resources.stats->bindGroups += 1;
+	++resources.stats->pipelineBinds;
+}
+
+void BloomUpPass::record(PassResources& resources, PassContext& context, uint32_t index, FrameTextureHandle target) {
+	wgpu::RenderPassColorAttachment colorAttachment{};
+	colorAttachment.view = context.view(target);
+	colorAttachment.loadOp = wgpu::LoadOp::Load;
+	colorAttachment.storeOp = wgpu::StoreOp::Store;
+
+	wgpu::RenderPassDescriptor descriptor{};
+	descriptor.label = "bloom up";
+	descriptor.colorAttachmentCount = 1;
+	descriptor.colorAttachments = &colorAttachment;
+
+	if (!resources.bloomUpPipeline || index >= resources.bloomUpBindGroups.size() ||
+		!resources.bloomUpBindGroups[index]) {
+		++resources.stats->passes;
+		return;
+	}
+	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
+	pass.SetPipeline(resources.bloomUpPipeline);
+	pass.SetBindGroup(0, resources.bloomUpBindGroups[index]);
 	pass.Draw(3);
 	pass.End();
 

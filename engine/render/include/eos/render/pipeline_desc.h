@@ -22,6 +22,7 @@ enum class RenderPassType : uint8_t {
 	Forward,
 	Output,
 	Edges,
+	Bloom,
 };
 
 // Resource owner for cache identity. Engine post passes do not belong to a
@@ -30,6 +31,7 @@ enum class PipelineOwner : uint8_t {
 	Material,
 	Output,
 	Edges,
+	Bloom,
 };
 
 inline constexpr uint32_t kPipelineVertexAttributeLimit = 16;
@@ -153,6 +155,7 @@ public:
 	[[nodiscard]] std::vector<uint32_t> takeDefinition(uint32_t definition);
 
 	[[nodiscard]] uint32_t generation(uint32_t id) const noexcept;
+	[[nodiscard]] size_t countForDefinition(uint32_t definition) const noexcept;
 	[[nodiscard]] size_t size() const noexcept { return byDesc_.size(); }
 	[[nodiscard]] size_t slotCount() const noexcept { return slots_.size(); }
 

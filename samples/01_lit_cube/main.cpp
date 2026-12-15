@@ -84,6 +84,9 @@ EM_JS(int, eos_eyebrow_param, (),
 EM_JS(int, eos_deform_param, (),
       { return new URLSearchParams(location.search).has('deform') ? 1 : 0; });
 
+EM_JS(int, eos_bloom_param, (),
+      { return new URLSearchParams(location.search).has('bloom') ? 1 : 0; });
+
 EM_JS(void, eos_set_ready, (), { window.eosReady = true; });
 
 EM_JS(void, eos_publish_capture, (const unsigned char* data, int size), {
@@ -227,6 +230,7 @@ public:
 			const bool edges = eos_edges_param() != 0;
 			const bool eyebrow = eos_eyebrow_param() != 0;
 			const bool deform = eos_deform_param() != 0;
+			const bool bloom = eos_bloom_param() != 0;
 #else
 			const uint32_t variant = 1;
 			const uint32_t tonemap = 1;
@@ -242,6 +246,7 @@ public:
 			const bool edges = false;
 			const bool eyebrow = false;
 			const bool deform = false;
+			const bool bloom = false;
 #endif
 			eos::render::MaterialDesc opaque;
 			opaque.definition = variant == 0 ? "lit_unlit" : "lit_pbcel";
@@ -574,6 +579,7 @@ public:
 				eos::samples::configureCubeScene(scene_, *cubeMesh, *opaqueMaterial);
 			}
 			view_.outputTransform = tonemap;
+			view_.bloom.enabled = bloom;
 		}
 
 #if defined(EOS_MATERIAL_JSON) && defined(EOS_UNLIT_MATERIAL_JSON) && defined(EOS_FLAT_MATERIAL_JSON) &&               \

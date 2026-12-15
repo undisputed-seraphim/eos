@@ -309,11 +309,12 @@ int main() {
 			std::fprintf(stderr, "empty scene render failed: %s\n", result.error().message.c_str());
 			return 1;
 		}
-		if (renderer.stats().forwardDraws != 0 || renderer.stats().prepassInstances != 0 ||
-			renderer.stats().shadowInstances != 0) {
+		if (renderer.stats().passes != 2 || renderer.stats().forwardDraws != 0 ||
+			renderer.stats().prepassInstances != 0 || renderer.stats().shadowInstances != 0) {
 			std::fprintf(
 				stderr,
-				"empty scene drew geometry: forward=%u prepass=%u shadow=%u\n",
+				"empty scene stats were wrong: passes=%u forward=%u prepass=%u shadow=%u\n",
+				renderer.stats().passes,
 				renderer.stats().forwardDraws,
 				renderer.stats().prepassInstances,
 				renderer.stats().shadowInstances);
@@ -555,12 +556,24 @@ int main() {
 		std::fprintf(stderr, "alpha-only material setup failed: %s\n", alphaMaterial.error().message.c_str());
 		return 1;
 	}
+	auto depthEdgeGroup = renderer.createEdgeGroup();
+	if (!depthEdgeGroup) {
+		std::fprintf(stderr, "depth edge group allocation failed\n");
+		return 1;
+	}
+	if (auto result = renderer.configureEdgeGroup(
+			*depthEdgeGroup, {.color = {0.95f, 0.20f, 0.12f, 1.0f}, .width = 0.0078125f, .threshold = 0.015f});
+		!result) {
+		std::fprintf(stderr, "depth edge group configure failed: %s\n", result.error().message.c_str());
+		return 1;
+	}
 	eos::world::Scene alphaScene;
 	alphaScene.camera = scene.camera;
 	alphaScene.lights = scene.lights;
 	const eos::world::Entity alphaEntity = alphaScene.create();
 	alphaScene.transforms().setLocal(alphaEntity, eos::math::translationMatrix({0.0f, 0.0f, 0.0f}));
-	alphaScene.renderables().add(alphaEntity, {.mesh = *staticMesh, .material = *alphaMaterial});
+	alphaScene.renderables().add(
+		alphaEntity, {.mesh = *staticMesh, .material = *alphaMaterial, .edgeGroup = *depthEdgeGroup});
 	if (auto result = renderer.prepare(alphaScene, kColorFormat); !result) {
 		std::fprintf(stderr, "alpha-only prepare failed: %s\n", result.error().message.c_str());
 		return 1;
@@ -588,10 +601,12 @@ int main() {
 	mixedScene.lights = scene.lights;
 	const eos::world::Entity validEntity = mixedScene.create();
 	mixedScene.transforms().setLocal(validEntity, eos::math::translationMatrix({-0.7f, 0.0f, 0.0f}));
-	mixedScene.renderables().add(validEntity, {.mesh = *staticMesh, .material = materialValue});
+	mixedScene.renderables().add(
+		validEntity, {.mesh = *staticMesh, .material = materialValue, .edgeGroup = *depthEdgeGroup});
 	const eos::world::Entity invalidEntity = mixedScene.create();
 	mixedScene.transforms().setLocal(invalidEntity, eos::math::translationMatrix({0.7f, 0.0f, 0.0f}));
-	mixedScene.renderables().add(invalidEntity, {.mesh = *skinnedMesh, .material = *unsupportedMaterial});
+	mixedScene.renderables().add(
+		invalidEntity, {.mesh = *skinnedMesh, .material = *unsupportedMaterial, .edgeGroup = *depthEdgeGroup});
 	if (auto result = renderer.render(mixedScene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
 		std::fprintf(stderr, "mixed valid/invalid render failed: %s\n", result.error().message.c_str());
 		return 1;
@@ -605,6 +620,60 @@ int main() {
 			renderer.stats().prepassInstances,
 			renderer.stats().shadowInstances);
 		return 1;
+	}
+
+	// With edges active the prepass runs, but a transparent material without
+	// depth write must still stay out of it while the opaque item draws.
+	{
+		eos::render::MaterialDesc transparentDesc;
+		transparentDesc.definition = "lit_pbcel";
+		transparentDesc.baseColor = {0.9f, 0.4f, 0.5f, 0.4f};
+		transparentDesc.overrideBlend = true;
+		transparentDesc.blend = eos::material::BlendMode::Alpha;
+		auto transparentMaterial = renderer.addMaterial(transparentDesc);
+		if (!transparentMaterial) {
+			std::fprintf(stderr, "transparent material setup failed: %s\n", transparentMaterial.error().message.c_str());
+			return 1;
+		}
+		eos::render::MaterialDesc opaqueDesc;
+		opaqueDesc.definition = "lit_pbcel";
+		opaqueDesc.baseColor = {0.2f, 0.6f, 0.9f, 1.0f};
+		auto opaqueMaterial = renderer.addMaterial(opaqueDesc);
+		if (!opaqueMaterial) {
+			std::fprintf(stderr, "opaque material setup failed: %s\n", opaqueMaterial.error().message.c_str());
+			return 1;
+		}
+		eos::world::Scene blendScene;
+		blendScene.camera = scene.camera;
+		blendScene.lights = scene.lights;
+		const auto addBlendEntity = [&](float x, eos::render::MaterialHandle material) {
+			const eos::world::Entity entity = blendScene.create();
+			blendScene.transforms().setLocal(entity, eos::math::translationMatrix({x, 0.0f, 0.0f}));
+			blendScene.renderables().add(
+				entity, {.mesh = *staticMesh, .material = material, .edgeGroup = *depthEdgeGroup});
+		};
+		addBlendEntity(-0.6f, *opaqueMaterial);
+		addBlendEntity(0.6f, *transparentMaterial);
+		if (auto result = renderer.prepare(blendScene, kColorFormat); !result) {
+			std::fprintf(stderr, "blend prepass scene prepare failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer)) {
+			std::fprintf(stderr, "blend prepass scene did not become ready\n");
+			return 1;
+		}
+		if (auto result = renderer.render(blendScene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+			std::fprintf(stderr, "blend prepass scene render failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (renderer.stats().prepassInstances != 1 || renderer.stats().forwardInstances != 2) {
+			std::fprintf(
+				stderr,
+				"transparent prepass eligibility was wrong: prepass=%u forward=%u\n",
+				renderer.stats().prepassInstances,
+				renderer.stats().forwardInstances);
+			return 1;
+		}
 	}
 
 	// A morph target translates the quad in object space. Weight 1 moves it
@@ -930,6 +999,99 @@ int main() {
 	if (auto result = renderer.render(edgeScene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
 		std::fprintf(stderr, "edge scene render failed: %s\n", result.error().message.c_str());
 		return 1;
+	}
+	if (renderer.stats().prepassInstances != 2 || renderer.stats().passes != 5) {
+		std::fprintf(
+			stderr,
+			"edge scene wiring was wrong: passes=%u prepass=%u\n",
+			renderer.stats().passes,
+			renderer.stats().prepassInstances);
+		return 1;
+	}
+
+	// Bloom is opt-in and composites after screen-space edges and before the
+	// output transform. Compare the same scene with bloom off and on so the
+	// effect cannot be satisfied by an unrelated pass.
+	{
+		eos::render::View plainView = renderView;
+		if (auto result = renderer.prepare(scene, kColorFormat); !result) {
+			std::fprintf(stderr, "bloom base prepare failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer)) {
+			std::fprintf(stderr, "bloom base scene did not become ready\n");
+			return 1;
+		}
+		if (auto result = renderer.render(scene, plainView, view, kColorFormat, kWidth, kHeight); !result) {
+			std::fprintf(stderr, "bloom base render failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		const uint32_t plainPasses = renderer.stats().passes;
+		std::vector<uint8_t> plainPixels;
+		if (!capture(context, target, png) || !decode(png, plainPixels)) {
+			std::fprintf(stderr, "bloom base readback failed\n");
+			return 1;
+		}
+		eos::render::View bloomView = renderView;
+		bloomView.bloom.enabled = true;
+		bloomView.bloom.threshold = 0.0f;
+		bloomView.bloom.knee = 0.0f;
+		bloomView.bloom.intensity = 1.0f;
+		if (auto result = renderer.render(scene, bloomView, view, kColorFormat, kWidth, kHeight); !result) {
+			std::fprintf(stderr, "bloom render failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		const uint32_t expectedBloomPasses =
+			plainPasses + 2u * eos::render::bloomLevelCount(kWidth, kHeight);
+		if (renderer.stats().passes != expectedBloomPasses) {
+			std::fprintf(
+				stderr,
+				"bloom pass count mismatch: actual=%u expected=%u\n",
+				renderer.stats().passes,
+				expectedBloomPasses);
+			return 1;
+		}
+		std::vector<uint8_t> bloomPixels;
+		if (!capture(context, target, png) || !decode(png, bloomPixels)) {
+			std::fprintf(stderr, "bloom readback failed\n");
+			return 1;
+		}
+		size_t changed = 0;
+		for (size_t index = 0; index < plainPixels.size(); index += 4) {
+			if (plainPixels[index] != bloomPixels[index] || plainPixels[index + 1] != bloomPixels[index + 1] ||
+				plainPixels[index + 2] != bloomPixels[index + 2]) {
+				++changed;
+			}
+		}
+		if (changed < 64) {
+			std::fprintf(stderr, "bloom had no visible effect (%zu pixels changed)\n", changed);
+			return 1;
+		}
+
+		// With edges and bloom both active the chain still runs in order and
+		// emits no validation errors.
+		if (auto result = renderer.prepare(edgeScene, kColorFormat); !result) {
+			std::fprintf(stderr, "edge+bloom prepare failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer)) {
+			std::fprintf(stderr, "edge+bloom scene did not become ready\n");
+			return 1;
+		}
+		if (auto result = renderer.render(edgeScene, bloomView, view, kColorFormat, kWidth, kHeight); !result) {
+			std::fprintf(stderr, "edge+bloom render failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		const uint32_t expectedCombinedPasses =
+			5u + 2u * eos::render::bloomLevelCount(kWidth, kHeight);
+		if (renderer.stats().passes != expectedCombinedPasses || renderer.stats().prepassInstances != 2) {
+			std::fprintf(
+				stderr,
+				"edge+bloom order wiring was wrong: passes=%u prepass=%u\n",
+				renderer.stats().passes,
+				renderer.stats().prepassInstances);
+			return 1;
+		}
 	}
 
 	// VRM asset upload and instantiation maps humanoid bones, exposes head
@@ -1527,6 +1689,63 @@ int main() {
 				center.g,
 				center.b,
 				center.a);
+			return 1;
+		}
+	}
+
+	// Pipeline-count exit criterion: every definition reports its declared
+	// pass/variant combinations, runtime caching never exceeds that set, and
+	// the built-in/shader-pack totals stay at the M2 contract values.
+	{
+		const std::vector<eos::render::DefinitionPipelineSummary> summaries = renderer.pipelineSummaries();
+		bool sawFeature = false;
+		for (const eos::render::DefinitionPipelineSummary& summary : summaries) {
+			if (summary.declaredPipelines == 0 || summary.cachedPipelines > summary.declaredPipelines) {
+				std::fprintf(
+					stderr,
+					"pipeline summary invalid for '%s': declared=%u cached=%u\n",
+					summary.name.c_str(),
+					summary.declaredPipelines,
+					summary.cachedPipelines);
+				return 1;
+			}
+			struct ExpectedDefinition {
+				std::string_view name;
+				uint32_t declared;
+			};
+			constexpr ExpectedDefinition kExpected[] = {
+				{"lit_pbcel", 16},
+				{"lit_unlit", 1},
+				{"lit_flat", 1},
+				{"lit_mtoon", 16},
+				{"lit_hair", 1},
+				{"lit_eyebrow", 2},
+				{"feature_variants", 16},
+				{"alpha_only", 2},
+			};
+			for (const ExpectedDefinition& expected : kExpected) {
+				if (summary.name != expected.name)
+					continue;
+				if (summary.declaredPipelines != expected.declared) {
+					std::fprintf(
+						stderr,
+						"pipeline count mismatch for '%s': actual=%u expected=%u\n",
+						summary.name.c_str(),
+						summary.declaredPipelines,
+						expected.declared);
+					return 1;
+				}
+				if (summary.name == "feature_variants") {
+					sawFeature = true;
+					if (summary.cachedPipelines == 0) {
+						std::fprintf(stderr, "feature_variants cached no pipelines\n");
+						return 1;
+					}
+				}
+			}
+		}
+		if (!sawFeature) {
+			std::fprintf(stderr, "pipeline summaries omitted feature_variants\n");
 			return 1;
 		}
 	}

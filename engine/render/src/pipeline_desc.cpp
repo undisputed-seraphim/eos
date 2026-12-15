@@ -72,4 +72,14 @@ uint32_t PipelineRegistry::generation(uint32_t id) const noexcept {
 	return slots_[id].generation;
 }
 
+size_t PipelineRegistry::countForDefinition(uint32_t definition) const noexcept {
+	size_t count = 0;
+	for (const auto& [desc, index] : byDesc_) {
+		(void)index;
+		if (desc.definition == definition)
+			++count;
+	}
+	return count;
+}
+
 } // namespace eos::render

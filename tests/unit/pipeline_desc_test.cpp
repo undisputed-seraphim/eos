@@ -9,6 +9,7 @@ namespace {
 using eos::material::BlendMode;
 using eos::material::PassKind;
 using eos::render::PipelineDesc;
+using eos::render::PipelineOwner;
 using eos::render::PipelineRegistry;
 using eos::render::PipelineVertexAttribute;
 using eos::render::PipelineVertexLayout;
@@ -61,6 +62,14 @@ BOOST_AUTO_TEST_CASE(field_changes_change_identity) {
 
 	changed = base;
 	changed.renderPass = RenderPassType::Prepass;
+	differs(changed);
+
+	changed = base;
+	changed.owner = PipelineOwner::Bloom;
+	differs(changed);
+
+	changed = base;
+	changed.renderPass = RenderPassType::Bloom;
 	differs(changed);
 
 	changed = base;
@@ -152,6 +161,23 @@ BOOST_AUTO_TEST_CASE(registry_reuses_ids_only_after_generation_bump) {
 	const auto reinserted = registry.intern(desc);
 	BOOST_CHECK_EQUAL(reinserted.id, *erased);
 	BOOST_CHECK_GT(reinserted.generation, first.generation);
+}
+
+BOOST_AUTO_TEST_CASE(counts_entries_owned_by_a_definition) {
+	PipelineRegistry registry;
+	PipelineDesc first = baseDesc();
+	first.definition = 1;
+	PipelineDesc second = first;
+	second.featureMask = 2;
+	PipelineDesc other = baseDesc();
+	other.definition = 2;
+	(void)registry.intern(first);
+	(void)registry.intern(second);
+	(void)registry.intern(other);
+	BOOST_CHECK_EQUAL(registry.countForDefinition(1), 2u);
+	BOOST_CHECK_EQUAL(registry.countForDefinition(2), 1u);
+	BOOST_CHECK_EQUAL(registry.countForDefinition(3), 0u);
+	BOOST_CHECK_EQUAL(registry.countForDefinition(UINT32_MAX), 0u);
 }
 
 BOOST_AUTO_TEST_CASE(take_definition_drops_only_that_definition) {

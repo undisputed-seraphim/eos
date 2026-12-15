@@ -393,6 +393,56 @@ if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
     LABELS "image;native"
     TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME bloom_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/bloom_${EOS_GOLDEN_BACKEND}_256.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/bloom_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -DHEIGHT=256
+      "-DEXTRA=--bloom --tonemap 0"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(bloom_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME bloom_differential_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DOUT=${CMAKE_BINARY_DIR}/tests/bloom_differential_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -DHEIGHT=256
+      "-DARGS_A=--bloom --tonemap 0"
+      "-DARGS_B=--tonemap 0"
+      -DEXPECT=DIFFERENT
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_differential_test.cmake")
+  set_tests_properties(bloom_differential_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME output_transform_differential_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DOUT=${CMAKE_BINARY_DIR}/tests/output_transform_differential_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -DHEIGHT=256
+      "-DARGS_A=--tonemap 0"
+      "-DARGS_B=--tonemap 1"
+      -DEXPECT=DIFFERENT
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_differential_test.cmake")
+  set_tests_properties(output_transform_differential_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
 endif()
 
 if(TARGET eos_gltf_viewer_headless AND TARGET eos_vrm_viewer_headless AND TARGET eos-imgdiff)
@@ -500,7 +550,7 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos_vrm_viewer_headless AND TARGET
       -DICD=${EOS_TEST_ICD}
       -DWIDTH=512
       -DHEIGHT=512
-      "-DEXTRA=--model ${CMAKE_SOURCE_DIR}/tests/fixtures/VrmDeform.vrm --animation-time 0.65 --expect-prepass-draws 1 --expect-forward-draws 2 --expect-shadow-instances 4"
+      "-DEXTRA=--model ${CMAKE_SOURCE_DIR}/tests/fixtures/VrmDeform.vrm --animation-time 0.65 --expect-prepass-draws 0 --expect-forward-draws 2 --expect-shadow-instances 4"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
   set_tests_properties(vrm_deform_native PROPERTIES
     LABELS "image;native"
@@ -598,7 +648,7 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos_vrm_viewer_headless AND TARGET
       -DHEIGHT=512
       # Same Mesa 26.2 llvmpipe texture-filtering delta as gltf_viewer_native.
       -DMAX_DELTA=64
-      "-DEXTRA=--model ${CMAKE_SOURCE_DIR}/tests/assets/AlphaBlendModeTest/AlphaBlendModeTest.gltf --expect-prepass-draws 7 --expect-prepass-instances 7"
+      "-DEXTRA=--model ${CMAKE_SOURCE_DIR}/tests/assets/AlphaBlendModeTest/AlphaBlendModeTest.gltf --expect-prepass-draws 0 --expect-prepass-instances 0"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
   set_tests_properties(alpha_blend_native PROPERTIES
     LABELS "image;native"
@@ -882,6 +932,22 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
         --tonemap 0
         --out "${CMAKE_BINARY_DIR}/tests/edges_web.png")
     set_tests_properties(edges_web PROPERTIES
+      LABELS "image;web"
+      TIMEOUT 180
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
+
+    add_test(NAME bloom_web
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_lit_cube.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube/eos_lit_cube.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/01_lit_cube"
+        --imgdiff $<TARGET_FILE:eos-imgdiff>
+        --golden "${CMAKE_CURRENT_SOURCE_DIR}/image/golden/bloom_chrome_256.png"
+        --bloom
+        --tonemap 0
+        --out "${CMAKE_BINARY_DIR}/tests/bloom_web.png")
+    set_tests_properties(bloom_web PROPERTIES
       LABELS "image;web"
       TIMEOUT 180
       ENVIRONMENT "${_eos_web_test_env}"

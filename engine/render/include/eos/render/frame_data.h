@@ -71,6 +71,16 @@ struct EdgeParams {
 static_assert(sizeof(EdgeGroupParams) == 32);
 static_assert(sizeof(EdgeParams) == 48);
 
+// Per-pass bloom constants. Mirrors BloomParams in bloom_down/up.slang.
+struct BloomParams {
+	// x: threshold, y: knee, z: final intensity, w: prefilter enabled.
+	eos::math::Vec4f settings{1.0f, 0.5f, 0.5f, 1.0f};
+	// xy: source texel size (1/width, 1/height).
+	eos::math::Vec4f texel{1.0f, 1.0f, 0.0f, 0.0f};
+};
+
+static_assert(sizeof(BloomParams) == 32);
+
 // Constant receiver bias in shadow-map texels. The shader scales this by a
 // slope term derived from the receiver's geometric N.L.
 inline constexpr float kShadowDepthBiasTexels = 1.5f;

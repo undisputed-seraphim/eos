@@ -447,6 +447,29 @@ const char* forwardDepthStencilPathName(const eos::gpu::Capabilities& capabiliti
 	return "depth24plus-stencil8-fallback";
 }
 
+uint32_t bloomLevelCount(uint32_t width, uint32_t height) noexcept {
+	uint32_t w = width / 2;
+	uint32_t h = height / 2;
+	if (w == 0 || h == 0)
+		return 0;
+	uint32_t levels = 0;
+	while (levels < kBloomMaxLevels) {
+		++levels;
+		if (w <= 1 || h <= 1)
+			break;
+		w /= 2;
+		h /= 2;
+	}
+	return levels;
+}
+
+[[nodiscard]] uint32_t declaredPipelinesFor(const MaterialDefinition& definition) noexcept {
+	uint32_t count = 0;
+	for (const PassModules& pass : definition.passes)
+		count += static_cast<uint32_t>(pass.variants.size());
+	return count;
+}
+
 namespace {
 
 [[nodiscard]] std::optional<std::vector<std::byte>>
@@ -599,6 +622,8 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 	const std::string_view shadowJson = config.shadowJson.empty() ? builtins.shadowJson : config.shadowJson;
 	const std::string_view edgeJson = config.edgeJson.empty() ? builtins.edgeJson : config.edgeJson;
 	const std::string_view edgeMaskJson = config.edgeMaskJson.empty() ? builtins.edgeMaskJson : config.edgeMaskJson;
+	const std::string_view bloomDownJson = config.bloomDownJson.empty() ? builtins.bloomDownJson : config.bloomDownJson;
+	const std::string_view bloomUpJson = config.bloomUpJson.empty() ? builtins.bloomUpJson : config.bloomUpJson;
 
 	auto outputLibrary = eos::material::Library::fromJson(outputJson);
 	if (!outputLibrary)
@@ -662,6 +687,28 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		if (edgeMaskPass_->variants.empty())
 			return makeError("edge mask pass has no variant", "eos.render");
 	}
+
+	auto bloomDownLibrary = eos::material::Library::fromJson(bloomDownJson);
+	if (!bloomDownLibrary)
+		return makeError(bloomDownLibrary.error().message, bloomDownLibrary.error().code);
+	bloomDownLibrary_ = std::move(*bloomDownLibrary);
+	bloomDown_ = bloomDownLibrary_.find(config.bloomDownName);
+	if (bloomDown_ == nullptr || bloomDown_->passes.empty())
+		return makeError("bloom down pack is missing the requested material or pass", "eos.render");
+	bloomDownPass_ = &bloomDown_->passes.front();
+	if (bloomDownPass_->variants.empty())
+		return makeError("bloom down pass has no variant", "eos.render");
+
+	auto bloomUpLibrary = eos::material::Library::fromJson(bloomUpJson);
+	if (!bloomUpLibrary)
+		return makeError(bloomUpLibrary.error().message, bloomUpLibrary.error().code);
+	bloomUpLibrary_ = std::move(*bloomUpLibrary);
+	bloomUp_ = bloomUpLibrary_.find(config.bloomUpName);
+	if (bloomUp_ == nullptr || bloomUp_->passes.empty())
+		return makeError("bloom up pack is missing the requested material or pass", "eos.render");
+	bloomUpPass_ = &bloomUp_->passes.front();
+	if (bloomUpPass_->variants.empty())
+		return makeError("bloom up pass has no variant", "eos.render");
 
 	if (auto result = createEngineLayouts(); !result)
 		return result;
@@ -752,6 +799,27 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		edgeMaskVertexModules_.push_back(std::move(*maskVertexModule));
 		edgeMaskFragmentModules_.push_back(std::move(*maskFragmentModule));
 	}
+	{
+		const eos::material::VariantDesc& downVariant = bloomDownPass_->variants.front();
+		auto downVertex = eos::material::createShaderModule(device_, "bloom down vertex", downVariant.vertexWgsl);
+		if (!downVertex)
+			return makeError(downVertex.error().message, downVertex.error().code);
+		auto downFragment = eos::material::createShaderModule(device_, "bloom down fragment", downVariant.fragmentWgsl);
+		if (!downFragment)
+			return makeError(downFragment.error().message, downFragment.error().code);
+		bloomDownVertexModules_.push_back(std::move(*downVertex));
+		bloomDownFragmentModules_.push_back(std::move(*downFragment));
+
+		const eos::material::VariantDesc& upVariant = bloomUpPass_->variants.front();
+		auto upVertex = eos::material::createShaderModule(device_, "bloom up vertex", upVariant.vertexWgsl);
+		if (!upVertex)
+			return makeError(upVertex.error().message, upVertex.error().code);
+		auto upFragment = eos::material::createShaderModule(device_, "bloom up fragment", upVariant.fragmentWgsl);
+		if (!upFragment)
+			return makeError(upFragment.error().message, upFragment.error().code);
+		bloomUpVertexModules_.push_back(std::move(*upVertex));
+		bloomUpFragmentModules_.push_back(std::move(*upFragment));
+	}
 
 	auto outputGroup0 = eos::material::createBindGroupLayout(device_, *output_, 0);
 	if (!outputGroup0)
@@ -796,6 +864,34 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		edgeMaskPipelineLayout_ = device_.CreatePipelineLayout(&maskDescriptor);
 		if (!edgeMaskPipelineLayout_)
 			return makeError("failed to create the edge mask pipeline layout", "eos.render");
+	}
+
+	{
+		auto bloomDownGroup = eos::material::createBindGroupLayout(device_, *bloomDown_, 0);
+		if (!bloomDownGroup)
+			return makeError(bloomDownGroup.error().message, bloomDownGroup.error().code);
+		bloomDownGroupLayout_ = *bloomDownGroup;
+		wgpu::BindGroupLayout layouts[1] = {bloomDownGroupLayout_};
+		wgpu::PipelineLayoutDescriptor descriptor{};
+		descriptor.label = "bloom down pipeline layout";
+		descriptor.bindGroupLayoutCount = 1;
+		descriptor.bindGroupLayouts = layouts;
+		bloomDownPipelineLayout_ = device_.CreatePipelineLayout(&descriptor);
+		if (!bloomDownPipelineLayout_)
+			return makeError("failed to create the bloom down pipeline layout", "eos.render");
+
+		auto bloomUpGroup = eos::material::createBindGroupLayout(device_, *bloomUp_, 0);
+		if (!bloomUpGroup)
+			return makeError(bloomUpGroup.error().message, bloomUpGroup.error().code);
+		bloomUpGroupLayout_ = *bloomUpGroup;
+		wgpu::BindGroupLayout upLayouts[1] = {bloomUpGroupLayout_};
+		wgpu::PipelineLayoutDescriptor upDescriptor{};
+		upDescriptor.label = "bloom up pipeline layout";
+		upDescriptor.bindGroupLayoutCount = 1;
+		upDescriptor.bindGroupLayouts = upLayouts;
+		bloomUpPipelineLayout_ = device_.CreatePipelineLayout(&upDescriptor);
+		if (!bloomUpPipelineLayout_)
+			return makeError("failed to create the bloom up pipeline layout", "eos.render");
 	}
 
 	{
@@ -859,6 +955,16 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		if (!passParamsBindGroup_)
 			return makeError("failed to create pass params bind group", "eos.render");
 	}
+
+	auto bloomParams = createBuffer(
+		device_,
+		static_cast<uint64_t>(passParamsStride_) * 2 * kBloomMaxLevels,
+		wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst,
+		"bloom params");
+	if (!bloomParams)
+		return makeError(bloomParams.error().message, bloomParams.error().code);
+	bloomParamsBuffer_ = *bloomParams;
+	bloomParamsStride_ = passParamsStride_;
 
 	auto outputBuffer = createBuffer(
 		device_, sizeof(OutputParams), wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst, "output params");
@@ -1144,6 +1250,12 @@ Result<void> Renderer::loadMaterialPacks(const RendererConfig& config) {
 			auto definition = buildDefinition(libraryIndex, material);
 			if (!definition)
 				return makeError(definition.error().message, definition.error().code);
+			EOS_LOG_INFO(
+				kLogger,
+				"material '{}': {} pass(es), {} declared pipeline(s)",
+				definition->name,
+				definition->passes.size(),
+				declaredPipelinesFor(*definition));
 			definitions_.push_back(std::move(*definition));
 		}
 		return {};
@@ -1161,6 +1273,19 @@ Result<void> Renderer::loadMaterialPacks(const RendererConfig& config) {
 	if (definitions_.empty())
 		return makeError("no material definitions were loaded", "eos.render");
 	return {};
+}
+
+std::vector<DefinitionPipelineSummary> Renderer::pipelineSummaries() const {
+	std::vector<DefinitionPipelineSummary> summaries;
+	summaries.reserve(definitions_.size());
+	for (uint32_t index = 0; index < definitions_.size(); ++index) {
+		const MaterialDefinition& definition = definitions_[index];
+		summaries.push_back(
+			{definition.name,
+			 declaredPipelinesFor(definition),
+			 static_cast<uint32_t>(pipelineRegistry_.countForDefinition(index))});
+	}
+	return summaries;
 }
 
 Result<MaterialDefinition>
@@ -1993,6 +2118,112 @@ Result<void> Renderer::requestEdgeMaskPipeline(wgpu::TextureFormat format, Pipel
 	return {};
 }
 
+Result<void> Renderer::requestBloomDownPipeline(wgpu::TextureFormat format, PipelineRef& out) {
+	if (bloomDown_ == nullptr || bloomDownPass_ == nullptr) {
+		out = {};
+		return {};
+	}
+	PipelineDesc desc;
+	desc.definition = UINT32_MAX;
+	desc.owner = PipelineOwner::Bloom;
+	desc.passKind = eos::material::PassKind::Custom;
+	desc.renderPass = RenderPassType::Bloom;
+	desc.colorFormat = format;
+	desc.depthFormat = wgpu::TextureFormat::Undefined;
+	desc.sampleCount = 1;
+	desc.cull = wgpu::CullMode::None;
+	desc.depthTest = false;
+	desc.depthWrite = false;
+	desc.blend = eos::material::BlendMode::Opaque;
+	const PipelineRegistry::Entry entry = pipelineRegistry_.intern(desc);
+	out = {entry.id, entry.generation};
+	if (pipelines_.get(entry.id) || pipelines_.pending(entry.id))
+		return {};
+	if (pipelines_.failed(entry.id))
+		return makeError("bloom down pipeline failed to compile", "eos.render");
+
+	const eos::material::VariantDesc& variant = bloomDownPass_->variants.front();
+	if (variant.vertexEntry.empty() || variant.fragmentEntry.empty())
+		return makeError("bloom down variant has no entry point names", "eos.render");
+
+	wgpu::ColorTargetState target{};
+	target.format = format;
+
+	wgpu::FragmentState fragment{};
+	fragment.module = bloomDownFragmentModules_.front();
+	fragment.entryPoint = wgpu::StringView(variant.fragmentEntry);
+	fragment.targetCount = 1;
+	fragment.targets = &target;
+
+	wgpu::RenderPipelineDescriptor descriptor{};
+	descriptor.label = "bloom down pipeline";
+	descriptor.layout = bloomDownPipelineLayout_;
+	descriptor.vertex.module = bloomDownVertexModules_.front();
+	descriptor.vertex.entryPoint = wgpu::StringView(variant.vertexEntry);
+	descriptor.primitive.topology = wgpu::PrimitiveTopology::TriangleList;
+	descriptor.primitive.frontFace = wgpu::FrontFace::CCW;
+	descriptor.primitive.cullMode = wgpu::CullMode::None;
+	descriptor.multisample.count = 1;
+	descriptor.fragment = &fragment;
+	pipelines_.request(device_, entry.id, descriptor);
+	return {};
+}
+
+Result<void> Renderer::requestBloomUpPipeline(wgpu::TextureFormat format, PipelineRef& out) {
+	if (bloomUp_ == nullptr || bloomUpPass_ == nullptr) {
+		out = {};
+		return {};
+	}
+	PipelineDesc desc;
+	desc.definition = UINT32_MAX;
+	desc.owner = PipelineOwner::Bloom;
+	desc.passKind = eos::material::PassKind::Custom;
+	desc.renderPass = RenderPassType::Bloom;
+	desc.colorFormat = format;
+	desc.depthFormat = wgpu::TextureFormat::Undefined;
+	desc.sampleCount = 1;
+	desc.cull = wgpu::CullMode::None;
+	desc.depthTest = false;
+	desc.depthWrite = false;
+	desc.blend = eos::material::BlendMode::Additive;
+	const PipelineRegistry::Entry entry = pipelineRegistry_.intern(desc);
+	out = {entry.id, entry.generation};
+	if (pipelines_.get(entry.id) || pipelines_.pending(entry.id))
+		return {};
+	if (pipelines_.failed(entry.id))
+		return makeError("bloom up pipeline failed to compile", "eos.render");
+
+	const eos::material::VariantDesc& variant = bloomUpPass_->variants.front();
+	if (variant.vertexEntry.empty() || variant.fragmentEntry.empty())
+		return makeError("bloom up variant has no entry point names", "eos.render");
+
+	wgpu::ColorTargetState target{};
+	target.format = format;
+	wgpu::BlendState blend{};
+	blend.color = {wgpu::BlendOperation::Add, wgpu::BlendFactor::One, wgpu::BlendFactor::One};
+	blend.alpha = {wgpu::BlendOperation::Add, wgpu::BlendFactor::One, wgpu::BlendFactor::One};
+	target.blend = &blend;
+
+	wgpu::FragmentState fragment{};
+	fragment.module = bloomUpFragmentModules_.front();
+	fragment.entryPoint = wgpu::StringView(variant.fragmentEntry);
+	fragment.targetCount = 1;
+	fragment.targets = &target;
+
+	wgpu::RenderPipelineDescriptor descriptor{};
+	descriptor.label = "bloom up pipeline";
+	descriptor.layout = bloomUpPipelineLayout_;
+	descriptor.vertex.module = bloomUpVertexModules_.front();
+	descriptor.vertex.entryPoint = wgpu::StringView(variant.vertexEntry);
+	descriptor.primitive.topology = wgpu::PrimitiveTopology::TriangleList;
+	descriptor.primitive.frontFace = wgpu::FrontFace::CCW;
+	descriptor.primitive.cullMode = wgpu::CullMode::None;
+	descriptor.multisample.count = 1;
+	descriptor.fragment = &fragment;
+	pipelines_.request(device_, entry.id, descriptor);
+	return {};
+}
+
 std::string Renderer::meshDiagnostic(const Mesh* mesh, uint32_t meshIndex) {
 	if (mesh == nullptr || meshIndex == UINT32_MAX)
 		return {};
@@ -2420,12 +2651,20 @@ Result<void> Renderer::prepareScene(world::Scene& scene, wgpu::TextureFormat for
 	preparedOutput_ = {};
 	preparedEdge_ = {};
 	preparedEdgeMask_ = {};
+	preparedBloomDown_ = {};
+	preparedBloomUp_ = {};
 	if (auto result = requestOutputPipeline(format, preparedOutput_); !result)
 		return result;
 	if (edge_ != nullptr) {
 		if (auto result = requestEdgePipeline(wgpu::TextureFormat::RGBA16Float, preparedEdge_); !result)
 			return result;
 		if (auto result = requestEdgeMaskPipeline(wgpu::TextureFormat::R32Uint, preparedEdgeMask_); !result)
+			return result;
+	}
+	if (bloomDown_ != nullptr && bloomUp_ != nullptr) {
+		if (auto result = requestBloomDownPipeline(wgpu::TextureFormat::RGBA16Float, preparedBloomDown_); !result)
+			return result;
+		if (auto result = requestBloomUpPipeline(wgpu::TextureFormat::RGBA16Float, preparedBloomUp_); !result)
 			return result;
 	}
 	if (auto result = resolvePreparedItems(failFast); !result)
@@ -2448,6 +2687,9 @@ bool Renderer::ready(wgpu::TextureFormat targetFormat) const {
 		return false;
 	if (edge_ != nullptr && (!preparedEdge_ || !pipelines_.get(preparedEdge_.pipelineId) || !preparedEdgeMask_ ||
 							 !pipelines_.get(preparedEdgeMask_.pipelineId)))
+		return false;
+	if (!preparedBloomDown_ || !pipelines_.get(preparedBloomDown_.pipelineId) || !preparedBloomUp_ ||
+		!pipelines_.get(preparedBloomUp_.pipelineId))
 		return false;
 	for (const PreparedRequirement& requirement : preparedRequirements_) {
 		if (!materialAlive(requirement.material))
@@ -2979,6 +3221,12 @@ Result<void> Renderer::render(
 	if (edge_ != nullptr && (!preparedEdge_ || !pipelines_.get(preparedEdge_.pipelineId) || !preparedEdgeMask_ ||
 							 !pipelines_.get(preparedEdgeMask_.pipelineId)))
 		return makeError("edge pipeline is not ready", "eos.render");
+	const wgpu::RenderPipeline bloomDownPipeline =
+		preparedBloomDown_ ? pipelines_.get(preparedBloomDown_.pipelineId) : wgpu::RenderPipeline{};
+	const wgpu::RenderPipeline bloomUpPipeline =
+		preparedBloomUp_ ? pipelines_.get(preparedBloomUp_.pipelineId) : wgpu::RenderPipeline{};
+	if (!bloomDownPipeline || !bloomUpPipeline)
+		return makeError("bloom pipeline is not ready", "eos.render");
 	sortRenderItems(preparedItems_, sceneExtractor_.camera());
 	buildBatches(sceneExtractor_.camera());
 	if (auto result = updateFrameData(view, width, height); !result)
@@ -3050,22 +3298,63 @@ Result<void> Renderer::render(
 		wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
 		"edge mask");
 
-	frameGraph_.preserve(prepassNormal);
-	frameGraph_.preserve(prepassId);
-	frameGraph_.preserve(prepassDepth);
-
-	PassResources passResources;
-	ShadowPass{}.addToFrameGraph(frameGraph_, passResources);
-	PrepassPass{}.addToFrameGraph(frameGraph_, passResources, prepassDepth, prepassNormal, prepassId);
-	ForwardPass{}.addToFrameGraph(frameGraph_, passResources, hdrMsaa, hdrResolved, depthMsaa);
 	bool anyEdgeGroupEnabled = false;
 	edgeGroups_.forEach([&](EdgeGroupHandle, const EdgeGroupDesc& group) {
 		anyEdgeGroupEnabled = anyEdgeGroupEnabled || group.enabled;
 	});
 	const bool edgesActive = edge_ != nullptr && anyEdgeGroupEnabled;
 	if (edgesActive) {
+		// The prepass exists for the screen-space edge mask. When no edge group
+		// is enabled its producers are dead and the frame graph culls the pass.
+		frameGraph_.preserve(prepassNormal);
+		frameGraph_.preserve(prepassId);
+		frameGraph_.preserve(prepassDepth);
+	}
+
+	const uint32_t bloomLevels = view.bloom.enabled ? bloomLevelCount(width, height) : 0;
+	const bool bloomActive = bloomLevels > 0;
+	std::array<FrameTextureHandle, kBloomMaxLevels> bloomHandles{};
+	std::array<uint32_t, kBloomMaxLevels> bloomWidths{};
+	std::array<uint32_t, kBloomMaxLevels> bloomHeights{};
+	if (bloomActive) {
+		uint32_t bloomWidth = width / 2;
+		uint32_t bloomHeight = height / 2;
+		for (uint32_t level = 0; level < bloomLevels; ++level) {
+			bloomWidths[level] = std::max(1u, bloomWidth);
+			bloomHeights[level] = std::max(1u, bloomHeight);
+			bloomHandles[level] = createTexture(
+				20 + level,
+				wgpu::TextureFormat::RGBA16Float,
+				bloomWidths[level],
+				bloomHeights[level],
+				1,
+				wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
+				"bloom level");
+			bloomWidth = std::max(1u, bloomWidth / 2);
+			bloomHeight = std::max(1u, bloomHeight / 2);
+		}
+	}
+
+	PassResources passResources;
+	ShadowPass{}.addToFrameGraph(frameGraph_, passResources);
+	PrepassPass{}.addToFrameGraph(frameGraph_, passResources, prepassDepth, prepassNormal, prepassId);
+	ForwardPass{}.addToFrameGraph(frameGraph_, passResources, hdrMsaa, hdrResolved, depthMsaa);
+	if (edgesActive) {
 		EdgeMaskPass{}.addToFrameGraph(frameGraph_, passResources, prepassDepth, prepassNormal, prepassId, edgeMask);
 		EdgePass{}.addToFrameGraph(frameGraph_, passResources, hdrResolved, edgeMask);
+	}
+	if (bloomActive) {
+		for (uint32_t level = 0; level < bloomLevels; ++level) {
+			const FrameTextureHandle source = level == 0 ? hdrResolved : bloomHandles[level - 1];
+			BloomDownPass{}.addToFrameGraph(frameGraph_, passResources, level, source, bloomHandles[level]);
+		}
+		for (uint32_t index = 0; index < bloomLevels; ++index) {
+			const uint32_t sourceIndex = bloomLevels - 1 - index;
+			const FrameTextureHandle source = bloomHandles[sourceIndex];
+			const FrameTextureHandle bloomTarget =
+				index == bloomLevels - 1 ? hdrResolved : bloomHandles[sourceIndex - 1];
+			BloomUpPass{}.addToFrameGraph(frameGraph_, passResources, index, source, bloomTarget);
+		}
 	}
 	OutputPass{}.addToFrameGraph(frameGraph_, passResources, hdrResolved, finalTarget);
 
@@ -3082,6 +3371,67 @@ Result<void> Renderer::render(
 		}
 		if (auto result = ensureEdgeBindGroup(frameGraph_.textureView(edgeMask)); !result)
 			return result;
+	}
+
+	std::array<wgpu::BindGroup, kBloomMaxLevels> bloomDownGroups{};
+	std::array<wgpu::BindGroup, kBloomMaxLevels> bloomUpGroups{};
+	if (bloomActive) {
+		const auto nonNegative = [](float value, float fallback) {
+			return std::isfinite(value) ? std::max(value, 0.0f) : fallback;
+		};
+		const float threshold = nonNegative(view.bloom.threshold, 1.0f);
+		const float knee = nonNegative(view.bloom.knee, 0.5f);
+		const float intensity = nonNegative(view.bloom.intensity, 0.5f);
+		for (uint32_t level = 0; level < bloomLevels; ++level) {
+			const uint32_t sourceWidth = level == 0 ? width : bloomWidths[level - 1];
+			const uint32_t sourceHeight = level == 0 ? height : bloomHeights[level - 1];
+			BloomParams params{};
+			params.settings = {threshold, knee, 1.0f, level == 0 ? 1.0f : 0.0f};
+			params.texel = {
+				1.0f / static_cast<float>(sourceWidth), 1.0f / static_cast<float>(sourceHeight), 0.0f, 0.0f};
+			if (auto result = upload_.write(
+					bloomParamsBuffer_, static_cast<uint64_t>(level) * bloomParamsStride_, &params, sizeof(params));
+				!result) {
+				return result;
+			}
+			const FrameTextureHandle sourceHandle = level == 0 ? hdrResolved : bloomHandles[level - 1];
+			if (auto result = ensureBloomBindGroup(
+					bloomDownBindings_[level],
+					bloomDownGroupLayout_,
+					frameGraph_.textureView(sourceHandle),
+					level,
+					"bloom down bind group");
+				!result) {
+				return result;
+			}
+			bloomDownGroups[level] = bloomDownBindings_[level].group;
+		}
+		for (uint32_t index = 0; index < bloomLevels; ++index) {
+			const uint32_t sourceIndex = bloomLevels - 1 - index;
+			const uint32_t slot = kBloomMaxLevels + index;
+			BloomParams params{};
+			params.settings = {0.0f, 0.0f, index == bloomLevels - 1 ? intensity : 1.0f, 0.0f};
+			params.texel = {
+				1.0f / static_cast<float>(bloomWidths[sourceIndex]),
+				1.0f / static_cast<float>(bloomHeights[sourceIndex]),
+				0.0f,
+				0.0f};
+			if (auto result = upload_.write(
+					bloomParamsBuffer_, static_cast<uint64_t>(slot) * bloomParamsStride_, &params, sizeof(params));
+				!result) {
+				return result;
+			}
+			if (auto result = ensureBloomBindGroup(
+					bloomUpBindings_[index],
+					bloomUpGroupLayout_,
+					frameGraph_.textureView(bloomHandles[sourceIndex]),
+					slot,
+					"bloom up bind group");
+				!result) {
+				return result;
+			}
+			bloomUpGroups[index] = bloomUpBindings_[index].group;
+		}
 	}
 
 	passResources.shadowCascadeViews = shadowCascadeViews_;
@@ -3101,6 +3451,12 @@ Result<void> Renderer::render(
 		preparedEdgeMask_ ? pipelines_.get(preparedEdgeMask_.pipelineId) : wgpu::RenderPipeline{};
 	passResources.edgePipeline = preparedEdge_ ? pipelines_.get(preparedEdge_.pipelineId) : wgpu::RenderPipeline{};
 	passResources.outputPipeline = outputPipeline;
+	passResources.bloomDownPipeline = bloomDownPipeline;
+	passResources.bloomUpPipeline = bloomUpPipeline;
+	if (bloomActive) {
+		passResources.bloomDownBindGroups = std::span<const wgpu::BindGroup>(bloomDownGroups.data(), bloomLevels);
+		passResources.bloomUpBindGroups = std::span<const wgpu::BindGroup>(bloomUpGroups.data(), bloomLevels);
+	}
 	passResources.stats = &stats_;
 	passResources.drawBatches =
 		+[](void* context,
@@ -3263,6 +3619,39 @@ Result<void> Renderer::ensureEdgeMaskBindGroup(
 	edgeMaskBindGroup_ = device_.CreateBindGroup(&descriptor);
 	if (!edgeMaskBindGroup_)
 		return makeError("failed to create the edge mask bind group", "eos.render");
+	return {};
+}
+
+Result<void> Renderer::ensureBloomBindGroup(
+	BloomBinding& binding,
+	wgpu::BindGroupLayout layout,
+	const wgpu::TextureView& source,
+	uint32_t slot,
+	const char* label) {
+	if (!source)
+		return makeError("bloom source view is null", "eos.render");
+	if (binding.group && binding.source.Get() == source.Get())
+		return {};
+	binding.source = source;
+
+	wgpu::BindGroupEntry entries[3]{};
+	entries[0].binding = 0;
+	entries[0].buffer = bloomParamsBuffer_;
+	entries[0].offset = static_cast<uint64_t>(slot) * bloomParamsStride_;
+	entries[0].size = sizeof(BloomParams);
+	entries[1].binding = 1;
+	entries[1].textureView = binding.source;
+	entries[2].binding = 2;
+	entries[2].sampler = hdrSampler_;
+
+	wgpu::BindGroupDescriptor descriptor{};
+	descriptor.label = label;
+	descriptor.layout = layout;
+	descriptor.entryCount = 3;
+	descriptor.entries = entries;
+	binding.group = device_.CreateBindGroup(&descriptor);
+	if (!binding.group)
+		return makeError("failed to create the bloom bind group", "eos.render");
 	return {};
 }
 
@@ -3491,8 +3880,16 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 	for (size_t index : affected)
 		eraseDefinitionPipelines(static_cast<uint32_t>(index));
 	materialLibraries_[libraryIndex] = std::move(newLibrary);
-	for (PendingDefinition& entry : pending)
+	for (PendingDefinition& entry : pending) {
 		definitions_[entry.index] = std::move(entry.definition);
+		const MaterialDefinition& reloaded = definitions_[entry.index];
+		EOS_LOG_INFO(
+			kLogger,
+			"material '{}': {} pass(es), {} declared pipeline(s)",
+			reloaded.name,
+			reloaded.passes.size(),
+			declaredPipelinesFor(reloaded));
+	}
 
 	for (PendingMaterial& entry : pendingMaterials) {
 		MaterialInstance& material = materials_[entry.index];
@@ -3629,6 +4026,26 @@ void Renderer::shutdown() {
 	edgePass_ = nullptr;
 	edgeMask_ = nullptr;
 	edgeMaskPass_ = nullptr;
+	bloomDownVertexModules_.clear();
+	bloomDownFragmentModules_.clear();
+	bloomUpVertexModules_.clear();
+	bloomUpFragmentModules_.clear();
+	bloomDownLibrary_ = {};
+	bloomUpLibrary_ = {};
+	bloomDown_ = nullptr;
+	bloomDownPass_ = nullptr;
+	bloomUp_ = nullptr;
+	bloomUpPass_ = nullptr;
+	bloomDownGroupLayout_ = {};
+	bloomUpGroupLayout_ = {};
+	bloomDownPipelineLayout_ = {};
+	bloomUpPipelineLayout_ = {};
+	bloomParamsBuffer_ = {};
+	bloomParamsStride_ = 0;
+	bloomDownBindings_ = {};
+	bloomUpBindings_ = {};
+	preparedBloomDown_ = {};
+	preparedBloomUp_ = {};
 	preparedEdgeMask_ = {};
 	requestedOutputFormats_.clear();
 	meshes_.clear();
