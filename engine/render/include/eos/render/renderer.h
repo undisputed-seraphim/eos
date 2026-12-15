@@ -77,6 +77,9 @@ resolvePassFeatureMask(uint32_t required, uint32_t specializations, uint32_t var
 // Human-readable bit names for feature-resolution errors.
 [[nodiscard]] std::string featureMaskLabel(uint32_t mask);
 
+// Human-readable capability path selected for forward depth-stencil.
+[[nodiscard]] const char* forwardDepthStencilPathName(const eos::gpu::Capabilities& capabilities) noexcept;
+
 // Derives the optional specialization bits from the final resolved parameter
 // block. This is the single authoritative source used by per-draw resolution;
 // generic parameter setters and convenience setters therefore agree.

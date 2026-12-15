@@ -190,22 +190,38 @@ createBuffer(const wgpu::Device& device, uint64_t size, wgpu::BufferUsage usage,
 	return buffer;
 }
 
-[[nodiscard]] bool isQualcomm24BitDepthPath(const eos::gpu::Capabilities& capabilities) {
+[[nodiscard]] bool isWebBackend(const eos::gpu::Capabilities& capabilities) noexcept {
+	return capabilities.backend == wgpu::BackendType::Undefined || capabilities.backend == wgpu::BackendType::WebGPU;
+}
+
+[[nodiscard]] bool hasQualcommVendor(const eos::gpu::Capabilities& capabilities) noexcept {
+	const std::string& vendor = capabilities.adapterVendor;
+	constexpr std::string_view needle = "qualcomm";
+	if (vendor.size() < needle.size())
+		return false;
+	for (size_t offset = 0; offset + needle.size() <= vendor.size(); ++offset) {
+		bool matches = true;
+		for (size_t index = 0; index < needle.size(); ++index) {
+			const unsigned char character = static_cast<unsigned char>(vendor[offset + index]);
+			if (static_cast<char>(std::tolower(character)) != needle[index]) {
+				matches = false;
+				break;
+			}
+		}
+		if (matches)
+			return true;
+	}
+	return false;
+}
+
+[[nodiscard]] bool isQualcomm24BitDepthPath(const eos::gpu::Capabilities& capabilities) noexcept {
 	// Native D3D12 keys on the ACPI vendor id Dawn uses for its own Qualcomm
 	// workaround. Android Vulkan reports 0x5143 for Adreno but keeps the
 	// 32-bit path. The web backend does not reliably report a backend type, so
 	// it keys on the vendor string instead.
 	if (capabilities.backend == wgpu::BackendType::D3D12)
 		return capabilities.adapterVendorID == 0x4D4F4351;
-	const bool webBackend =
-		capabilities.backend == wgpu::BackendType::Undefined || capabilities.backend == wgpu::BackendType::WebGPU;
-	if (!webBackend)
-		return false;
-	std::string vendor = capabilities.adapterVendor;
-	std::transform(vendor.begin(), vendor.end(), vendor.begin(), [](unsigned char c) {
-		return static_cast<char>(std::tolower(c));
-	});
-	return vendor.find("qualcomm") != std::string::npos;
+	return isWebBackend(capabilities) && hasQualcommVendor(capabilities);
 }
 
 [[nodiscard]] bool isDefaultStencil(const eos::material::StencilState& stencil) noexcept {
@@ -421,6 +437,16 @@ wgpu::TextureFormat Renderer::selectForwardDepthStencil(const eos::gpu::Capabili
 	return wgpu::TextureFormat::Depth24PlusStencil8;
 }
 
+const char* forwardDepthStencilPathName(const eos::gpu::Capabilities& capabilities) noexcept {
+	if (capabilities.backend == wgpu::BackendType::D3D12 && capabilities.adapterVendorID == 0x4D4F4351)
+		return "qualcomm-d3d12";
+	if (isWebBackend(capabilities) && hasQualcommVendor(capabilities))
+		return "qualcomm-web";
+	if (capabilities.depth32FloatStencil8)
+		return "depth32float-stencil8";
+	return "depth24plus-stencil8-fallback";
+}
+
 namespace {
 
 [[nodiscard]] std::optional<std::vector<std::byte>>
@@ -559,8 +585,9 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 	depthStencilFormat_ = Renderer::selectForwardDepthStencil(capabilities_);
 	EOS_LOG_INFO(
 		kLogger,
-		"forward depth-stencil: format={} 32-bit-depth={} depth32float-stencil8-feature={}",
+		"forward depth-stencil: format={} path={} 32-bit-depth={} depth32float-stencil8-feature={}",
 		static_cast<uint32_t>(depthStencilFormat_),
+		forwardDepthStencilPathName(capabilities_),
 		uses32BitDepth(),
 		capabilities_.depth32FloatStencil8);
 	upload_ = eos::gpu::UploadRing(queue_, &stats_);

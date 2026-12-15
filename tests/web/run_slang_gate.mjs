@@ -2,8 +2,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  chromeArgs,
   findChrome,
+  launchChrome,
   missingPrerequisite,
   runImgDiff,
   startServer,
@@ -66,11 +66,7 @@ async function main() {
   let browser;
   let failures = 0;
   try {
-    browser = await chromium.launch({
-      executablePath: chrome,
-      headless: true,
-      args: chromeArgs,
-    });
+    browser = await launchChrome(chromium, chrome);
 
     const relative = path.relative(args.root, args.app).split(path.sep).join('/');
     for (const variant of [0, 1]) {

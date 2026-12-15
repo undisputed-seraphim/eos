@@ -57,6 +57,25 @@ BOOST_AUTO_TEST_CASE(depth_stencil_selection_prefers_32_bit_except_qualcomm) {
 	BOOST_CHECK(Renderer::selectForwardDepthStencil(caps) == wgpu::TextureFormat::Depth32FloatStencil8);
 }
 
+BOOST_AUTO_TEST_CASE(depth_stencil_path_names_match_selection) {
+	Capabilities caps;
+	caps.depth32FloatStencil8 = true;
+	BOOST_CHECK_EQUAL(eos::render::forwardDepthStencilPathName(caps), "depth32float-stencil8");
+
+	caps.backend = wgpu::BackendType::D3D12;
+	caps.adapterVendorID = 0x4D4F4351;
+	BOOST_CHECK_EQUAL(eos::render::forwardDepthStencilPathName(caps), "qualcomm-d3d12");
+
+	caps.backend = wgpu::BackendType::WebGPU;
+	caps.adapterVendorID = 0;
+	caps.adapterVendor = "Qualcomm Technologies Inc.";
+	BOOST_CHECK_EQUAL(eos::render::forwardDepthStencilPathName(caps), "qualcomm-web");
+
+	caps.adapterVendor.clear();
+	caps.depth32FloatStencil8 = false;
+	BOOST_CHECK_EQUAL(eos::render::forwardDepthStencilPathName(caps), "depth24plus-stencil8-fallback");
+}
+
 BOOST_AUTO_TEST_CASE(feature_mask_resolution_keeps_required_bits) {
 	using eos::material::Feature;
 	using eos::material::featureBit;

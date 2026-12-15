@@ -16,6 +16,14 @@ export const chromeArgs = [
   '--enable-unsafe-swiftshader',
 ];
 
+export function launchChrome(chromium, executablePath) {
+  return chromium.launch({
+    executablePath,
+    headless: true,
+    args: chromeArgs,
+  });
+}
+
 export function findChrome() {
   if (process.env.EOS_CHROME_EXECUTABLE) return process.env.EOS_CHROME_EXECUTABLE;
   const cache = path.join(process.env.HOME ?? '', '.cache/ms-playwright');
@@ -103,6 +111,10 @@ export function trackDepthFormat(page, label) {
   return () => {
     if (!line) {
       console.error(`[${label}] missing forward depth-stencil log`);
+      return false;
+    }
+    if (!line.includes('path=')) {
+      console.error(`[${label}] forward depth-stencil log is missing the capability path`);
       return false;
     }
     console.log(`[${label}] ${line}`);
