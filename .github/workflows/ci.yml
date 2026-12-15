@@ -159,7 +159,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: C:/vcpkg-ci
-          key: vcpkg-${{ runner.os }}-${{ env.VCPKG_TAG }}
+          key: vcpkg-${{ runner.os }}-${{ env.VCPKG_TAG }}-modular-boost-1
 
       - name: Fetch prebuilt dependencies
         run: python scripts/fetch-deps.py
@@ -173,7 +173,7 @@ jobs:
             git clone --depth 1 --branch "$env:VCPKG_TAG" https://github.com/microsoft/vcpkg.git C:/vcpkg-ci
             C:/vcpkg-ci/bootstrap-vcpkg.bat -disableMetrics
           }
-          C:/vcpkg-ci/vcpkg.exe install boost-headers sdl3 quill --triplet x64-windows
+          C:/vcpkg-ci/vcpkg.exe install boost-headers boost-json boost-unordered boost-test sdl3 quill --triplet x64-windows
           Remove-Item -Recurse -Force C:/vcpkg-ci/buildtrees, C:/vcpkg-ci/packages, C:/vcpkg-ci/downloads -ErrorAction SilentlyContinue
 
       - name: Configure
