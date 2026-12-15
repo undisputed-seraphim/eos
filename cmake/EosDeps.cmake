@@ -99,9 +99,14 @@ else()
   endif()
 endif()
 
+# vcpkg's boost-config appends BOOST_ALL_DYN_LINK to boost/config/user.hpp on
+# dynamic-link triples. The engine embeds Boost.JSON itself (to replace its
+# exception hooks), so declare the embedded implementation static to avoid
+# dllimport references to a Boost.Json DLL that is not linked.
 target_compile_definitions(eos_boost INTERFACE
   BOOST_CONTAINER_NO_LIB
-  BOOST_JSON_NO_LIB)
+  BOOST_JSON_NO_LIB
+  BOOST_JSON_STATIC_LINK)
 add_library(eos::boost ALIAS eos_boost)
 
 if(EMSCRIPTEN)

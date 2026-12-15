@@ -46,6 +46,7 @@ add_dependencies(eos_unit_tests
   eos_shader_pack_test_variant_axes
   eos_shader_pack_test_pass_state)
 target_compile_definitions(eos_unit_tests PRIVATE
+  BOOST_TEST_INCLUDED=1
   EOS_ASSET_DIR="${CMAKE_SOURCE_DIR}/tests/assets"
   EOS_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")
 
