@@ -14,6 +14,9 @@ endif()
 if(NOT DEFINED HEIGHT)
   set(HEIGHT ${WIDTH})
 endif()
+if(NOT DEFINED MAX_DELTA)
+  set(MAX_DELTA 2)
+endif()
 
 file(READ "${MATERIAL}" material_json)
 string(REPLACE "\"cull\": \"back\"" "\"cull\": \"front\"" patched_json "${material_json}")
@@ -59,7 +62,7 @@ if(NOT EXISTS "${GOLDEN}")
 endif()
 
 execute_process(
-  COMMAND "${IMDIFF}" "${OUT}" "${GOLDEN}" --rmse 0.002 --max-delta 2
+  COMMAND "${IMDIFF}" "${OUT}" "${GOLDEN}" --rmse 0.002 --max-delta "${MAX_DELTA}"
   RESULT_VARIABLE diff_result)
 if(NOT diff_result EQUAL 0)
   message(FATAL_ERROR

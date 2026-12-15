@@ -150,6 +150,9 @@ if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
       -DICD=${EOS_TEST_ICD}
       -DWIDTH=512
       -DHEIGHT=512
+      # Mesa 26.2 llvmpipe differs from the Mesa 25 golden host at a few
+      # texture-sampling pixels (observed max delta 111, RMSE < 0.0007).
+      -DMAX_DELTA=128
       "-DEXTRA=--mtoon-cards --tonemap 0"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
   set_tests_properties(mtoon_cards_native PROPERTIES
@@ -365,6 +368,9 @@ if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
       -DICD=${EOS_TEST_ICD}
       -DWIDTH=512
       -DHEIGHT=512
+      # Isolated llvmpipe version differences (observed max delta 3, RMSE
+      # 0.000018 vs the Mesa 25 golden host).
+      -DMAX_DELTA=8
       "-DEXTRA=--deform --tonemap 0"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
   set_tests_properties(deform_scene_native PROPERTIES
@@ -399,6 +405,9 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos_vrm_viewer_headless AND TARGET
       -DICD=${EOS_TEST_ICD}
       -DWIDTH=512
       -DHEIGHT=512
+      # Mesa 26.2 llvmpipe texture filtering differs slightly from Mesa 25
+      # (observed max delta 31, RMSE 0.0002) at isolated pixels.
+      -DMAX_DELTA=64
       -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
 
   set_tests_properties(gltf_viewer_native PROPERTIES
@@ -415,6 +424,8 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos_vrm_viewer_headless AND TARGET
       -DICD=${EOS_TEST_ICD}
       -DWIDTH=512
       -DHEIGHT=512
+      # Same Mesa 26.2 llvmpipe texture-filtering delta as gltf_viewer_native.
+      -DMAX_DELTA=64
       -DEXTRA=--reload-material
       -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
 
@@ -433,6 +444,8 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos_vrm_viewer_headless AND TARGET
       -DICD=${EOS_TEST_ICD}
       -DWIDTH=512
       -DHEIGHT=512
+      # Same Mesa 26.2 llvmpipe texture-filtering delta as gltf_viewer_native.
+      -DMAX_DELTA=64
       -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_reload_test.cmake")
 
   set_tests_properties(gltf_reload_changed_native PROPERTIES
@@ -583,6 +596,8 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos_vrm_viewer_headless AND TARGET
       -DICD=${EOS_TEST_ICD}
       -DWIDTH=512
       -DHEIGHT=512
+      # Same Mesa 26.2 llvmpipe texture-filtering delta as gltf_viewer_native.
+      -DMAX_DELTA=64
       "-DEXTRA=--model ${CMAKE_SOURCE_DIR}/tests/assets/AlphaBlendModeTest/AlphaBlendModeTest.gltf --expect-prepass-draws 7 --expect-prepass-instances 7"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
   set_tests_properties(alpha_blend_native PROPERTIES
