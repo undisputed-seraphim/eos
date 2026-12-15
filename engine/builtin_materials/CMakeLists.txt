@@ -7,9 +7,14 @@ set(_builtin_material_packs
   lit_eyebrow:${CMAKE_SOURCE_DIR}/materials/eyebrow.slang)
 
 foreach(_entry IN LISTS _builtin_material_packs)
-  string(REPLACE ":" ";" _parts "${_entry}")
-  list(GET _parts 0 _name)
-  list(GET _parts 1 _source)
+  # Split only at the first colon so Windows drive-letter paths survive.
+  string(FIND "${_entry}" ":" _separator)
+  if(_separator LESS 0)
+    message(FATAL_ERROR "invalid builtin material pack entry: ${_entry}")
+  endif()
+  string(SUBSTRING "${_entry}" 0 ${_separator} _name)
+  math(EXPR _source_start "${_separator} + 1")
+  string(SUBSTRING "${_entry}" ${_source_start} -1 _source)
   eos_add_shader_pack(${_name}
     SOURCE "${_source}"
     VARIANTS 1
