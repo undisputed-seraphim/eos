@@ -77,20 +77,10 @@ public:
 	[[nodiscard]] float time() const noexcept { return time_; }
 	void advance(float deltaSeconds) noexcept;
 
-	// Re-samples the clip at the current time. apply() samples internally once;
-	// lastSamples() exposes that result without sampling a second time.
+	// Re-samples the clip at the current time. lastSamples() exposes that result.
 	[[nodiscard]] std::span<const AnimationSample> sample();
 	[[nodiscard]] std::span<const AnimationSample> lastSamples() const noexcept { return samples_; }
 	[[nodiscard]] std::span<const float> weights() const noexcept { return weights_; }
-
-	// Captures the authored local TRS once. apply() starts from this pose rather
-	// than from the previous animated frame.
-	void bind(Scene& scene, std::span<const Entity> nodes);
-	[[nodiscard]] bool bound() const noexcept { return bound_; }
-
-	// Applies sampled TRS channels to scene entities by node index. Weight
-	// channels are available through weights() for the caller to upload.
-	void apply(Scene& scene, std::span<const Entity> nodes);
 
 private:
 	AnimationClip clip_;
@@ -99,11 +89,6 @@ private:
 	bool looping_ = true;
 	std::vector<AnimationSample> samples_;
 	std::vector<float> weights_;
-	std::vector<AnimationBasePose> basePose_;
-	std::vector<AnimationBasePose> scratchPoses_;
-	std::vector<uint8_t> scratchTouched_;
-	std::vector<uint8_t> previousTouched_;
-	bool bound_ = false;
 };
 
 } // namespace eos::world

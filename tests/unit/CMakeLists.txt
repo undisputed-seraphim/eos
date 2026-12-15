@@ -14,7 +14,7 @@ add_executable(eos_unit_tests
   main.cpp
   animation_test.cpp
   math_test.cpp
-  handle_test.cpp
+  slot_map_test.cpp
   log_test.cpp
   jobs_test.cpp
   frame_graph_test.cpp

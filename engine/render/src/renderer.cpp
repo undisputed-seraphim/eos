@@ -36,48 +36,6 @@ static_assert(kEngineGroup1Bindings[0].minBindingSize == sizeof(PassParams));
 static_assert(kEngineGroup3Bindings[0].minBindingSize == sizeof(ObjectData));
 static_assert(sizeof(OutputParams) == 16);
 
-[[nodiscard]] float materialFloatParameter(
-	std::span<const std::byte> bytes,
-	const eos::material::MaterialDesc& material,
-	std::string_view name,
-	float fallback) noexcept {
-	for (const eos::material::ParameterDesc& parameter : material.parameters) {
-		if (parameter.name != name || parameter.type != eos::material::ParameterType::Float ||
-			parameter.size < sizeof(float) || static_cast<size_t>(parameter.offset) + sizeof(float) > bytes.size()) {
-			continue;
-		}
-		float value = fallback;
-		std::memcpy(&value, bytes.data() + parameter.offset, sizeof(value));
-		return value;
-	}
-	return fallback;
-}
-
-// Specialization-driving parameters have one authoritative source: the final
-// resolved parameter block. The convenience fields on MaterialInstance are only
-// fallbacks for definitions that do not expose the parameter.
-[[nodiscard]] uint32_t materialSpecializations(
-	std::span<const std::byte> bytes,
-	const eos::material::MaterialDesc& material,
-	bool receiveShadowFallback) noexcept {
-	uint32_t mask = 0;
-	if (materialFloatParameter(bytes, material, "alphaCutoff", 0.0f) > 0.0f)
-		mask |= eos::material::featureBit(eos::material::Feature::AlphaMask);
-	const float receive = materialFloatParameter(bytes, material, "receiveShadow", receiveShadowFallback ? 1.0f : 0.0f);
-	if (receive > 0.5f)
-		mask |= eos::material::featureBit(eos::material::Feature::ShadowReceive);
-	return mask;
-}
-
-[[nodiscard]] uint64_t materialUniformSize(const eos::material::MaterialDesc& material) noexcept {
-	uint64_t size = 0;
-	for (const eos::material::BindingDesc& binding : material.bindings) {
-		if (binding.group == 2 && binding.kind == eos::material::BindingKind::UniformBuffer)
-			size = std::max(size, binding.minBindingSize);
-	}
-	return std::max<uint64_t>(size, sizeof(eos::math::Vec4f));
-}
-
 struct SemanticStreamLayout {
 	uint32_t stream = 0;
 	uint32_t offset = 0;
@@ -367,7 +325,7 @@ uint32_t resolveMaterialSpecializations(
 	std::span<const std::byte> bytes,
 	const eos::material::MaterialDesc& material,
 	bool receiveShadowFallback) noexcept {
-	return materialSpecializations(bytes, material, receiveShadowFallback);
+	return materialInstanceSpecializations(bytes, material, receiveShadowFallback);
 }
 
 ShadowFlags resolveShadowFlags(const eos::material::MaterialDesc& pack, const MaterialDesc& instance) noexcept {
@@ -597,6 +555,7 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 	queue_ = context.queue();
 	textureRegistry_.initialize(device_, queue_);
 	capabilities_ = context.capabilities();
+	meshes_.initialize(device_, capabilities_.maxStorageBufferBindingSize);
 	depthStencilFormat_ = Renderer::selectForwardDepthStencil(capabilities_);
 	EOS_LOG_INFO(
 		kLogger,
@@ -781,6 +740,9 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		return makeError(prepassMaterialLayout.error().message, prepassMaterialLayout.error().code);
 	prepassMaterialLayout_ = *prepassMaterialLayout;
 
+	materials_.initialize(
+		device_, queue_, &upload_, &textureRegistry_, &definitions_, prepassMaterialLayout_, prepass_, shadow_);
+
 	if (edge_ != nullptr) {
 		auto edgeGroup = eos::material::createBindGroupLayout(device_, *edge_, 0);
 		if (!edgeGroup)
@@ -896,7 +858,7 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		return result;
 	if (auto result = ensureSkinBuffer(1); !result)
 		return result;
-	if (auto result = ensureMorphBuffer(1); !result)
+	if (auto result = meshes_.ensureMorphBuffer(1); !result)
 		return result;
 	if (auto result = ensureMorphWeightBuffer(1); !result)
 		return result;
@@ -1174,7 +1136,7 @@ Result<void> Renderer::loadMaterialPacks(const RendererConfig& config) {
 	return {};
 }
 
-Result<Renderer::MaterialDefinition>
+Result<MaterialDefinition>
 Renderer::buildDefinition(size_t libraryIndex, const eos::material::MaterialDesc& description) {
 	MaterialDefinition definition;
 	definition.name = description.name;
@@ -1257,94 +1219,6 @@ Renderer::buildDefinition(size_t libraryIndex, const eos::material::MaterialDesc
 	return definition;
 }
 
-const eos::material::PassDesc* Renderer::forwardPass(const MaterialDefinition& definition) const noexcept {
-	return definition.desc != nullptr ? definition.desc->findForwardPass() : nullptr;
-}
-
-const eos::material::PassDesc* Renderer::prepassPass(const MaterialDefinition& definition) const noexcept {
-	return definition.desc != nullptr ? definition.desc->findPass(eos::material::PassKind::Prepass) : nullptr;
-}
-
-const Renderer::CompiledVariant* Renderer::PassModules::find(uint32_t featureMask) const noexcept {
-	const auto found = std::lower_bound(
-		variants.begin(), variants.end(), featureMask, [](const CompiledVariant& variant, uint32_t mask) {
-			return variant.featureMask < mask;
-		});
-	if (found == variants.end() || found->featureMask != featureMask)
-		return nullptr;
-	return &*found;
-}
-
-uint32_t Renderer::passIndex(const MaterialDefinition& definition, eos::material::PassKind kind) const noexcept {
-	for (uint32_t index = 0; index < definition.passes.size(); ++index) {
-		if (definition.passes[index].desc != nullptr && definition.passes[index].desc->kind == kind)
-			return index;
-	}
-	return UINT32_MAX;
-}
-
-MaterialInstance Renderer::resolveInstanceState(const MaterialDefinition& definition, MaterialInstance material) {
-	const eos::material::PassDesc* forward = definition.desc->findForwardPass();
-	if (forward != nullptr)
-		material.renderState = forward->renderState;
-	if (material.overrideBlend) {
-		material.renderState.blend = material.blend;
-		// Content-driven BLEND uses the safe default: depth-test against opaque
-		// geometry but do not write depth. transparentWithZWrite keeps depth
-		// writes, matching VRM's material variant.
-		if (material.blend != eos::material::BlendMode::Opaque) {
-			material.renderState.depthWrite = material.transparentWithZWrite;
-			material.renderState.depthTest = true;
-		}
-	}
-
-	const eos::material::PassDesc* prepass = definition.desc->findPass(eos::material::PassKind::Prepass);
-	material.prepassState = prepass != nullptr ? prepass->renderState : material.renderState;
-	if (material.overrideBlend) {
-		material.prepassState.blend = material.blend;
-		if (material.blend != eos::material::BlendMode::Opaque)
-			material.prepassState.depthWrite = material.transparentWithZWrite;
-	}
-
-	const eos::material::PassDesc* shadow = definition.desc->findPass(eos::material::PassKind::Shadow);
-	material.shadowState = shadow != nullptr ? shadow->renderState : material.prepassState;
-
-	// Stencil is forward-only. A material that writes stencil in its forward
-	// pass still needs a stencil-free shared prepass and shadow pass.
-	material.prepassState.stencil = {};
-	material.shadowState.stencil = {};
-
-	const eos::material::PassDesc* outline = definition.desc->findPass(eos::material::PassKind::Outline);
-	if (outline != nullptr)
-		material.outlineState = outline->renderState;
-	if (outline != nullptr && material.overrideBlend && material.blend != eos::material::BlendMode::Opaque) {
-		// A blended object's hull must blend exactly like its surface. Keeping
-		// the authored cull and queue offset is intentional.
-		material.outlineState.blend = material.renderState.blend;
-		material.outlineState.depthWrite = material.renderState.depthWrite;
-	}
-	const eos::material::PassDesc* overlay = definition.desc->findPass(eos::material::PassKind::Overlay);
-	if (overlay != nullptr)
-		material.overlayState = overlay->renderState;
-	const eos::material::PassDesc* eyebrow = definition.desc->findPass(eos::material::PassKind::Eyebrow);
-	if (eyebrow != nullptr)
-		material.eyebrowState = eyebrow->renderState;
-
-	material.renderState.cull =
-		resolvePassCull(material.doubleSided, eos::material::PassKind::Forward, material.renderState.cull);
-	material.prepassState.cull =
-		resolvePassCull(material.doubleSided, eos::material::PassKind::Prepass, material.prepassState.cull);
-	material.shadowState.cull =
-		resolvePassCull(material.doubleSided, eos::material::PassKind::Shadow, material.shadowState.cull);
-	material.outlineState.cull =
-		resolvePassCull(material.doubleSided, eos::material::PassKind::Outline, material.outlineState.cull);
-	material.overlayState.cull =
-		resolvePassCull(material.doubleSided, eos::material::PassKind::Overlay, material.overlayState.cull);
-	material.eyebrowState.cull =
-		resolvePassCull(material.doubleSided, eos::material::PassKind::Eyebrow, material.eyebrowState.cull);
-	return material;
-}
-
 const eos::material::RenderState&
 Renderer::stateFor(const MaterialInstance& material, eos::material::PassKind kind) const noexcept {
 	switch (kind) {
@@ -1417,28 +1291,6 @@ Result<void> Renderer::ensureInstanceIndexBuffer(uint32_t count) {
 	return {};
 }
 
-Result<void> Renderer::ensureMorphBuffer(uint32_t count) {
-	const uint32_t required = std::max(1u, count);
-	if (required <= morphCapacity_ && morphBuffer_)
-		return {};
-	const uint64_t maxBytes = capabilities_.maxStorageBufferBindingSize;
-	const uint64_t maxEntries = maxBytes / sizeof(MorphDeltaVertex);
-	if (required > maxEntries)
-		return makeError("morph delta data exceeds the storage buffer binding limit", "eos.render");
-	const uint32_t capacity = static_cast<uint32_t>(
-		std::min<uint64_t>(static_cast<uint64_t>(std::max(required, morphCapacity_ * 2)), maxEntries));
-	wgpu::BufferDescriptor descriptor{};
-	descriptor.label = "morph deltas";
-	descriptor.size = static_cast<uint64_t>(capacity) * sizeof(MorphDeltaVertex);
-	descriptor.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst;
-	morphBuffer_ = device_.CreateBuffer(&descriptor);
-	if (!morphBuffer_)
-		return makeError("failed to grow the morph delta buffer", "eos.render");
-	morphCapacity_ = capacity;
-	rebuildObjectBindGroup();
-	return {};
-}
-
 Result<void> Renderer::ensureMorphWeightBuffer(uint32_t count) {
 	const uint32_t required = std::max(1u, count);
 	if (required <= morphWeightCapacity_ && morphWeightBuffer_)
@@ -1474,8 +1326,8 @@ Result<void> Renderer::ensureCharacterBuffer(uint32_t count) {
 }
 
 void Renderer::rebuildObjectBindGroup() {
-	if (!objectLayout_ || !objectBuffer_ || !skinBuffer_ || !morphBuffer_ || !morphWeightBuffer_ || !characterBuffer_ ||
-		!instanceIndexBuffer_) {
+	if (!objectLayout_ || !objectBuffer_ || !skinBuffer_ || !meshes_.morphBuffer() || !morphWeightBuffer_ ||
+		!characterBuffer_ || !instanceIndexBuffer_) {
 		return;
 	}
 	wgpu::BindGroupEntry entries[6]{};
@@ -1486,7 +1338,7 @@ void Renderer::rebuildObjectBindGroup() {
 	entries[1].buffer = skinBuffer_;
 	entries[1].size = wgpu::kWholeSize;
 	entries[2].binding = 2;
-	entries[2].buffer = morphBuffer_;
+	entries[2].buffer = meshes_.morphBuffer();
 	entries[2].size = wgpu::kWholeSize;
 	entries[3].binding = 3;
 	entries[3].buffer = morphWeightBuffer_;
@@ -1503,13 +1355,6 @@ void Renderer::rebuildObjectBindGroup() {
 	descriptor.entryCount = 6;
 	descriptor.entries = entries;
 	objectBindGroup_ = device_.CreateBindGroup(&descriptor);
-}
-
-Renderer::MaterialTextureGuard::~MaterialTextureGuard() {
-	if (renderer == nullptr)
-		return;
-	for (const TextureHandle handle : handles)
-		(void)renderer->releaseTexture(handle);
 }
 
 void SkinnedBoundsCache::advanceFrame() noexcept {
@@ -1561,14 +1406,6 @@ Result<void> Renderer::releaseTexture(TextureHandle handle) { return textureRegi
 
 uint32_t Renderer::textureRefCount(TextureHandle handle) const noexcept { return textureRegistry_.refCount(handle); }
 
-void Renderer::releaseMaterialTextures(MaterialInstance& material) {
-	for (const MaterialTextureRef& ref : material.textures) {
-		if (ref.handle)
-			(void)textureRegistry_.release(ref.handle);
-	}
-	material.textures.clear();
-}
-
 Result<MeshHandle> Renderer::addMesh(std::span<const Vertex> vertices, std::span<const uint32_t> indices) {
 	std::vector<eos::math::Vec3f> positions;
 	std::vector<eos::math::Vec3f> normals;
@@ -1596,182 +1433,14 @@ Result<MeshHandle> Renderer::addMesh(std::span<const Vertex> vertices, std::span
 Result<MeshHandle> Renderer::addMesh(const MeshDesc& desc) {
 	if (!device_)
 		return makeError("renderer is not initialized", "eos.render");
-	const size_t vertexCount = desc.positions.size();
-	if (vertexCount == 0 || desc.indices.empty())
-		return makeError("mesh has no vertices or indices", "eos.render");
-
-	const auto validateCount = [&](size_t count, const char* name) -> Result<void> {
-		if (count != 0 && count != vertexCount)
-			return makeError(std::string("mesh ") + name + " count does not match positions", "eos.render");
-		return {};
-	};
-	if (auto result = validateCount(desc.normals.size(), "normal"); !result)
+	auto added = meshes_.add(desc, upload_);
+	if (!added)
+		return makeError(added.error().message, added.error().code);
+	if (auto result = ensureDefaultVertexBuffer(static_cast<uint32_t>(desc.positions.size())); !result) {
+		(void)meshes_.destroy(*added);
 		return makeError(result.error().message, result.error().code);
-	if (auto result = validateCount(desc.tangents.size(), "tangent"); !result)
-		return makeError(result.error().message, result.error().code);
-	if (auto result = validateCount(desc.uvs.size(), "uv"); !result)
-		return makeError(result.error().message, result.error().code);
-	if (auto result = validateCount(desc.uv1s.size(), "uv1"); !result)
-		return makeError(result.error().message, result.error().code);
-	if (auto result = validateCount(desc.colors.size(), "color"); !result)
-		return makeError(result.error().message, result.error().code);
-	if (auto result = validateCount(desc.outlineNormals.size(), "outline normal"); !result)
-		return makeError(result.error().message, result.error().code);
-	if (auto result = validateCount(desc.joints.size(), "joint"); !result)
-		return makeError(result.error().message, result.error().code);
-	if (auto result = validateCount(desc.weights.size(), "weight"); !result)
-		return makeError(result.error().message, result.error().code);
-	if (auto result = validateMeshDeformationAttributes(!desc.joints.empty(), !desc.weights.empty()); !result)
-		return makeError(result.error().message, result.error().code);
-	for (const MorphTargetDesc& target : desc.morphTargets) {
-		if (target.positions.size() != vertexCount)
-			return makeError("morph target position count does not match positions", "eos.render");
-		if (!target.normals.empty() && target.normals.size() != vertexCount)
-			return makeError("morph target normal count does not match positions", "eos.render");
-		if (!target.tangents.empty() && target.tangents.size() != vertexCount)
-			return makeError("morph target tangent count does not match positions", "eos.render");
 	}
-
-	Mesh mesh;
-	mesh.name = std::string(desc.name);
-	if (!desc.joints.empty() && !desc.weights.empty()) {
-		mesh.featureMask |= eos::material::featureBit(eos::material::Feature::Skinning);
-		for (const std::array<uint16_t, 4>& joint : desc.joints)
-			for (const uint16_t index : joint)
-				mesh.maxJointIndex = std::max(mesh.maxJointIndex, static_cast<uint32_t>(index));
-	}
-	if (!desc.morphTargets.empty())
-		mesh.featureMask |= eos::material::featureBit(eos::material::Feature::Morph);
-	const auto createStream = [&](uint32_t stream, const void* data, size_t bytes, uint32_t stride) -> Result<void> {
-		auto buffer =
-			createBuffer(device_, bytes, wgpu::BufferUsage::Vertex | wgpu::BufferUsage::CopyDst, "mesh vertex stream");
-		if (!buffer)
-			return makeError(buffer.error().message, buffer.error().code);
-		if (auto result = upload_.write(*buffer, 0, data, bytes); !result)
-			return makeError(result.error().message, result.error().code);
-		mesh.streams[stream].buffer = *buffer;
-		mesh.streams[stream].stride = stride;
-		mesh.streams[stream].count = static_cast<uint32_t>(vertexCount);
-		return {};
-	};
-
-	if (auto result = createStream(0, desc.positions.data(), desc.positions.size_bytes(), kPositionStreamStride);
-		!result)
-		return makeError(result.error().message, result.error().code);
-
-	{
-		std::vector<MeshStream1Vertex> data(vertexCount);
-		for (size_t index = 0; index < vertexCount; ++index) {
-			if (!desc.normals.empty())
-				data[index].normal = desc.normals[index];
-			if (!desc.tangents.empty())
-				data[index].tangent = desc.tangents[index];
-			if (!desc.uvs.empty())
-				data[index].uv = desc.uvs[index];
-			if (!desc.uv1s.empty())
-				data[index].uv1 = desc.uv1s[index];
-		}
-		if (auto result = createStream(1, data.data(), data.size() * sizeof(MeshStream1Vertex), kAttributeStreamStride);
-			!result)
-			return makeError(result.error().message, result.error().code);
-	}
-
-	if (!desc.joints.empty() || !desc.weights.empty()) {
-		std::vector<MeshStream2Vertex> data(vertexCount);
-		for (size_t index = 0; index < vertexCount; ++index) {
-			if (!desc.joints.empty())
-				data[index].joints = desc.joints[index];
-			if (!desc.weights.empty())
-				data[index].weights = desc.weights[index];
-		}
-		if (auto result = createStream(2, data.data(), data.size() * sizeof(MeshStream2Vertex), kSkinStreamStride);
-			!result)
-			return makeError(result.error().message, result.error().code);
-	}
-
-	if (!desc.outlineNormals.empty() || !desc.colors.empty()) {
-		std::vector<MeshStream3Vertex> data(vertexCount);
-		for (size_t index = 0; index < vertexCount; ++index) {
-			if (!desc.outlineNormals.empty())
-				data[index].outlineNormal = desc.outlineNormals[index];
-			if (!desc.colors.empty())
-				data[index].color = desc.colors[index];
-		}
-		if (auto result = createStream(3, data.data(), data.size() * sizeof(MeshStream3Vertex), kOutlineStreamStride);
-			!result)
-			return makeError(result.error().message, result.error().code);
-	}
-
-	{
-		auto buffer = createBuffer(
-			device_, desc.indices.size_bytes(), wgpu::BufferUsage::Index | wgpu::BufferUsage::CopyDst, "mesh indices");
-		if (!buffer)
-			return makeError(buffer.error().message, buffer.error().code);
-		if (auto result = upload_.write(*buffer, 0, desc.indices.data(), desc.indices.size_bytes()); !result)
-			return makeError(result.error().message, result.error().code);
-		mesh.indexBuffer = *buffer;
-	}
-	mesh.indexCount = static_cast<uint32_t>(desc.indices.size());
-	if (desc.submeshes.empty()) {
-		mesh.submeshes.push_back({0, mesh.indexCount, UINT32_MAX});
-	} else {
-		for (const MeshSubmesh& submesh : desc.submeshes) {
-			if (submesh.firstIndex > mesh.indexCount || submesh.indexCount > mesh.indexCount - submesh.firstIndex)
-				return makeError("mesh submesh range is outside the index buffer", "eos.render");
-			mesh.submeshes.push_back(submesh);
-		}
-	}
-
-	mesh.bounds = eos::math::AABB::empty();
-	for (const eos::math::Vec3f& position : desc.positions)
-		mesh.bounds = mesh.bounds.merged({position, position});
-
-	if (!desc.morphTargets.empty()) {
-		mesh.morphVertexCount = static_cast<uint32_t>(vertexCount);
-		mesh.morphTargetCount = static_cast<uint32_t>(desc.morphTargets.size());
-		mesh.morphWeights.assign(mesh.morphTargetCount, 0.0f);
-		const size_t copyCount = std::min(mesh.morphWeights.size(), desc.morphWeights.size());
-		std::copy_n(desc.morphWeights.begin(), copyCount, mesh.morphWeights.begin());
-		const size_t added = static_cast<size_t>(mesh.morphTargetCount) * vertexCount;
-		auto allocated = meshes_.allocateMorph(added, capabilities_.maxStorageBufferBindingSize);
-		if (!allocated)
-			return makeError(allocated.error().message, allocated.error().code);
-		const size_t offset = *allocated;
-		mesh.morphOffset = static_cast<uint32_t>(offset);
-		auto morphData = meshes_.morphData();
-		for (size_t target = 0; target < desc.morphTargets.size(); ++target) {
-			const MorphTargetDesc& source = desc.morphTargets[target];
-			for (size_t vertex = 0; vertex < vertexCount; ++vertex) {
-				MorphDeltaVertex& delta = morphData[offset + target * vertexCount + vertex];
-				delta = {};
-				delta.position = {source.positions[vertex], 0.0f};
-				if (!source.normals.empty())
-					delta.normal = {source.normals[vertex], 0.0f};
-				if (!source.tangents.empty())
-					delta.tangent = {source.tangents[vertex], 0.0f};
-			}
-		}
-		const uint32_t previousMorphCapacity = morphCapacity_;
-		const bool hadMorphBuffer = static_cast<bool>(morphBuffer_);
-		if (auto result = ensureMorphBuffer(static_cast<uint32_t>(meshes_.morphEntryCount())); !result) {
-			meshes_.releaseMorph(offset, added);
-			return makeError(result.error().message, result.error().code);
-		}
-		morphData = meshes_.morphData();
-		const bool fullUpload = !hadMorphBuffer || morphCapacity_ != previousMorphCapacity;
-		const size_t uploadOffset = fullUpload ? 0 : offset * sizeof(MorphDeltaVertex);
-		const size_t uploadCount = fullUpload ? morphData.size() : added;
-		const MorphDeltaVertex* uploadData = morphData.data() + (fullUpload ? 0 : offset);
-		if (auto result = upload_.write(morphBuffer_, uploadOffset, uploadData, uploadCount * sizeof(MorphDeltaVertex));
-			!result) {
-			meshes_.releaseMorph(offset, added);
-			return makeError(result.error().message, result.error().code);
-		}
-	}
-	if (auto result = ensureDefaultVertexBuffer(static_cast<uint32_t>(vertexCount)); !result)
-		return makeError(result.error().message, result.error().code);
-
-	return meshes_.insert(std::move(mesh));
+	return *added;
 }
 
 Result<void> Renderer::destroyMesh(MeshHandle handle) {
@@ -1839,7 +1508,7 @@ const std::array<int8_t, kVertexStreamCount>* Renderer::streamSlotsFor(
 	if (material.definition >= definitions_.size())
 		return nullptr;
 	const MaterialDefinition& definition = definitions_[material.definition];
-	const uint32_t index = passIndex(definition, kind);
+	const uint32_t index = materialPassIndex(definition, kind);
 	if (index != UINT32_MAX) {
 		const CompiledVariant* variant = definition.passes[index].find(featureMask);
 		return variant != nullptr ? &variant->streamSlots : nullptr;
@@ -1862,454 +1531,30 @@ const PipelineRef* Renderer::pipelineFor(
 Result<MaterialHandle> Renderer::addMaterial(const MaterialDesc& desc) {
 	if (!device_ || definitions_.empty())
 		return makeError("renderer is not initialized", "eos.render");
+	auto added = materials_.add(desc);
+	if (!added)
+		return makeError(added.error().message, added.error().code);
+	return *added;
+}
 
-	uint32_t definitionIndex = 0;
-	if (!desc.definition.empty()) {
-		bool found = false;
-		for (uint32_t index = 0; index < definitions_.size(); ++index) {
-			if (definitions_[index].name == desc.definition) {
-				definitionIndex = index;
-				found = true;
-				break;
-			}
-		}
-		if (!found)
-			return makeError("material definition '" + desc.definition + "' was not loaded", "eos.render");
-	}
-	const MaterialDefinition& definition = definitions_[definitionIndex];
-	const eos::material::PassDesc* forward = forwardPass(definition);
-	const uint32_t forwardIndex = passIndex(definition, eos::material::PassKind::Forward);
-	if (forward == nullptr || forwardIndex == UINT32_MAX)
-		return makeError("material definition '" + definition.name + "' has no forward pass", "eos.render");
-
-	ShadowFlags shadowFlags = resolveShadowFlags(*definition.desc, desc);
-	if (desc.overrideBlend && desc.blend != eos::material::BlendMode::Opaque && !desc.castShadow.has_value())
-		shadowFlags.cast = false;
-	MaterialInstance material;
-	material.definition = definitionIndex;
-	material.queueOffset = desc.queueOffset;
-	material.doubleSided = desc.doubleSided;
-	material.castShadow = shadowFlags.cast;
-	material.receiveShadow = shadowFlags.receive;
-	material.selfShadow = shadowFlags.self;
-	material.castShadowOverride = desc.castShadow;
-	material.receiveShadowOverride = desc.receiveShadow;
-	material.selfShadowOverride = desc.selfShadow;
-	material.overrideBlend = desc.overrideBlend;
-	material.transparentWithZWrite = desc.transparentWithZWrite;
-	material.blend = desc.overrideBlend ? desc.blend : eos::material::BlendMode::Opaque;
-	material.baseColor = desc.baseColor;
-	material = resolveInstanceState(definition, std::move(material));
-
-	material.uniformSize = materialUniformSize(*definition.desc);
-	{
-		wgpu::BufferDescriptor bufferDescriptor{};
-		bufferDescriptor.label = "material params";
-		bufferDescriptor.size = material.uniformSize;
-		bufferDescriptor.usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst;
-		material.uniformBuffer = device_.CreateBuffer(&bufferDescriptor);
-		if (!material.uniformBuffer)
-			return makeError("failed to create material uniform buffer", "eos.render");
-	}
-	{
-		eos::material::ParameterBlock parameters(*definition.desc);
-		if (parameters.find("baseColor") != nullptr)
-			(void)parameters.set("baseColor", desc.baseColor);
-		if (parameters.find("alphaCutoff") != nullptr)
-			(void)parameters.set("alphaCutoff", desc.alphaCutoff);
-		if (auto result = applyMaterialParameters(desc.parameters, parameters); !result)
-			return makeError(result.error().message, result.error().code);
-		if (parameters.find("receiveShadow") != nullptr)
-			(void)parameters.set("receiveShadow", shadowFlags.receive ? 1.0f : 0.0f);
-		if (parameters.find("selfShadow") != nullptr)
-			(void)parameters.set("selfShadow", shadowFlags.self ? 1.0f : 0.0f);
-		material.parameters = parameters.bytes();
-		const eos::material::PassDesc* outlinePass = definition.desc->findPass(eos::material::PassKind::Outline);
-		material.hasOutline = outlinePass != nullptr;
-		if (outlinePass != nullptr) {
-			material.outlineEnableParameter = outlinePass->enableParameter;
-			// An omitted enable attribute is an unconditional pass, so treat it
-			// as enabled without inventing a material parameter.
-			material.outlineWidth =
-				material.outlineEnableParameter.empty()
-					? 1.0f
-					: materialFloatParameter(
-						  material.parameters, *definition.desc, material.outlineEnableParameter, 0.0f);
-		}
-		material.specializations =
-			materialSpecializations(material.parameters, *definition.desc, material.receiveShadow);
-	}
-
-	MaterialTextureGuard textureGuard{this, {}};
-	for (const MaterialTexture& texture : desc.textures) {
-		if (texture.name.empty())
-			return makeError("material texture has no binding name", "eos.render");
-		const eos::material::BindingDesc* binding = findBinding(*definition.desc, 2, texture.name);
-		if (binding == nullptr) {
-			return makeError(
-				"material definition '" + definition.name + "' has no texture binding '" + std::string(texture.name) +
-					"'",
-				"eos.render");
-		}
-		MaterialTexture effective = texture;
-		if (!binding->srgb)
-			effective.srgb = false;
-		auto handle = textureRegistry_.add(effective);
-		if (!handle)
-			return makeError(handle.error().message, handle.error().code);
-		material.textures.push_back({std::string(texture.name), textureRegistry_.view(*handle), *handle});
-		textureGuard.handles.push_back(*handle);
-	}
-	for (const MaterialTextureBinding& texture : desc.textureHandles) {
-		if (texture.name.empty())
-			return makeError("material texture binding has no name", "eos.render");
-		const eos::material::BindingDesc* binding = findBinding(*definition.desc, 2, texture.name);
-		if (binding == nullptr) {
-			return makeError(
-				"material definition '" + definition.name + "' has no texture binding '" + std::string(texture.name) +
-					"'",
-				"eos.render");
-		}
-		if (textureRegistry_.isSrgb(texture.texture) != binding->srgb) {
-			return makeError(
-				"material texture '" + std::string(texture.name) + "' has the wrong colour space for binding '" +
-					binding->name + "' (expected " + (binding->srgb ? "sRGB colour" : "linear data") + ")",
-				"eos.render");
-		}
-		if (auto result = textureRegistry_.retain(texture.texture); !result)
-			return makeError("material references an invalid texture handle", "eos.render");
-		material.textures.push_back(
-			{std::string(texture.name), textureRegistry_.view(texture.texture), texture.texture});
-		textureGuard.handles.push_back(texture.texture);
-	}
-	for (const eos::material::BindingDesc& binding : definition.desc->bindings) {
-		if (binding.group != 2 || binding.kind != eos::material::BindingKind::Texture)
-			continue;
-		const auto found =
-			std::find_if(material.textures.begin(), material.textures.end(), [&](const MaterialTextureRef& resource) {
-				return resource.name == binding.name;
-			});
-		if (found != material.textures.end())
-			continue;
-		if (binding.semantic.empty()) {
-			return makeError(
-				"material definition '" + definition.name + "' requires texture '" + binding.name +
-					"' or a semantic default",
-				"eos.render");
-		}
-		auto defaulted = ensureDefaultTexture(binding.semantic);
-		if (!defaulted)
-			return makeError(defaulted.error().message, defaulted.error().code);
-		material.textures.push_back({std::string(binding.name), (*defaulted)->view, TextureHandle{}});
-	}
-
-	for (const MaterialSampler& sampler : desc.samplers) {
-		if (sampler.name.empty())
-			return makeError("material sampler has no binding name", "eos.render");
-		const eos::material::BindingDesc* binding = findBinding(*definition.desc, 2, sampler.name);
-		if (binding == nullptr || binding->kind != eos::material::BindingKind::Sampler) {
-			return makeError(
-				"material definition '" + definition.name + "' has no sampler binding '" + std::string(sampler.name) +
-					"'",
-				"eos.render");
-		}
-		auto created = getSampler(sampler, binding->samplerType);
-		if (!created)
-			return makeError(created.error().message, created.error().code);
-		material.samplers.push_back({std::string(sampler.name), *created});
-	}
-	for (const eos::material::BindingDesc& binding : definition.desc->bindings) {
-		if (binding.group != 2 || binding.kind != eos::material::BindingKind::Sampler)
-			continue;
-		const auto found =
-			std::find_if(material.samplers.begin(), material.samplers.end(), [&](const SamplerResource& resource) {
-				return resource.name == binding.name;
-			});
-		if (found != material.samplers.end())
-			continue;
-		auto created = getDefaultSampler(binding.name, binding.samplerType);
-		if (!created)
-			return makeError(created.error().message, created.error().code);
-		material.samplers.push_back({binding.name, *created});
-	}
-
-	if (auto result = uploadMaterialUniform(material); !result)
-		return makeError(result.error().message, result.error().code);
-	if (auto result = bindMaterial(material); !result)
-		return makeError(result.error().message, result.error().code);
-
-	textureGuard.release();
-	return materials_.insert(std::move(material));
+Result<MaterialHandle> Renderer::cloneMaterial(MaterialHandle handle) {
+	if (!device_)
+		return makeError("renderer is not initialized", "eos.render");
+	auto cloned = materials_.clone(handle);
+	if (!cloned)
+		return makeError(cloned.error().message, cloned.error().code);
+	return *cloned;
 }
 
 Result<void> Renderer::destroyMaterial(MaterialHandle handle) {
-	MaterialInstance* material = findMaterial(handle);
-	if (material == nullptr)
+	if (findMaterial(handle) == nullptr)
 		return makeError("invalid material handle", "eos.render");
-	releaseMaterialTextures(*material);
-	if (!materials_.erase(handle))
-		return makeError("invalid material handle", "eos.render");
+	if (auto result = materials_.destroy(handle); !result)
+		return result;
 	reportedInvalidPairs_.clear();
 	reportedStaleRenderables_.clear();
 	preparedRequirements_.clear();
 	return {};
-}
-
-Result<void> Renderer::createTexture(const MaterialTexture& texture, TextureResource& out) {
-	if (texture.levels.empty() || texture.levels.front().data == nullptr || texture.levels.front().width == 0 ||
-		texture.levels.front().height == 0) {
-		return makeError("material texture has no base level", "eos.render");
-	}
-
-	const uint32_t width = texture.levels.front().width;
-	const uint32_t height = texture.levels.front().height;
-	for (uint32_t index = 0; index < texture.levels.size(); ++index) {
-		const TextureLevelView& level = texture.levels[index];
-		const uint32_t expectedWidth = std::max(1u, width >> index);
-		const uint32_t expectedHeight = std::max(1u, height >> index);
-		if (level.data == nullptr || level.width != expectedWidth || level.height != expectedHeight)
-			return makeError("invalid material mip chain", "eos.render");
-	}
-
-	wgpu::TextureDescriptor descriptor{};
-	descriptor.label = "material texture";
-	descriptor.size = {width, height, 1};
-	descriptor.mipLevelCount = static_cast<uint32_t>(texture.levels.size());
-	descriptor.format = texture.srgb ? wgpu::TextureFormat::RGBA8UnormSrgb : wgpu::TextureFormat::RGBA8Unorm;
-	descriptor.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst;
-	out.texture = device_.CreateTexture(&descriptor);
-	if (!out.texture)
-		return makeError("failed to create material texture", "eos.render");
-	out.view = out.texture.CreateView();
-	out.name = std::string(texture.name);
-
-	for (uint32_t index = 0; index < texture.levels.size(); ++index) {
-		const TextureLevelView& level = texture.levels[index];
-		wgpu::TexelCopyTextureInfo destination{};
-		destination.texture = out.texture;
-		destination.mipLevel = index;
-		destination.origin = {0, 0, 0};
-		destination.aspect = wgpu::TextureAspect::All;
-		wgpu::TexelCopyBufferLayout layout{};
-		layout.offset = 0;
-		layout.bytesPerRow = level.width * 4;
-		layout.rowsPerImage = level.height;
-		wgpu::Extent3D writeSize{level.width, level.height, 1};
-		queue_.WriteTexture(
-			&destination, level.data, static_cast<size_t>(level.width) * level.height * 4, &layout, &writeSize);
-	}
-	return {};
-}
-
-Result<wgpu::Sampler> Renderer::getSampler(const MaterialSampler& sampler, wgpu::SamplerBindingType type) {
-	SamplerKey key;
-	key.addressU = sampler.addressU;
-	key.addressV = sampler.addressV;
-	key.addressW = sampler.addressW;
-	key.magFilter = sampler.magFilter;
-	key.minFilter = sampler.minFilter;
-	key.mipmapFilter = sampler.mipmapFilter;
-	key.maxAnisotropy = sampler.maxAnisotropy;
-	key.compare = sampler.compare;
-	if (type != wgpu::SamplerBindingType::Comparison && key.compare != wgpu::CompareFunction::Undefined)
-		return makeError("a comparison sampler is bound to a non-comparison binding", "eos.render");
-	if (type == wgpu::SamplerBindingType::Comparison && key.compare == wgpu::CompareFunction::Undefined)
-		key.compare = wgpu::CompareFunction::LessEqual;
-	if (type == wgpu::SamplerBindingType::NonFiltering) {
-		key.magFilter = wgpu::FilterMode::Nearest;
-		key.minFilter = wgpu::FilterMode::Nearest;
-		key.mipmapFilter = wgpu::MipmapFilterMode::Nearest;
-	}
-
-	for (const auto& entry : samplerCache_) {
-		if (entry.first == key)
-			return entry.second;
-	}
-
-	wgpu::SamplerDescriptor descriptor{};
-	descriptor.label = "material sampler";
-	descriptor.addressModeU = key.addressU;
-	descriptor.addressModeV = key.addressV;
-	descriptor.addressModeW = key.addressW;
-	descriptor.magFilter = key.magFilter;
-	descriptor.minFilter = key.minFilter;
-	descriptor.mipmapFilter = key.mipmapFilter;
-	descriptor.maxAnisotropy = key.maxAnisotropy;
-	descriptor.compare = key.compare;
-	wgpu::Sampler created = device_.CreateSampler(&descriptor);
-	if (!created)
-		return makeError("failed to create material sampler", "eos.render");
-	samplerCache_.push_back({key, created});
-	return created;
-}
-
-Result<wgpu::Sampler> Renderer::getDefaultSampler(std::string_view name, wgpu::SamplerBindingType type) {
-	MaterialSampler sampler;
-	if (name == "rampSampler") {
-		sampler.addressU = wgpu::AddressMode::ClampToEdge;
-		sampler.addressV = wgpu::AddressMode::ClampToEdge;
-		sampler.addressW = wgpu::AddressMode::ClampToEdge;
-		sampler.magFilter = wgpu::FilterMode::Nearest;
-		sampler.minFilter = wgpu::FilterMode::Nearest;
-		sampler.mipmapFilter = wgpu::MipmapFilterMode::Nearest;
-	}
-	if (type == wgpu::SamplerBindingType::Comparison)
-		sampler.compare = wgpu::CompareFunction::LessEqual;
-	return getSampler(sampler, type);
-}
-
-Result<const Renderer::TextureResource*> Renderer::ensureDefaultTexture(std::string_view name) {
-	for (const TextureResource& texture : defaultTextures_) {
-		if (texture.name == name)
-			return &texture;
-	}
-
-	std::vector<uint8_t> pixels;
-	uint32_t width = 1;
-	uint32_t height = 1;
-	bool srgb = false;
-	if (name == "flatNormal") {
-		pixels = {128, 128, 255, 255};
-	} else if (name == "black") {
-		pixels = {0, 0, 0, 255};
-	} else if (name == "white") {
-		pixels = {255, 255, 255, 255};
-	} else if (name == "ramp") {
-		width = 64;
-		pixels.resize(static_cast<size_t>(width) * 4);
-		for (uint32_t index = 0; index < width; ++index) {
-			const uint8_t value = index < width / 3 ? 0 : (index < 2 * width / 3 ? 128 : 255);
-			const size_t offset = static_cast<size_t>(index) * 4;
-			pixels[offset + 0] = value;
-			pixels[offset + 1] = value;
-			pixels[offset + 2] = value;
-			pixels[offset + 3] = 255;
-		}
-	} else {
-		return makeError("material requires unsupported default texture '" + std::string(name) + "'", "eos.render");
-	}
-
-	const TextureLevelView level{pixels.data(), width, height};
-	const MaterialTexture texture{name, std::span<const TextureLevelView>(&level, 1), srgb};
-	TextureResource resource;
-	if (auto result = createTexture(texture, resource); !result)
-		return makeError(result.error().message, result.error().code);
-	defaultTextures_.push_back(std::move(resource));
-	return &defaultTextures_.back();
-}
-
-Result<void> Renderer::uploadMaterialUniform(const MaterialInstance& material) {
-	if (material.definition >= definitions_.size())
-		return makeError("material instance has no definition", "eos.render");
-	if (material.parameters.size() > material.uniformSize)
-		return makeError("material parameter block exceeds its uniform buffer", "eos.render");
-	if (material.parameters.empty())
-		return {};
-	return upload_.write(material.uniformBuffer, 0, material.parameters.data(), material.parameters.size());
-}
-
-Result<wgpu::BindGroup> Renderer::createBindGroup(
-	wgpu::BindGroupLayout layout,
-	const eos::material::MaterialDesc& layoutSource,
-	uint32_t group,
-	const MaterialInstance& material,
-	const char* label) {
-	std::vector<wgpu::BindGroupEntry> entries;
-	for (const eos::material::BindingDesc& binding : layoutSource.bindings) {
-		if (binding.group != group)
-			continue;
-		wgpu::BindGroupEntry entry{};
-		entry.binding = binding.binding;
-		switch (binding.kind) {
-		case eos::material::BindingKind::UniformBuffer:
-			entry.buffer = material.uniformBuffer;
-			entry.size = wgpu::kWholeSize;
-			break;
-		case eos::material::BindingKind::Texture: {
-			const auto found = std::find_if(
-				material.textures.begin(), material.textures.end(), [&](const MaterialTextureRef& resource) {
-					return resource.name == binding.name;
-				});
-			if (found == material.textures.end())
-				return makeError("material resource '" + binding.name + "' is missing", "eos.render");
-			entry.textureView = found->view;
-			break;
-		}
-		case eos::material::BindingKind::Sampler: {
-			const auto found =
-				std::find_if(material.samplers.begin(), material.samplers.end(), [&](const SamplerResource& resource) {
-					return resource.name == binding.name;
-				});
-			if (found == material.samplers.end())
-				return makeError("material sampler '" + binding.name + "' is missing", "eos.render");
-			entry.sampler = found->sampler;
-			break;
-		}
-		case eos::material::BindingKind::StorageBuffer:
-			return makeError("material storage bindings are not supported", "eos.render");
-		}
-		entries.push_back(entry);
-	}
-	if (entries.empty())
-		return makeError("material has no group-2 bindings", "eos.render");
-
-	wgpu::BindGroupDescriptor descriptor{};
-	descriptor.label = label;
-	descriptor.layout = layout;
-	descriptor.entryCount = static_cast<uint32_t>(entries.size());
-	descriptor.entries = entries.data();
-	wgpu::BindGroup bindGroup = device_.CreateBindGroup(&descriptor);
-	if (!bindGroup)
-		return makeError("failed to create material bind group", "eos.render");
-	return bindGroup;
-}
-
-Result<void> Renderer::buildMaterialBindGroups(
-	const MaterialDefinition& definition,
-	const MaterialInstance& material,
-	wgpu::BindGroup& bindGroup,
-	wgpu::BindGroup& prepassBindGroup,
-	wgpu::BindGroup& shadowBindGroup) {
-	auto created = createBindGroup(definition.materialLayout, *definition.desc, 2, material, "material bind group");
-	if (!created)
-		return makeError(created.error().message, created.error().code);
-	bindGroup = *created;
-
-	if (!prepassEligible(material)) {
-		prepassBindGroup = {};
-	} else if (prepassPass(definition) != nullptr) {
-		prepassBindGroup = bindGroup;
-	} else {
-		auto createdPrepass =
-			createBindGroup(prepassMaterialLayout_, *prepass_, 2, material, "prepass material bind group");
-		if (!createdPrepass)
-			return makeError(createdPrepass.error().message, createdPrepass.error().code);
-		prepassBindGroup = *createdPrepass;
-	}
-
-	shadowBindGroup = {};
-	const bool declaredShadow = passIndex(definition, eos::material::PassKind::Shadow) != UINT32_MAX;
-	if (material.castShadow && !declaredShadow) {
-		if (auto result = validatePrepassResources(*definition.desc, *shadow_); !result)
-			return makeError(result.error().message, result.error().code);
-		auto createdShadow =
-			createBindGroup(prepassMaterialLayout_, *shadow_, 2, material, "shadow material bind group");
-		if (!createdShadow)
-			return makeError(createdShadow.error().message, createdShadow.error().code);
-		shadowBindGroup = *createdShadow;
-	}
-	return {};
-}
-
-Result<void> Renderer::bindMaterial(MaterialInstance& material) {
-	if (material.definition >= definitions_.size())
-		return makeError("material instance has no definition", "eos.render");
-	return buildMaterialBindGroups(
-		definitions_[material.definition],
-		material,
-		material.bindGroup,
-		material.prepassBindGroup,
-		material.shadowBindGroup);
 }
 
 Result<void>
@@ -2346,9 +1591,72 @@ Renderer::setMaterialParameter(MaterialHandle handle, std::string_view name, con
 		std::memcpy(&width, bytes->data(), sizeof(width));
 		material.outlineWidth = width;
 	}
-	material.specializations = materialSpecializations(material.parameters, description, material.receiveShadow);
+	material.specializations =
+		materialInstanceSpecializations(material.parameters, description, material.receiveShadow);
 	reportedInvalidPairs_.clear();
-	return uploadMaterialUniform(material);
+	return materials_.uploadUniform(material);
+}
+
+Result<MaterialParameterValue> Renderer::getMaterialParameter(MaterialHandle handle, std::string_view name) const {
+	const MaterialInstance* material = findMaterial(handle);
+	if (material == nullptr)
+		return makeError("invalid material handle", "eos.render");
+	if (material->definition >= definitions_.size())
+		return makeError("material instance has no definition", "eos.render");
+	const eos::material::MaterialDesc& description = *definitions_[material->definition].desc;
+	const eos::material::ParameterDesc* parameter = nullptr;
+	for (const eos::material::ParameterDesc& candidate : description.parameters) {
+		if (candidate.name == name) {
+			parameter = &candidate;
+			break;
+		}
+	}
+	if (parameter == nullptr)
+		return makeError(
+			"material '" + description.name + "' has no parameter '" + std::string(name) + "'", "eos.render");
+	if (static_cast<size_t>(parameter->offset) + parameter->size > material->parameters.size())
+		return makeError("material parameter '" + std::string(name) + "' exceeds the parameter block", "eos.render");
+	const std::byte* bytes = material->parameters.data() + parameter->offset;
+	switch (parameter->type) {
+	case eos::material::ParameterType::Float: {
+		float value = 0.0f;
+		std::memcpy(&value, bytes, sizeof(value));
+		return MaterialParameterValue{value};
+	}
+	case eos::material::ParameterType::Int: {
+		int32_t value = 0;
+		std::memcpy(&value, bytes, sizeof(value));
+		return MaterialParameterValue{static_cast<int>(value)};
+	}
+	case eos::material::ParameterType::Uint: {
+		uint32_t value = 0;
+		std::memcpy(&value, bytes, sizeof(value));
+		return MaterialParameterValue{static_cast<int>(value)};
+	}
+	case eos::material::ParameterType::Bool: {
+		uint32_t value = 0;
+		std::memcpy(&value, bytes, sizeof(value));
+		return MaterialParameterValue{value != 0};
+	}
+	case eos::material::ParameterType::Vec2: {
+		eos::math::Vec2f value{};
+		std::memcpy(&value, bytes, sizeof(value));
+		return MaterialParameterValue{value};
+	}
+	case eos::material::ParameterType::Vec3: {
+		eos::math::Vec3f value{};
+		std::memcpy(&value, bytes, sizeof(value));
+		return MaterialParameterValue{value};
+	}
+	case eos::material::ParameterType::Vec4: {
+		eos::math::Vec4f value{};
+		std::memcpy(&value, bytes, sizeof(value));
+		return MaterialParameterValue{value};
+	}
+	case eos::material::ParameterType::Unknown:
+		break;
+	}
+	return makeError("material parameter '" + std::string(name) + "' has an unknown reflected type", "eos.render");
 }
 
 Result<void> Renderer::setMaterialBaseColor(MaterialHandle handle, const eos::math::Vec4f& color) {
@@ -2421,8 +1729,8 @@ Result<void> Renderer::validateRenderable(const eos::world::RenderableDesc& desc
 	if (!featureMask)
 		return makeError(featureMask.error().message, featureMask.error().code);
 	for (const eos::material::PassKind kind : requiredPasses(definition, *material)) {
-		const uint32_t passMask =
-			resolvePassFeatureMask(mesh->featureMask, material->specializations, variantMaskFor(definition, kind));
+		const uint32_t passMask = resolvePassFeatureMask(
+			mesh->featureMask, material->specializations, materialVariantMaskFor(definition, kind));
 		if (auto result = validatePassRequirement(definition, kind, passMask, mesh, desc.mesh.index); !result)
 			return makeError(result.error().message, result.error().code);
 	}
@@ -2672,7 +1980,7 @@ Result<void> Renderer::validatePassRequirement(
 	uint32_t featureMask,
 	const Mesh* mesh,
 	uint32_t meshIndex) const {
-	const uint32_t index = passIndex(definition, kind);
+	const uint32_t index = materialPassIndex(definition, kind);
 	const bool declared = index != UINT32_MAX;
 	const bool fallbackPrepass = kind == eos::material::PassKind::Prepass && !declared;
 	const bool fallbackShadow = kind == eos::material::PassKind::Shadow && !declared;
@@ -2724,16 +2032,6 @@ Result<uint32_t> Renderer::resolveDrawFeatureMask(
 	return resolveFeatureMask(required, declared, material.specializations);
 }
 
-uint32_t Renderer::variantMaskFor(const MaterialDefinition& definition, eos::material::PassKind kind) const noexcept {
-	if (definition.desc != nullptr) {
-		if (const eos::material::PassDesc* pass = definition.desc->findPass(kind))
-			return pass->variantMask;
-		if (kind == eos::material::PassKind::Forward)
-			return definition.desc->declaredFeatureMask;
-	}
-	return eos::material::kDeformationFeatureMask;
-}
-
 std::vector<eos::material::PassKind>
 Renderer::requiredPasses(const MaterialDefinition& definition, const MaterialInstance& material) const {
 	std::vector<eos::material::PassKind> passes;
@@ -2744,9 +2042,9 @@ Renderer::requiredPasses(const MaterialDefinition& definition, const MaterialIns
 		passes.push_back(eos::material::PassKind::Shadow);
 	if (material.hasOutline && material.outlineWidth > 0.0f)
 		passes.push_back(eos::material::PassKind::Outline);
-	if (passIndex(definition, eos::material::PassKind::Overlay) != UINT32_MAX)
+	if (materialPassIndex(definition, eos::material::PassKind::Overlay) != UINT32_MAX)
 		passes.push_back(eos::material::PassKind::Overlay);
-	if (passIndex(definition, eos::material::PassKind::Eyebrow) != UINT32_MAX)
+	if (materialPassIndex(definition, eos::material::PassKind::Eyebrow) != UINT32_MAX)
 		passes.push_back(eos::material::PassKind::Eyebrow);
 	return passes;
 }
@@ -2779,7 +2077,7 @@ Result<PipelineRef> Renderer::requestPassPipeline(
 	if (auto result = validatePassRequirement(definition, kind, featureMask, mesh, meshIndex); !result)
 		return makeError(result.error().message, result.error().code);
 
-	const uint32_t index = passIndex(definition, kind);
+	const uint32_t index = materialPassIndex(definition, kind);
 	const bool declared = index != UINT32_MAX;
 	const bool fallbackPrepass = kind == eos::material::PassKind::Prepass && !declared;
 
@@ -3037,7 +2335,7 @@ Result<void> Renderer::resolvePreparedItems(bool failFast) {
 		auto& materialRefs = resolved[materialIndex];
 		const auto request = [&](eos::material::PassKind kind) -> Result<void> {
 			const uint32_t passMask = resolvePassFeatureMask(
-				item.requiredFeatureMask, item.specializationMask, variantMaskFor(definition, kind));
+				item.requiredFeatureMask, item.specializationMask, materialVariantMaskFor(definition, kind));
 			const PassVariantKey key{kind, passMask};
 			PipelineRef ref;
 			const auto found = materialRefs.find(key);
@@ -3228,7 +2526,7 @@ void Renderer::buildBatches(const world::Camera& camera) {
 			}
 			const MaterialDefinition& definition = definitions_[material->definition];
 			const uint32_t mask = resolvePassFeatureMask(
-				item.requiredFeatureMask, item.specializationMask, variantMaskFor(definition, kind));
+				item.requiredFeatureMask, item.specializationMask, materialVariantMaskFor(definition, kind));
 			const uint32_t stencilReference = resolvedStencilReference(item);
 			const uint32_t meshIndex = item.mesh.index;
 			const uint32_t materialIndex = item.material.index;
@@ -3309,7 +2607,7 @@ void Renderer::buildBatches(const world::Camera& camera) {
 			}
 			const MaterialDefinition& definition = definitions_[material->definition];
 			const uint32_t mask = resolvePassFeatureMask(
-				item.requiredFeatureMask, item.specializationMask, variantMaskFor(definition, kind));
+				item.requiredFeatureMask, item.specializationMask, materialVariantMaskFor(definition, kind));
 			const bool transparentDraw = transparentPass && transparent(*material);
 			const uint32_t queue = queueFor(item, *material, kind, transparentDraw);
 			const uint32_t priority = priorityFor(item, *material, kind, transparentDraw);
@@ -3359,14 +2657,14 @@ void Renderer::buildBatches(const world::Camera& camera) {
 		eos::material::PassKind::Overlay,
 		[this](const MaterialInstance& material) {
 			return material.definition < definitions_.size() &&
-				   passIndex(definitions_[material.definition], eos::material::PassKind::Overlay) != UINT32_MAX;
+				   materialPassIndex(definitions_[material.definition], eos::material::PassKind::Overlay) != UINT32_MAX;
 		},
 		false);
 	appendPass(
 		eos::material::PassKind::Eyebrow,
 		[this](const MaterialInstance& material) {
 			return material.definition < definitions_.size() &&
-				   passIndex(definitions_[material.definition], eos::material::PassKind::Eyebrow) != UINT32_MAX;
+				   materialPassIndex(definitions_[material.definition], eos::material::PassKind::Eyebrow) != UINT32_MAX;
 		},
 		false);
 
@@ -3736,19 +3034,20 @@ Result<void> Renderer::render(
 	frameGraph_.preserve(prepassId);
 	frameGraph_.preserve(prepassDepth);
 
-	ShadowPass{}.addToFrameGraph(*this, frameGraph_);
-	PrepassPass{}.addToFrameGraph(*this, frameGraph_, prepassDepth, prepassNormal, prepassId);
-	ForwardPass{}.addToFrameGraph(*this, frameGraph_, hdrMsaa, hdrResolved, depthMsaa);
+	PassResources passResources;
+	ShadowPass{}.addToFrameGraph(frameGraph_, passResources);
+	PrepassPass{}.addToFrameGraph(frameGraph_, passResources, prepassDepth, prepassNormal, prepassId);
+	ForwardPass{}.addToFrameGraph(frameGraph_, passResources, hdrMsaa, hdrResolved, depthMsaa);
 	bool anyEdgeGroupEnabled = false;
 	edgeGroups_.forEach([&](EdgeGroupHandle, const EdgeGroupDesc& group) {
 		anyEdgeGroupEnabled = anyEdgeGroupEnabled || group.enabled;
 	});
 	const bool edgesActive = edge_ != nullptr && anyEdgeGroupEnabled;
 	if (edgesActive) {
-		EdgeMaskPass{}.addToFrameGraph(*this, frameGraph_, prepassDepth, prepassNormal, prepassId, edgeMask);
-		EdgePass{}.addToFrameGraph(*this, frameGraph_, hdrResolved, edgeMask);
+		EdgeMaskPass{}.addToFrameGraph(frameGraph_, passResources, prepassDepth, prepassNormal, prepassId, edgeMask);
+		EdgePass{}.addToFrameGraph(frameGraph_, passResources, hdrResolved, edgeMask);
 	}
-	OutputPass{}.addToFrameGraph(*this, frameGraph_, hdrResolved, finalTarget, outputPipeline);
+	OutputPass{}.addToFrameGraph(frameGraph_, passResources, hdrResolved, finalTarget);
 
 	frameGraph_.compile();
 	if (auto result = ensureHdrBindGroup(frameGraph_.textureView(hdrResolved)); !result)
@@ -3764,6 +3063,32 @@ Result<void> Renderer::render(
 		if (auto result = ensureEdgeBindGroup(frameGraph_.textureView(edgeMask)); !result)
 			return result;
 	}
+
+	passResources.shadowCascadeViews = shadowCascadeViews_;
+	passResources.shadowCastingBindGroup = shadowCastingBindGroup_;
+	passResources.viewBindGroup = viewBindGroup_;
+	passResources.passParamsBindGroup = passParamsBindGroup_;
+	passResources.passParamsOffsets = passParamsOffsets_;
+	passResources.objectBindGroup = objectBindGroup_;
+	passResources.edgeMaskBindGroup = edgeMaskBindGroup_;
+	passResources.edgeBindGroup = edgeBindGroup_;
+	passResources.hdrBindGroup = hdrBindGroup_;
+	passResources.outputParamsBindGroup = outputParamsBindGroup_;
+	passResources.shadowBatches = shadowBatches_;
+	passResources.prepassBatches = prepassBatches_;
+	passResources.forwardDraws = forwardDraws_;
+	passResources.edgeMaskPipeline =
+		preparedEdgeMask_ ? pipelines_.get(preparedEdgeMask_.pipelineId) : wgpu::RenderPipeline{};
+	passResources.edgePipeline = preparedEdge_ ? pipelines_.get(preparedEdge_.pipelineId) : wgpu::RenderPipeline{};
+	passResources.outputPipeline = outputPipeline;
+	passResources.stats = &stats_;
+	passResources.drawBatches =
+		+[](void* context,
+			wgpu::RenderPassEncoder& pass,
+			std::span<const Batch> batches,
+			eos::material::PassKind kind,
+			eos::gpu::FrameStats& stats) { static_cast<Renderer*>(context)->drawBatches(pass, batches, kind, stats); };
+	passResources.drawContext = this;
 
 	wgpu::CommandEncoder encoder = device_.CreateCommandEncoder();
 	frameGraph_.execute(encoder);
@@ -3945,7 +3270,7 @@ Result<void> Renderer::ensureHdrBindGroup(const wgpu::TextureView& view) {
 	return {};
 }
 
-Result<Renderer::MaterialDefinition>
+Result<MaterialDefinition>
 Renderer::rebuildDefinition(const MaterialDefinition& definition, const eos::material::MaterialDesc& description) {
 	if (definition.desc == nullptr)
 		return makeError("cannot reload a definition without a current description", "eos.render");
@@ -4049,7 +3374,7 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 		if (definitions_[material.definition].libraryIndex != libraryIndex)
 			continue;
 		const MaterialDefinition& definition = *pendingByIndex[material.definition];
-		const eos::material::PassDesc* forward = forwardPass(definition);
+		const eos::material::PassDesc* forward = materialForwardPass(definition);
 		if (forward == nullptr)
 			return makeError("reloaded material has no forward pass", "eos.render");
 
@@ -4066,7 +3391,7 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 		candidate.castShadow = shadowFlags.cast;
 		candidate.receiveShadow = shadowFlags.receive;
 		candidate.selfShadow = shadowFlags.self;
-		candidate = resolveInstanceState(definition, std::move(candidate));
+		candidate = resolveMaterialInstanceState(definition, std::move(candidate));
 		if (!isDefaultStencil(candidate.prepassState.stencil))
 			return makeError("stencil state is forward-only and cannot be used on the prepass", "eos.render");
 
@@ -4092,17 +3417,18 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 			candidate.outlineEnableParameter.empty()
 				? (outlinePass != nullptr ? 1.0f : 0.0f)
 				: materialFloatParameter(candidate.parameters, description, candidate.outlineEnableParameter, 0.0f);
-		candidate.specializations = materialSpecializations(candidate.parameters, description, candidate.receiveShadow);
+		candidate.specializations =
+			materialInstanceSpecializations(candidate.parameters, description, candidate.receiveShadow);
 
 		PendingMaterial entry;
 		entry.index = materialIndex;
 		entry.shadow = shadowFlags;
 		entry.instance = std::move(candidate);
-		if (auto result = buildMaterialBindGroups(
-				definition, entry.instance, entry.bindGroup, entry.prepassBindGroup, entry.shadowBindGroup);
-			!result) {
+		if (auto result = materials_.bindMaterial(definition, entry.instance); !result)
 			return makeError(result.error().message, result.error().code);
-		}
+		entry.bindGroup = entry.instance.bindGroup;
+		entry.prepassBindGroup = entry.instance.prepassBindGroup;
+		entry.shadowBindGroup = entry.instance.shadowBindGroup;
 		pendingMaterials.push_back(std::move(entry));
 		pendingByMaterial[materialIndex] = &pendingMaterials.back();
 	}
@@ -4129,8 +3455,8 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 		if (!featureMask)
 			return makeError(featureMask.error().message, featureMask.error().code);
 		for (const eos::material::PassKind kind : requiredPasses(definition, instance)) {
-			const uint32_t passMask =
-				resolvePassFeatureMask(mesh->featureMask, instance.specializations, variantMaskFor(definition, kind));
+			const uint32_t passMask = resolvePassFeatureMask(
+				mesh->featureMask, instance.specializations, materialVariantMaskFor(definition, kind));
 			if (auto result = validatePassRequirement(definition, kind, passMask, mesh, item.mesh.index); !result)
 				return makeError(result.error().message, result.error().code);
 			const PassVariantKey key{kind, passMask};
@@ -4169,7 +3495,7 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 		material.shadowBindGroup = entry.shadowBindGroup;
 		material.passes.clear();
 
-		if (auto result = uploadMaterialUniform(material); !result)
+		if (auto result = materials_.uploadUniform(material); !result)
 			return result;
 	}
 	preparedRequirements_ = std::move(nextRequirements);
@@ -4196,8 +3522,6 @@ void Renderer::shutdown() {
 	hdrBindGroup_ = {};
 	hdrView_ = {};
 	hdrSampler_ = {};
-	samplerCache_.clear();
-	defaultTextures_.clear();
 	viewBuffer_ = {};
 	objectBuffer_ = {};
 	outputBuffer_ = {};
@@ -4255,8 +3579,6 @@ void Renderer::shutdown() {
 	instanceIndices_.clear();
 	instanceIndexBuffer_ = {};
 	instanceIndexCapacity_ = 0;
-	morphBuffer_ = {};
-	morphCapacity_ = 0;
 	morphWeightBuffer_ = {};
 	morphWeightCapacity_ = 0;
 	characterData_.clear();

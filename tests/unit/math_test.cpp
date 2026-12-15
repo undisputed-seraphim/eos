@@ -87,6 +87,24 @@ BOOST_AUTO_TEST_CASE(frustum_culling) {
 	BOOST_CHECK(!frustum.intersects({{-1.0f, -1.0f, 20.0f}, {1.0f, 1.0f, 22.0f}}));
 }
 
+BOOST_AUTO_TEST_CASE(decompose_trs_round_trip) {
+	const Vec3f translation{1.0f, -2.0f, 3.5f};
+	const Quat rotation = fromEuler(0.45f, -0.3f, 0.8f);
+	const Vec3f scale{2.0f, 3.0f, 0.5f};
+	const Transform decomposed = decomposeTrs(compose(translation, rotation, scale));
+	BOOST_CHECK(nearlyEqual(decomposed.translation, translation, 1e-5f));
+	BOOST_CHECK(nearlyEqual(decomposed.scale, scale, 1e-5f));
+	BOOST_CHECK(nearlyEqual(rotate(decomposed.rotation, {1.0f, 0.0f, 0.0f}), rotate(rotation, {1.0f, 0.0f, 0.0f}), 1e-5f));
+
+	const Transform reflected = decomposeTrs(compose({0.0f, 0.0f, 0.0f}, rotation, {-2.0f, 3.0f, 0.5f}));
+	BOOST_CHECK(nearlyEqual(reflected.scale, {-2.0f, 3.0f, 0.5f}, 1e-3f));
+	const Mat4f rebuilt = compose(reflected.translation, reflected.rotation, reflected.scale);
+	const Mat4f original = compose({0.0f, 0.0f, 0.0f}, rotation, {-2.0f, 3.0f, 0.5f});
+	for (size_t column = 0; column < 4; ++column)
+		for (size_t row = 0; row < 4; ++row)
+			BOOST_CHECK_SMALL(rebuilt(column, row) - original(column, row), 1e-4f);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 } // namespace

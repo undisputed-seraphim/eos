@@ -41,6 +41,12 @@ struct VrmViewerOptions {
 };
 
 struct VrmViewerScene {
+	VrmViewerScene() = default;
+	VrmViewerScene(const VrmViewerScene&) = delete;
+	VrmViewerScene& operator=(const VrmViewerScene&) = delete;
+	VrmViewerScene(VrmViewerScene&& other) noexcept;
+	VrmViewerScene& operator=(VrmViewerScene&& other) noexcept;
+
 	eos::world::Scene scene;
 	std::shared_ptr<eos::asset_runtime::AssetResources> resources;
 	eos::asset_runtime::Instance instance;

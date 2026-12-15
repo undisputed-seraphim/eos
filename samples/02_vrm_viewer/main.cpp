@@ -423,8 +423,9 @@ public:
 			SDL_RemoveEventWatch(&VrmViewerApp::eventWatch, this);
 		captureTexture_ = {};
 		captureView_ = {};
-		viewerScene_.resources.reset();
 		viewerScene_.instance = {};
+		viewerScene_.scene = {};
+		viewerScene_.resources.reset();
 		renderer_.shutdown();
 		if (surface_)
 			surface_->unconfigure();
@@ -462,9 +463,11 @@ private:
 			std::fprintf(stderr, "VRM scene setup failed: %s\n", built.error().message.c_str());
 			return false;
 		}
+		viewerScene_.instance = {};
 		viewerScene_.scene = std::move(built->scene);
-		viewerScene_.resources = std::move(built->resources);
+		built->instance.rebindScene(viewerScene_.scene);
 		viewerScene_.instance = std::move(built->instance);
+		viewerScene_.resources = std::move(built->resources);
 		viewerScene_.view = built->view;
 		initOrbit();
 		return true;
@@ -582,13 +585,12 @@ private:
 	}
 
 	AppOptions options_;
-	eos::samples::VrmViewerScene viewerScene_;
-	std::shared_ptr<eos::asset_runtime::AssetResources> resourcesHolder_;
 	SDL_Window* window_ = nullptr;
 	wgpu::Instance instance_;
 	eos::gpu::Context context_;
 	std::optional<eos::gpu::Surface> surface_;
 	eos::render::Renderer renderer_;
+	eos::samples::VrmViewerScene viewerScene_;
 	wgpu::Texture captureTexture_;
 	wgpu::TextureView captureView_;
 	uint32_t width_ = 0;

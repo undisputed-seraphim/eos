@@ -842,7 +842,7 @@ int main() {
 			std::make_shared<eos::asset_runtime::AssetResources>(std::move(*uploaded));
 		eos::world::Scene plainScene;
 		eos::asset_runtime::InstanceOptions noEdges;
-		auto plain = eos::asset_runtime::instantiate(plainScene, *resources, noEdges);
+		auto plain = eos::asset_runtime::instantiate(plainScene, resources, noEdges);
 		if (!plain) {
 			std::fprintf(stderr, "VRM fixture instantiate failed: %s\n", plain.error().message.c_str());
 			return 1;
@@ -885,11 +885,80 @@ int main() {
 			std::fprintf(stderr, "VRM morph animation never reached the renderable\n");
 			return 1;
 		}
+		// Expression material binds clone the source material per instance,
+		// update the instance renderables and restore the base parameter when
+		// the expression weight returns to zero.
+		if (resources->materials().empty()) {
+			std::fprintf(stderr, "VRM fixture has no material for expression binds\n");
+			return 1;
+		}
+		const eos::world::MaterialHandle sourceMaterial = resources->materials()[0];
+		auto baseColor = renderer.getMaterialParameter(sourceMaterial, "baseColor");
+		if (!baseColor) {
+			std::fprintf(stderr, "VRM base colour query failed: %s\n", baseColor.error().message.c_str());
+			return 1;
+		}
+		const auto* baseVec = std::get_if<eos::math::Vec4f>(&*baseColor);
+		if (baseVec == nullptr) {
+			std::fprintf(stderr, "VRM base colour is not a vec4\n");
+			return 1;
+		}
+		eos::world::ExpressionDefinition tint;
+		tint.name = "materialTint";
+		tint.preset = false;
+		tint.materialColorBinds.push_back({0, "baseColor", {0.2f, 0.4f, 0.6f, 1.0f}, 1.0f});
+		const std::array<eos::world::ExpressionDefinition, 1> tintDefinitions = {tint};
+		plain->pose.setExpressions(tintDefinitions);
+		plain->pose.setExpressionWeight("materialTint", 1.0f);
+		if (auto applied = plain->applyPose(plainScene); !applied) {
+			std::fprintf(stderr, "VRM expression pose apply failed: %s\n", applied.error().message.c_str());
+			return 1;
+		}
+		if (plain->ownedMaterials.size() != 1u) {
+			std::fprintf(stderr, "expression material bind did not create one per-instance clone\n");
+			return 1;
+		}
+		const eos::world::MaterialHandle cloneMaterial = plain->ownedMaterials.front();
+		bool cloneAssigned = false;
+		plainScene.renderables().forEach([&](eos::world::Entity, const eos::world::Renderable& renderable) {
+			cloneAssigned = cloneAssigned || renderable.material == cloneMaterial;
+		});
+		if (!cloneAssigned) {
+			std::fprintf(stderr, "expression material clone was not assigned to instance renderables\n");
+			return 1;
+		}
+		auto tinted = renderer.getMaterialParameter(cloneMaterial, "baseColor");
+		if (!tinted) {
+			std::fprintf(stderr, "expression material query failed: %s\n", tinted.error().message.c_str());
+			return 1;
+		}
+		const auto* tintedVec = std::get_if<eos::math::Vec4f>(&*tinted);
+		if (tintedVec == nullptr || std::abs(tintedVec->x - 0.2f) > 0.01f || std::abs(tintedVec->y - 0.4f) > 0.01f ||
+			std::abs(tintedVec->z - 0.6f) > 0.01f) {
+			std::fprintf(stderr, "expression material colour bind did not update the clone\n");
+			return 1;
+		}
+		plain->pose.setExpressionWeight("materialTint", 0.0f);
+		if (auto applied = plain->applyPose(plainScene); !applied) {
+			std::fprintf(stderr, "VRM expression reset apply failed: %s\n", applied.error().message.c_str());
+			return 1;
+		}
+		auto restored = renderer.getMaterialParameter(cloneMaterial, "baseColor");
+		if (!restored) {
+			std::fprintf(stderr, "expression material restore query failed: %s\n", restored.error().message.c_str());
+			return 1;
+		}
+		const auto* restoredVec = std::get_if<eos::math::Vec4f>(&*restored);
+		if (restoredVec == nullptr || std::abs(restoredVec->x - baseVec->x) > 0.001f ||
+			std::abs(restoredVec->y - baseVec->y) > 0.001f || std::abs(restoredVec->z - baseVec->z) > 0.001f) {
+			std::fprintf(stderr, "expression material bind did not restore the base colour\n");
+			return 1;
+		}
 
 		eos::asset_runtime::InstanceOptions withEdges;
 		withEdges.edges = true;
 		eos::world::Scene vrmEdgeScene;
-		auto edged = eos::asset_runtime::instantiate(vrmEdgeScene, *resources, withEdges);
+		auto edged = eos::asset_runtime::instantiate(vrmEdgeScene, resources, withEdges);
 		if (!edged || !edged->edgeGroup) {
 			std::fprintf(stderr, "VRM edge group was not allocated when enabled\n");
 			return 1;
@@ -918,7 +987,8 @@ int main() {
 				std::fprintf(stderr, "rotated-head VRM upload failed: %s\n", rotatedUploaded.error().message.c_str());
 				return 1;
 			}
-			eos::asset_runtime::AssetResources rotatedResources = std::move(*rotatedUploaded);
+			auto rotatedResources =
+				std::make_shared<eos::asset_runtime::AssetResources>(std::move(*rotatedUploaded));
 			eos::world::Scene rotatedScene;
 			auto rotated = eos::asset_runtime::instantiate(rotatedScene, rotatedResources, noEdges);
 			if (!rotated) {
@@ -966,7 +1036,8 @@ int main() {
 				std::fprintf(stderr, "material-less VRM upload failed: %s\n", uploadedMaterialless.error().message.c_str());
 				return 1;
 			}
-			eos::asset_runtime::AssetResources materiallessResources = std::move(*uploadedMaterialless);
+			auto materiallessResources =
+				std::make_shared<eos::asset_runtime::AssetResources>(std::move(*uploadedMaterialless));
 			eos::world::Scene fallbackScene;
 			auto fallback = eos::asset_runtime::instantiate(fallbackScene, materiallessResources, noEdges);
 			if (!fallback || fallbackScene.renderables().size() != 1u) {
@@ -1020,8 +1091,8 @@ int main() {
 			secondCharacter.stencilReference = 5;
 			secondOptions.character = secondCharacter;
 
-			auto first = eos::asset_runtime::instantiate(crowdScene, *resources, firstOptions);
-			auto second = eos::asset_runtime::instantiate(crowdScene, *resources, secondOptions);
+			auto first = eos::asset_runtime::instantiate(crowdScene, resources, firstOptions);
+			auto second = eos::asset_runtime::instantiate(crowdScene, resources, secondOptions);
 			if (!first || !second) {
 				std::fprintf(stderr, "two-instance Seed-san instantiate failed\n");
 				return 1;

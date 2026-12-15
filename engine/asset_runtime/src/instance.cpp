@@ -6,9 +6,10 @@
 
 namespace eos::asset_runtime {
 
+Instance::~Instance() { release(); }
+
 Instance::Instance(Instance&& other) noexcept
-	: resources(other.resources)
-	, root(other.root)
+	: root(other.root)
 	, nodeEntities(std::move(other.nodeEntities))
 	, nodeRenderables(std::move(other.nodeRenderables))
 	, skins(std::move(other.skins))
@@ -20,11 +21,17 @@ Instance::Instance(Instance&& other) noexcept
 	, edgeGroup(other.edgeGroup)
 	, humanoid(std::move(other.humanoid))
 	, pose(std::move(other.pose))
+	, scene_(other.scene_)
+	, renderer_(other.renderer_)
+	, resources_(std::move(other.resources_))
+	, materialOverrides_(std::move(other.materialOverrides_))
+	, baseMaterialParameters_(std::move(other.baseMaterialParameters_))
 	, player_(std::move(other.player_))
 	, activeClip_(other.activeClip_)
 	, bound_(other.bound_)
 	, springBones_(std::move(other.springBones_)) {
-	other.resources = nullptr;
+	other.scene_ = nullptr;
+	other.renderer_ = nullptr;
 	other.root = {};
 	other.character = {};
 	other.edgeGroup = {};
@@ -34,7 +41,7 @@ Instance::Instance(Instance&& other) noexcept
 Instance& Instance::operator=(Instance&& other) noexcept {
 	if (this == &other)
 		return *this;
-	resources = other.resources;
+	release();
 	root = other.root;
 	nodeEntities = std::move(other.nodeEntities);
 	nodeRenderables = std::move(other.nodeRenderables);
@@ -47,11 +54,17 @@ Instance& Instance::operator=(Instance&& other) noexcept {
 	edgeGroup = other.edgeGroup;
 	humanoid = std::move(other.humanoid);
 	pose = std::move(other.pose);
+	scene_ = other.scene_;
+	renderer_ = other.renderer_;
+	resources_ = std::move(other.resources_);
+	materialOverrides_ = std::move(other.materialOverrides_);
+	baseMaterialParameters_ = std::move(other.baseMaterialParameters_);
 	player_ = std::move(other.player_);
 	activeClip_ = other.activeClip_;
 	bound_ = other.bound_;
 	springBones_ = std::move(other.springBones_);
-	other.resources = nullptr;
+	other.scene_ = nullptr;
+	other.renderer_ = nullptr;
 	other.root = {};
 	other.character = {};
 	other.edgeGroup = {};
@@ -59,13 +72,53 @@ Instance& Instance::operator=(Instance&& other) noexcept {
 	return *this;
 }
 
+void Instance::release() noexcept {
+	if (scene_ != nullptr) {
+		for (auto it = entities.rbegin(); it != entities.rend(); ++it)
+			scene_->destroy(*it);
+	}
+	if (renderer_ != nullptr) {
+		for (const auto skin : skins)
+			(void)renderer_->destroySkin(skin);
+		for (const auto material : ownedMaterials)
+			(void)renderer_->destroyMaterial(material);
+		if (character)
+			(void)renderer_->destroyCharacter(character);
+		if (edgeGroup)
+			(void)renderer_->destroyEdgeGroup(edgeGroup);
+	}
+	entities.clear();
+	root = {};
+	nodeEntities.clear();
+	nodeRenderables.clear();
+	skins.clear();
+	skeletonOwners.clear();
+	materials.clear();
+	ownedMaterials.clear();
+	character = {};
+	edgeGroup = {};
+	humanoid = {};
+	springBones_.clear();
+	pose = {};
+	player_ = {};
+	activeClip_ = UINT32_MAX;
+	bound_ = false;
+	scene_ = nullptr;
+	renderer_ = nullptr;
+	resources_.reset();
+	materialOverrides_.clear();
+	baseMaterialParameters_.clear();
+}
+
 Result<void> Instance::applyPose(eos::world::Scene& scene) {
-	pose.apply(scene);
+	if (auto result = pose.apply(scene, this); !result)
+		return result;
 	scene.transforms().update();
 	return {};
 }
 
 Result<void> Instance::applyAnimation(eos::world::Scene& scene, size_t clipIndex, float time) {
+	const AssetResources* resources = resources_.get();
 	if (resources == nullptr || clipIndex >= resources->animations().size())
 		return makeError("glTF animation index is out of range", "eos.asset_runtime");
 	if (!pose.bound()) {
@@ -99,6 +152,121 @@ Result<void> Instance::applyAnimation(eos::world::Scene& scene, size_t clipIndex
 	return applyPose(scene);
 }
 
+Result<eos::world::MaterialHandle> Instance::expressionMaterialHandle(uint32_t sourceIndex) {
+	if (resources_ == nullptr || renderer_ == nullptr || scene_ == nullptr)
+		return makeError("instance is not bound to resources", "eos.asset_runtime");
+	if (sourceIndex >= resources_->materials().size())
+		return makeError("expression references an unknown material index", "eos.asset_runtime");
+	for (auto it = materialOverrides_.rbegin(); it != materialOverrides_.rend(); ++it) {
+		if (it->first == sourceIndex)
+			return it->second;
+	}
+	const eos::world::MaterialHandle source = resources_->materials()[sourceIndex];
+	auto cloned = renderer_->cloneMaterial(source);
+	if (!cloned)
+		return makeError(cloned.error().message, cloned.error().code);
+	ownedMaterials.push_back(*cloned);
+	materialOverrides_.emplace_back(sourceIndex, *cloned);
+	materials.push_back(*cloned);
+	for (const eos::world::Entity entity : entities) {
+		eos::world::Renderable* renderable = scene_->renderables().get(entity);
+		if (renderable != nullptr && renderable->material == source)
+			renderable->material = *cloned;
+	}
+	return *cloned;
+}
+
+Result<eos::render::MaterialParameterValue>
+Instance::baseMaterialParameter(eos::world::MaterialHandle handle, std::string_view name) {
+	const auto key = std::make_pair(handle.index, std::string(name));
+	const auto found = baseMaterialParameters_.find(key);
+	if (found != baseMaterialParameters_.end())
+		return found->second;
+	if (renderer_ == nullptr)
+		return makeError("instance has no renderer", "eos.asset_runtime");
+	auto value = renderer_->getMaterialParameter(handle, name);
+	if (!value)
+		return makeError(value.error().message, value.error().code);
+	baseMaterialParameters_.emplace(key, *value);
+	return *value;
+}
+
+Result<void> Instance::applyMaterialColor(const eos::world::ResolvedMaterialColorBinding& binding) {
+	if (binding.weight <= 0.0f) {
+		bool hasOverride = false;
+		for (const auto& entry : materialOverrides_)
+			hasOverride = hasOverride || entry.first == binding.material;
+		if (!hasOverride)
+			return {};
+	}
+	auto handle = expressionMaterialHandle(binding.material);
+	if (!handle)
+		return makeError(handle.error().message, handle.error().code);
+	auto base = baseMaterialParameter(*handle, binding.parameter);
+	if (!base)
+		return makeError(base.error().message, base.error().code);
+	const auto* baseColor = std::get_if<eos::math::Vec4f>(&*base);
+	if (baseColor == nullptr)
+		return makeError(
+			"expression colour bind parameter '" + binding.parameter + "' is not a vec4", "eos.asset_runtime");
+	const eos::math::Vec4f target =
+		binding.weight <= 0.0f ? *baseColor : *baseColor + (binding.color - *baseColor) * binding.weight;
+	return renderer_->setMaterialParameter(*handle, binding.parameter, target);
+}
+
+Result<void>
+Instance::applyMaterialTextureTransform(const eos::world::ResolvedMaterialTextureTransformBinding& binding) {
+	if (binding.weight <= 0.0f) {
+		bool hasOverride = false;
+		for (const auto& entry : materialOverrides_)
+			hasOverride = hasOverride || entry.first == binding.material;
+		if (!hasOverride)
+			return {};
+	}
+	auto handle = expressionMaterialHandle(binding.material);
+	if (!handle)
+		return makeError(handle.error().message, handle.error().code);
+	if (!binding.uvParameter.empty()) {
+		auto base = baseMaterialParameter(*handle, binding.uvParameter);
+		if (!base)
+			return makeError(base.error().message, base.error().code);
+		const auto* baseUv = std::get_if<eos::math::Vec4f>(&*base);
+		if (baseUv == nullptr) {
+			return makeError(
+				"expression texture bind parameter '" + binding.uvParameter + "' is not a vec4", "eos.asset_runtime");
+		}
+		const eos::math::Vec4f targetUv =
+			binding.weight <= 0.0f
+				? *baseUv
+				: *baseUv + (eos::math::Vec4f{binding.offset.x, binding.offset.y, binding.scale.x, binding.scale.y} -
+							 *baseUv) *
+								binding.weight;
+		if (auto result = renderer_->setMaterialParameter(*handle, binding.uvParameter, targetUv); !result)
+			return result;
+	}
+	if (!binding.rotationParameter.empty()) {
+		auto base = baseMaterialParameter(*handle, binding.rotationParameter);
+		if (!base)
+			return makeError(base.error().message, base.error().code);
+		const auto* baseRotation = std::get_if<eos::math::Vec4f>(&*base);
+		if (baseRotation == nullptr) {
+			return makeError(
+				"expression texture bind parameter '" + binding.rotationParameter + "' is not a vec4",
+				"eos.asset_runtime");
+		}
+		const eos::math::Vec4f targetRotation =
+			binding.weight <= 0.0f
+				? *baseRotation
+				: *baseRotation + (eos::math::Vec4f{binding.rotation, binding.texCoord, 0.0f, 0.0f} - *baseRotation) *
+									  binding.weight;
+		if (auto result = renderer_->setMaterialParameter(*handle, binding.rotationParameter, targetRotation);
+			!result) {
+			return result;
+		}
+	}
+	return {};
+}
+
 eos::world::Entity Instance::humanoidBone(std::string_view name) const noexcept { return humanoid.find(name); }
 
 eos::math::Vec3f Instance::headForward(const eos::world::Scene& scene) const noexcept {
@@ -112,13 +280,11 @@ eos::math::Vec3f Instance::headRight(const eos::world::Scene& scene) const noexc
 namespace {
 
 struct InstanceGuard {
-	eos::world::Scene& scene;
-	eos::render::Renderer& renderer;
 	Instance& instance;
 	bool committed = false;
 	~InstanceGuard() {
 		if (!committed)
-			destroyInstance(scene, renderer, instance);
+			instance.release();
 	}
 	void commit() noexcept { committed = true; }
 };
@@ -126,13 +292,16 @@ struct InstanceGuard {
 } // namespace
 
 Result<Instance>
-instantiate(eos::world::Scene& scene, const AssetResources& resources, const InstanceOptions& options) {
-	eos::render::Renderer* renderer = resources.renderer();
-	if (renderer == nullptr)
+instantiate(eos::world::Scene& scene, std::shared_ptr<const AssetResources> resources, const InstanceOptions& options) {
+	if (resources == nullptr || resources->renderer() == nullptr)
 		return makeError("asset resources have no renderer", "eos.asset_runtime");
+	eos::render::Renderer* renderer = resources->renderer();
 	Instance result;
-	result.resources = &resources;
-	InstanceGuard guard{scene, *renderer, result};
+	result.scene_ = &scene;
+	result.renderer_ = renderer;
+	result.resources_ = std::move(resources);
+	InstanceGuard guard{result};
+	const AssetResources& assetResources = *result.resources_;
 
 	const auto createEntity = [&]() {
 		const eos::world::Entity entity = scene.create();
@@ -161,28 +330,29 @@ instantiate(eos::world::Scene& scene, const AssetResources& resources, const Ins
 		if (!handle)
 			return makeError(handle.error().message, handle.error().code);
 		result.ownedMaterials.push_back(*handle);
+		result.materialOverrides_.emplace_back(overrideDesc.sourceMaterial, *handle);
 	}
-	const auto resourceMaterials = resources.materials();
+	const auto resourceMaterials = assetResources.materials();
 	result.materials.assign(resourceMaterials.begin(), resourceMaterials.end());
 	for (const auto handle : result.ownedMaterials)
 		result.materials.push_back(handle);
 
 	result.root = createEntity();
-	result.nodeEntities.resize(resources.nodes().size());
-	result.nodeRenderables.resize(resources.nodes().size());
-	for (size_t index = 0; index < resources.nodes().size(); ++index) {
+	result.nodeEntities.resize(assetResources.nodes().size());
+	result.nodeRenderables.resize(assetResources.nodes().size());
+	for (size_t index = 0; index < assetResources.nodes().size(); ++index) {
 		result.nodeEntities[index] = createEntity();
-		scene.transforms().setLocal(result.nodeEntities[index], resources.nodes()[index].local);
+		scene.transforms().setLocal(result.nodeEntities[index], assetResources.nodes()[index].local);
 	}
-	for (size_t index = 0; index < resources.nodes().size(); ++index) {
-		const uint32_t parent = resources.nodes()[index].parent;
+	for (size_t index = 0; index < assetResources.nodes().size(); ++index) {
+		const uint32_t parent = assetResources.nodes()[index].parent;
 		const eos::world::Entity parentEntity =
 			parent < result.nodeEntities.size() ? result.nodeEntities[parent] : result.root;
 		scene.transforms().setParent(result.nodeEntities[index], parentEntity);
 	}
 
-	result.humanoid.bones.reserve(resources.humanoidBones().size());
-	for (const HumanoidBoneTemplate& bone : resources.humanoidBones()) {
+	result.humanoid.bones.reserve(assetResources.humanoidBones().size());
+	for (const HumanoidBoneTemplate& bone : assetResources.humanoidBones()) {
 		if (bone.node >= result.nodeEntities.size())
 			continue;
 		result.humanoid.bones.push_back({bone.name, result.nodeEntities[bone.node]});
@@ -192,12 +362,12 @@ instantiate(eos::world::Scene& scene, const AssetResources& resources, const Ins
 	scene.transforms().update();
 	if (result.humanoid.headEntity) {
 		result.humanoid.restHeadWorldRotation =
-			eos::world::Humanoid::decomposeRotation(scene.transforms().world(result.humanoid.headEntity));
+			eos::math::decomposeTrs(scene.transforms().world(result.humanoid.headEntity)).rotation;
 	}
 
-	result.skins.reserve(resources.skins().size());
-	result.skeletonOwners.reserve(resources.skins().size());
-	for (const SkinTemplate& skin : resources.skins()) {
+	result.skins.reserve(assetResources.skins().size());
+	result.skeletonOwners.reserve(assetResources.skins().size());
+	for (const SkinTemplate& skin : assetResources.skins()) {
 		auto handle = renderer->createSkin();
 		if (!handle)
 			return makeError(handle.error().message, handle.error().code);
@@ -219,17 +389,18 @@ instantiate(eos::world::Scene& scene, const AssetResources& resources, const Ins
 	}
 
 	const auto overriddenMaterial = [&](eos::world::MaterialHandle source) -> eos::world::MaterialHandle {
-		for (size_t index = 0; index < options.materialOverrides.size(); ++index) {
-			const size_t sourceIndex = options.materialOverrides[index].sourceMaterial;
-			if (sourceIndex < resources.materials().size() && resources.materials()[sourceIndex] == source &&
-				index < result.ownedMaterials.size()) {
-				return result.ownedMaterials[index];
+		for (size_t index = 0; index < assetResources.materials().size(); ++index) {
+			if (assetResources.materials()[index] != source)
+				continue;
+			for (auto it = result.materialOverrides_.rbegin(); it != result.materialOverrides_.rend(); ++it) {
+				if (it->first == index)
+					return it->second;
 			}
 		}
 		return source;
 	};
 
-	for (const RenderTemplate& node : resources.renderNodes()) {
+	for (const RenderTemplate& node : assetResources.renderNodes()) {
 		const bool needsSkin = node.skin < result.skins.size();
 		eos::world::RenderableDesc desc;
 		desc.mesh = node.mesh;
@@ -251,35 +422,14 @@ instantiate(eos::world::Scene& scene, const AssetResources& resources, const Ins
 			result.nodeRenderables[nodeIndex].push_back(entity);
 	}
 
-	result.springBones_.bind(scene, result.nodeEntities, resources.springBone());
+	result.springBones_.bind(scene, result.nodeEntities, assetResources.springBone());
 	guard.commit();
 	return result;
 }
 
 void destroyInstance(eos::world::Scene& scene, eos::render::Renderer& renderer, Instance& instance) {
-	for (auto it = instance.entities.rbegin(); it != instance.entities.rend(); ++it)
-		scene.destroy(*it);
-	for (const auto skin : instance.skins)
-		(void)renderer.destroySkin(skin);
-	for (const auto material : instance.ownedMaterials)
-		(void)renderer.destroyMaterial(material);
-	if (instance.character)
-		(void)renderer.destroyCharacter(instance.character);
-	if (instance.edgeGroup)
-		(void)renderer.destroyEdgeGroup(instance.edgeGroup);
-	instance.entities.clear();
-	instance.root = {};
-	instance.nodeEntities.clear();
-	instance.nodeRenderables.clear();
-	instance.skins.clear();
-	instance.skeletonOwners.clear();
-	instance.materials.clear();
-	instance.ownedMaterials.clear();
-	instance.character = {};
-	instance.edgeGroup = {};
-	instance.humanoid = {};
-	instance.resources = nullptr;
-	instance.springBones_.clear();
+	(void)scene;
+	(void)renderer;
+	instance.release();
 }
-
 } // namespace eos::asset_runtime

@@ -330,6 +330,7 @@ public:
 			SDL_RemoveEventWatch(&GltfViewerApp::eventWatch, this);
 		captureTexture_ = {};
 		captureView_ = {};
+		assetInstance_ = {};
 		resources_.reset();
 		renderer_.shutdown();
 		if (surface_)
@@ -374,7 +375,10 @@ private:
 			std::fprintf(stderr, "glTF scene setup failed: %s\n", built.error().message.c_str());
 			return false;
 		}
+		assetInstance_ = {};
 		scene_ = std::move(built->scene);
+		built->instance.rebindScene(scene_);
+		assetInstance_ = std::move(built->instance);
 		resources_ = std::move(built->resources);
 		view_ = built->view;
 		view_.outputTransform = outputTransform_;
@@ -514,6 +518,7 @@ private:
 	eos::render::Renderer renderer_;
 	eos::render::View view_;
 	eos::world::Scene scene_;
+	eos::asset_runtime::Instance assetInstance_;
 	std::shared_ptr<eos::asset_runtime::AssetResources> resources_;
 	wgpu::Texture captureTexture_;
 	wgpu::TextureView captureView_;

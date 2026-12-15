@@ -1,9 +1,13 @@
 #pragma once
 
 #include <cstddef>
+#include <map>
+#include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "eos/asset_runtime/asset_resources.h"
@@ -38,15 +42,22 @@ struct InstanceOptions {
 // One instantiated character/asset inside a shared world::Scene. The instance
 // owns its entities, skins, optional character and edge group, animation pose
 // and spring-bone state; GPU asset data stays shared in AssetResources.
-class Instance {
+class Instance : private eos::world::ExpressionMaterialBinder {
 public:
 	Instance() = default;
+	~Instance();
 	Instance(const Instance&) = delete;
 	Instance& operator=(const Instance&) = delete;
 	Instance(Instance&& other) noexcept;
 	Instance& operator=(Instance&& other) noexcept;
 
-	const AssetResources* resources = nullptr;
+	[[nodiscard]] const AssetResources* resources() const noexcept { return resources_.get(); }
+	// Explicit early destruction; the destructor calls this automatically.
+	void release() noexcept;
+	// Updates the scene used for release after a scene has been moved into its
+	// final storage.
+	void rebindScene(eos::world::Scene& scene) noexcept { scene_ = &scene; }
+
 	eos::world::Entity root{};
 	std::vector<eos::world::Entity> nodeEntities;
 	std::vector<std::vector<eos::world::Entity>> nodeRenderables;
@@ -75,18 +86,33 @@ public:
 	[[nodiscard]] bool hasSpringBones() const noexcept { return !springBones_.empty(); }
 
 private:
-	friend Result<Instance>
-	instantiate(eos::world::Scene& scene, const AssetResources& resources, const InstanceOptions& options);
-	friend void destroyInstance(eos::world::Scene& scene, eos::render::Renderer& renderer, Instance& instance);
+	eos::Result<void> applyMaterialColor(const eos::world::ResolvedMaterialColorBinding& binding) override;
+	eos::Result<void>
+	applyMaterialTextureTransform(const eos::world::ResolvedMaterialTextureTransformBinding& binding) override;
+	eos::Result<eos::world::MaterialHandle> expressionMaterialHandle(uint32_t sourceIndex);
+	eos::Result<eos::render::MaterialParameterValue>
+	baseMaterialParameter(eos::world::MaterialHandle handle, std::string_view name);
 
+	friend Result<Instance> instantiate(
+		eos::world::Scene& scene,
+		std::shared_ptr<const AssetResources> resources,
+		const InstanceOptions& options);
+
+	eos::world::Scene* scene_ = nullptr;
+	eos::render::Renderer* renderer_ = nullptr;
+	std::shared_ptr<const AssetResources> resources_;
+	std::vector<std::pair<uint32_t, eos::world::MaterialHandle>> materialOverrides_;
+	std::map<std::pair<uint32_t, std::string>, eos::render::MaterialParameterValue> baseMaterialParameters_;
 	eos::world::AnimationPlayer player_;
 	size_t activeClip_ = UINT32_MAX;
 	bool bound_ = false;
 	eos::world::SpringBoneSolver springBones_;
 };
 
-[[nodiscard]] Result<Instance>
-instantiate(eos::world::Scene& scene, const AssetResources& resources, const InstanceOptions& options = {});
+[[nodiscard]] Result<Instance> instantiate(
+	eos::world::Scene& scene,
+	std::shared_ptr<const AssetResources> resources,
+	const InstanceOptions& options = {});
 
 void destroyInstance(eos::world::Scene& scene, eos::render::Renderer& renderer, Instance& instance);
 

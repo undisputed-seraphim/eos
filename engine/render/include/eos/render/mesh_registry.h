@@ -15,6 +15,10 @@
 #include "eos/core/slot_map.h"
 #include "eos/world/handles.h"
 
+namespace eos::gpu {
+class UploadRing;
+}
+
 namespace eos::render {
 
 struct Vertex {
@@ -108,6 +112,11 @@ class MeshRegistry {
 public:
 	using Handle = eos::world::MeshHandle;
 
+	// Resource creation and the morph allocator live with the registry. The
+	// caller supplies the shared upload ring; the device and binding limit are
+	// captured at renderer initialization.
+	void initialize(const wgpu::Device& device, uint64_t maxStorageBufferBindingSize) noexcept;
+	[[nodiscard]] Result<Handle> add(const MeshDesc& desc, eos::gpu::UploadRing& upload);
 	[[nodiscard]] Handle insert(Mesh mesh);
 	[[nodiscard]] bool destroy(Handle handle) noexcept;
 	[[nodiscard]] Mesh* get(Handle handle) noexcept;
@@ -136,6 +145,9 @@ public:
 	[[nodiscard]] std::span<MorphDeltaVertex> morphData() noexcept { return morphData_; }
 	[[nodiscard]] std::span<const MorphDeltaVertex> morphData() const noexcept { return morphData_; }
 	[[nodiscard]] std::size_t morphEntryCount() const noexcept { return morphData_.size(); }
+	[[nodiscard]] Result<void> ensureMorphBuffer(uint32_t count);
+	[[nodiscard]] const wgpu::Buffer& morphBuffer() const noexcept { return morphBuffer_; }
+	[[nodiscard]] uint32_t morphCapacity() const noexcept { return morphCapacity_; }
 
 	void clear() noexcept;
 
@@ -144,9 +156,13 @@ private:
 		size_t offset = 0;
 		size_t count = 0;
 	};
+	wgpu::Device device_;
+	uint64_t maxStorageBufferBindingSize_ = 0;
 	eos::SlotMap<Mesh, eos::world::MeshTag> meshes_;
 	std::vector<MorphDeltaVertex> morphData_;
 	std::vector<MorphRange> freeMorphRanges_;
+	wgpu::Buffer morphBuffer_;
+	uint32_t morphCapacity_ = 0;
 };
 
 } // namespace eos::render
