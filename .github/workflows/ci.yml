@@ -172,6 +172,15 @@ jobs:
       - name: Fetch prebuilt dependencies
         run: python scripts/fetch-deps.py
 
+      - name: Cache test assets
+        uses: actions/cache@v4
+        with:
+          path: tests/assets
+          key: assets-${{ runner.os }}-${{ hashFiles('scripts/fetch-assets.py') }}
+
+      - name: Fetch test assets
+        run: python scripts/fetch-assets.py
+
       # Boost and SDL3 are built once by vcpkg and cached. The tag is pinned so
       # the package versions do not drift between runs.
       - name: Install vcpkg dependencies
@@ -192,7 +201,8 @@ jobs:
       - name: Build
         run: cmake --build --preset windows-release
 
-      # Image goldens are backend-specific (lavapipe/Chrome), so Windows runs
-      # the CPU-side unit suite only. The build still covers the full tree.
+      # Image goldens and GPU tests are backend-specific (lavapipe/Chrome),
+      # so Windows runs the GPU-free CPU unit suite only. GPU context tests
+      # carry their own label; the build still covers the full tree.
       - name: Test (unit)
         run: ctest --preset windows-release -L unit

@@ -18,7 +18,6 @@ add_executable(eos_unit_tests
   log_test.cpp
   jobs_test.cpp
   frame_graph_test.cpp
-  context_test.cpp
   material_test.cpp
   assets_test.cpp
   scene_test.cpp
@@ -58,3 +57,23 @@ endif()
 
 add_test(NAME eos_unit_tests COMMAND eos_unit_tests)
 set_tests_properties(eos_unit_tests PROPERTIES LABELS "unit")
+
+add_executable(eos_gpu_unit_tests
+  context_main.cpp
+  context_test.cpp)
+
+eos_target_defaults(eos_gpu_unit_tests)
+target_link_libraries(eos_gpu_unit_tests PRIVATE
+  eos::gpu
+  eos::core)
+target_compile_definitions(eos_gpu_unit_tests PRIVATE
+  BOOST_TEST_INCLUDED=1)
+
+if(NOT MSVC)
+  # Boost.Test's registration macros use __COUNTER__, which clang reports as a
+  # C2y extension under -Wpedantic.
+  target_compile_options(eos_gpu_unit_tests PRIVATE -Wno-c2y-extensions)
+endif()
+
+add_test(NAME eos_gpu_unit_tests COMMAND eos_gpu_unit_tests)
+set_tests_properties(eos_gpu_unit_tests PROPERTIES LABELS "gpu;native")
