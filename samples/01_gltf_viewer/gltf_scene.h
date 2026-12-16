@@ -17,7 +17,9 @@ struct GltfScene {
 	GltfScene(const GltfScene&) = delete;
 	GltfScene& operator=(const GltfScene&) = delete;
 	GltfScene(GltfScene&&) noexcept = default;
-	GltfScene& operator=(GltfScene&&) noexcept = default;
+	// Defaulted member-wise move assignment would destroy scene before instance
+	// releases its scene entities; subobjects must be replaced in order instead.
+	GltfScene& operator=(GltfScene&&) = delete;
 
 	// The scene address is stable across moves so instances keep a valid pointer.
 	std::unique_ptr<eos::world::Scene> scene = std::make_unique<eos::world::Scene>();

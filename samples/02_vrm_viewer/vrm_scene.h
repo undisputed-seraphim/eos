@@ -45,7 +45,9 @@ struct VrmViewerScene {
 	VrmViewerScene(const VrmViewerScene&) = delete;
 	VrmViewerScene& operator=(const VrmViewerScene&) = delete;
 	VrmViewerScene(VrmViewerScene&&) noexcept = default;
-	VrmViewerScene& operator=(VrmViewerScene&&) noexcept = default;
+	// Defaulted member-wise move assignment would destroy scene before instance
+	// releases its scene entities; subobjects must be replaced in order instead.
+	VrmViewerScene& operator=(VrmViewerScene&&) = delete;
 
 	// The scene address is stable across moves so instances keep a valid pointer.
 	std::unique_ptr<eos::world::Scene> scene = std::make_unique<eos::world::Scene>();
