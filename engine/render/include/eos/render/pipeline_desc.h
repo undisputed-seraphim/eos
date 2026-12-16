@@ -145,6 +145,13 @@ public:
 		[[nodiscard]] friend constexpr bool operator==(const Entry&, const Entry&) noexcept = default;
 	};
 
+	struct CountSummary {
+		// Distinct (definition, passKind, featureMask) keys.
+		uint32_t variants = 0;
+		// Total PipelineDesc entries including render-state permutations.
+		uint32_t statePermutations = 0;
+	};
+
 	// Inserts the descriptor if needed and returns its stable id/generation.
 	[[nodiscard]] Entry intern(PipelineDesc desc);
 	[[nodiscard]] Entry find(const PipelineDesc& desc) const;
@@ -155,7 +162,7 @@ public:
 	[[nodiscard]] std::vector<uint32_t> takeDefinition(uint32_t definition);
 
 	[[nodiscard]] uint32_t generation(uint32_t id) const noexcept;
-	[[nodiscard]] size_t countForDefinition(uint32_t definition) const noexcept;
+	[[nodiscard]] CountSummary countForDefinition(uint32_t definition) const noexcept;
 	[[nodiscard]] size_t size() const noexcept { return byDesc_.size(); }
 	[[nodiscard]] size_t slotCount() const noexcept { return slots_.size(); }
 

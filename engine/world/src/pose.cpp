@@ -73,9 +73,11 @@ void InstancePose::bind(
 	resolvedMorph_.clear();
 	appliedLocalNodes_.assign(nodes_.size(), 0);
 	appliedMorphNodes_.assign(nodes_.size(), 0);
-	expressions_.clear();
-	expressionWeights_.clear();
-	resolvedExpressionWeights_.clear();
+	// Expression definitions and weights are independent of the node set;
+	// callers may configure them before or after binding.
+	resolvedExpressionWeights_.assign(expressions_.size(), 0.0f);
+	if (expressionWeights_.size() != expressions_.size())
+		expressionWeights_.resize(expressions_.size(), 0.0f);
 	resolvedMaterialColors_.clear();
 	resolvedMaterialTransforms_.clear();
 	bound_ = true;
@@ -191,24 +193,28 @@ void InstancePose::resolveExpressionWeights() {
 		resolvedExpressionWeights_[index] = weight;
 	}
 	const std::vector<float> baseWeights = resolvedExpressionWeights_;
-	for (size_t target = 0; target < expressions_.size(); ++target) {
-		const ExpressionCategory category = categoryFor(expressions_[target]);
-		if (category == ExpressionCategory::None)
-			continue;
-		bool blocked = false;
-		float blend = 1.0f;
+	constexpr ExpressionCategory kCategories[] = {
+		ExpressionCategory::Blink,
+		ExpressionCategory::LookAt,
+		ExpressionCategory::Mouth,
+	};
+	for (const ExpressionCategory category : kCategories) {
+		float overrideAmount = 0.0f;
 		for (size_t source = 0; source < expressions_.size(); ++source) {
-			if (source == target || baseWeights[source] <= 0.0f)
-				continue;
 			const ExpressionOverride rule = overrideFor(expressions_[source], category);
 			if (rule == ExpressionOverride::Block) {
-				blocked = true;
-				break;
+				// three-vrm treats a non-zero binary/output weight as a full block.
+				if (baseWeights[source] > 0.0f)
+					overrideAmount += 1.0f;
+			} else if (rule == ExpressionOverride::Blend) {
+				overrideAmount += baseWeights[source];
 			}
-			if (rule == ExpressionOverride::Blend)
-				blend *= 1.0f - baseWeights[source];
 		}
-		resolvedExpressionWeights_[target] = blocked ? 0.0f : resolvedExpressionWeights_[target] * blend;
+		const float multiplier = std::max(0.0f, 1.0f - overrideAmount);
+		for (size_t target = 0; target < expressions_.size(); ++target) {
+			if (categoryFor(expressions_[target]) == category)
+				resolvedExpressionWeights_[target] *= multiplier;
+		}
 	}
 }
 
@@ -250,6 +256,11 @@ Result<void> InstancePose::resolveMaterialBindings(ExpressionMaterialBinder* mat
 				resolved.material = bind.material;
 				resolved.uvParameter = bind.uvParameter;
 				resolved.rotationParameter = bind.rotationParameter;
+				resolved.offset = {0.0f, 0.0f};
+				resolved.scale = {0.0f, 0.0f};
+				resolved.rotation = 0.0f;
+				resolved.texCoord = 0.0f;
+				resolved.weight = 0.0f;
 				resolvedMaterialTransforms_.push_back(std::move(resolved));
 				found = transformIndex.emplace(std::move(key), resolvedMaterialTransforms_.size() - 1).first;
 			}
@@ -258,7 +269,9 @@ Result<void> InstancePose::resolveMaterialBindings(ExpressionMaterialBinder* mat
 			resolved.offset = resolved.offset + bind.offset * contribution;
 			resolved.scale = resolved.scale + bind.scale * contribution;
 			resolved.rotation += bind.rotation * contribution;
-			resolved.texCoord = bind.texCoord;
+			// UV set selection is discrete; the active target wins as a step.
+			if (contribution > 0.0f)
+				resolved.texCoord = bind.texCoord;
 			resolved.weight += contribution;
 		}
 	}
@@ -295,32 +308,38 @@ Result<void> InstancePose::apply(Scene& scene, ExpressionMaterialBinder* materia
 	resolveExpressionWeights();
 
 	// Expression morph binds accumulate into the Expression source before the
-	// fixed-order source resolution below.
+	// fixed-order source resolution below. Every target referenced by an
+	// expression bind is zeroed first, matching three-vrm's clear-then-add
+	// semantics for glTF defaults and clips.
 	for (MorphChannel& channel : morphChannels_) {
 		channel.values[static_cast<size_t>(PoseSource::Expression)] = 0.0f;
 		channel.modes[static_cast<size_t>(PoseSource::Expression)] = 0;
 	}
 	std::map<uint64_t, float> expressionMorph;
+	std::map<uint64_t, bool> expressionBound;
 	for (size_t expression = 0; expression < expressions_.size(); ++expression) {
-		const float expressionWeight =
-			expression < resolvedExpressionWeights_.size() ? resolvedExpressionWeights_[expression] : 0.0f;
-		if (expressionWeight <= 0.0f)
-			continue;
 		for (const ExpressionMorphBind& bind : expressions_[expression].morphBinds) {
 			if (bind.node >= nodes_.size())
 				continue;
-			const float value = expressionWeight * bind.weight;
-			if (value == 0.0f)
+			const uint64_t key = morphKey(bind.node, bind.target);
+			expressionBound[key] = true;
+			const float expressionWeight =
+				expression < resolvedExpressionWeights_.size() ? resolvedExpressionWeights_[expression] : 0.0f;
+			if (expressionWeight <= 0.0f)
 				continue;
-			expressionMorph[morphKey(bind.node, bind.target)] += value;
+			const float value = expressionWeight * bind.weight;
+			if (value != 0.0f)
+				expressionMorph[key] += value;
 		}
 	}
-	for (const auto& [key, value] : expressionMorph) {
+	for (const auto& [key, bound] : expressionBound) {
+		(void)bound;
 		const uint32_t node = static_cast<uint32_t>(key >> 32);
 		const uint32_t target = static_cast<uint32_t>(key & 0xFFFFFFFFu);
 		MorphChannel& channel = ensureMorphChannel(node, target);
 		const size_t source = static_cast<size_t>(PoseSource::Expression);
-		channel.values[source] = value;
+		const auto found = expressionMorph.find(key);
+		channel.values[source] = found != expressionMorph.end() ? found->second : 0.0f;
 		channel.modes[source] = 2;
 	}
 
@@ -379,8 +398,13 @@ Result<void> InstancePose::apply(Scene& scene, ExpressionMaterialBinder* materia
 		for (const MorphChannel& channel : morphChannels_) {
 			if (channel.node != node)
 				continue;
-			float value = channel.base;
+			const bool boundToExpression = expressionBound.contains(morphKey(channel.node, channel.target));
+			float value = boundToExpression ? 0.0f : channel.base;
 			for (size_t source = 0; source < static_cast<size_t>(PoseSource::Count); ++source) {
+				// Bound targets ignore glTF base/clip weights before summing
+				// active expression contributions.
+				if (boundToExpression && source == static_cast<size_t>(PoseSource::Clip))
+					continue;
 				if (channel.modes[source] == 1)
 					value = channel.values[source];
 				else if (channel.modes[source] == 2)

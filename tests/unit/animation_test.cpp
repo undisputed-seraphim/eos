@@ -396,7 +396,116 @@ BOOST_AUTO_TEST_CASE(expressions_resolve_material_bindings_for_clones) {
 	BOOST_CHECK_EQUAL(binder.transforms[0].material, 4u);
 	BOOST_CHECK_EQUAL(binder.transforms[0].uvParameter, "albedoUv");
 	BOOST_CHECK_CLOSE(binder.transforms[0].offset.x, 0.25f, 0.001f);
+	BOOST_CHECK_CLOSE(binder.transforms[0].scale.x, 1.0f, 0.001f);
+	BOOST_CHECK_CLOSE(binder.transforms[0].scale.y, 1.0f, 0.001f);
 	BOOST_CHECK_CLOSE(binder.transforms[0].weight, 1.0f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(expressions_texture_transform_binds_average_and_step_texcoord) {
+	eos::world::Scene scene;
+	const eos::world::Entity node = scene.create();
+	const std::array<eos::world::Entity, 1> nodes = {node};
+	eos::world::ExpressionDefinition uv;
+	uv.name = "uv";
+	uv.textureTransformBinds.push_back(
+		{4, "albedoUv", "albedoUvRotSet", {0.2f, 0.0f}, {2.0f, 2.0f}, 0.4f, 2.0f, 0.25f});
+	uv.textureTransformBinds.push_back(
+		{4, "albedoUv", "albedoUvRotSet", {0.4f, 0.0f}, {3.0f, 3.0f}, 0.8f, 1.0f, 0.25f});
+	const std::array<eos::world::ExpressionDefinition, 1> definitions = {uv};
+	eos::world::InstancePose pose;
+	pose.bind(scene, nodes);
+	pose.setExpressions(definitions);
+	pose.setExpressionWeight("uv", 1.0f);
+	CaptureBinder binder;
+	BOOST_REQUIRE(pose.apply(scene, &binder));
+	BOOST_REQUIRE_EQUAL(binder.transforms.size(), 1u);
+	const auto& transform = binder.transforms[0];
+	BOOST_CHECK_SMALL(transform.weight - 0.5f, 0.0001f);
+	BOOST_CHECK_SMALL(transform.offset.x - 0.3f, 0.0001f);
+	BOOST_CHECK_SMALL(transform.offset.y, 0.0001f);
+	BOOST_CHECK_SMALL(transform.scale.x - 2.5f, 0.0001f);
+	BOOST_CHECK_SMALL(transform.scale.y - 2.5f, 0.0001f);
+	BOOST_CHECK_SMALL(transform.rotation - 0.6f, 0.0001f);
+	BOOST_CHECK_SMALL(transform.texCoord - 1.0f, 0.0001f);
+}
+
+BOOST_AUTO_TEST_CASE(bind_preserves_expression_definitions_and_weights) {
+	eos::world::Scene scene;
+	const eos::world::Entity node = scene.create();
+	const std::array<eos::world::Entity, 1> nodes = {node};
+	eos::world::ExpressionDefinition def;
+	def.name = "prebind";
+	def.binary = true;
+	const std::array<eos::world::ExpressionDefinition, 1> definitions = {def};
+	eos::world::InstancePose pose;
+	pose.setExpressions(definitions);
+	pose.setExpressionWeight("prebind", 0.75f);
+	pose.bind(scene, nodes);
+	BOOST_CHECK_EQUAL(pose.expressions().size(), 1u);
+	BOOST_CHECK_CLOSE(pose.expressionWeight("prebind"), 0.75f, 0.001f);
+	BOOST_REQUIRE(pose.apply(scene));
+	BOOST_REQUIRE_EQUAL(pose.resolvedExpressionWeights().size(), 1u);
+	BOOST_CHECK_CLOSE(pose.resolvedExpressionWeights()[0], 1.0f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(expression_blend_overrides_sum_before_clamping) {
+	eos::world::Scene scene;
+	const eos::world::Entity node = scene.create();
+	const std::array<eos::world::Entity, 1> nodes = {node};
+	eos::world::ExpressionDefinition blink;
+	blink.name = "blink";
+	blink.preset = true;
+	eos::world::ExpressionDefinition happy;
+	happy.name = "happy";
+	happy.preset = true;
+	happy.overrideBlink = eos::world::ExpressionOverride::Blend;
+	eos::world::ExpressionDefinition sad;
+	sad.name = "sad";
+	sad.preset = true;
+	sad.overrideBlink = eos::world::ExpressionOverride::Blend;
+	const std::array<eos::world::ExpressionDefinition, 3> definitions = {blink, happy, sad};
+	eos::world::InstancePose pose;
+	pose.bind(scene, nodes);
+	pose.setExpressions(definitions);
+	pose.setExpressionWeight("blink", 1.0f);
+	pose.setExpressionWeight("happy", 0.3f);
+	pose.setExpressionWeight("sad", 0.4f);
+	BOOST_REQUIRE(pose.apply(scene));
+	// three-vrm computes max(0, 1 - sum(override amounts)), not a product.
+	BOOST_CHECK_CLOSE(pose.resolvedExpressionWeights()[0], 0.3f, 0.001f);
+	pose.setExpressionWeight("sad", 0.9f);
+	BOOST_REQUIRE(pose.apply(scene));
+	BOOST_CHECK_SMALL(pose.resolvedExpressionWeights()[0], 0.0001f);
+}
+
+BOOST_AUTO_TEST_CASE(expression_morph_binds_zero_base_and_clip_weights) {
+	eos::world::Scene scene;
+	const eos::world::Entity node = scene.create();
+	const eos::world::Entity renderableEntity = scene.create();
+	scene.renderables().add(renderableEntity, {.mesh = {1, 1}, .material = {1, 1}});
+	const std::array<eos::world::Entity, 1> nodes = {node};
+	const std::vector<std::vector<eos::world::Entity>> renderables = {{renderableEntity}};
+	const std::array<eos::world::MorphTargetBase, 1> targets = {{{0, 0, 0.4f}}};
+	eos::world::ExpressionDefinition morph;
+	morph.name = "morph";
+	morph.morphBinds.push_back({0, 0, 1.0f});
+	const std::array<eos::world::ExpressionDefinition, 1> definitions = {morph};
+	eos::world::InstancePose pose;
+	pose.bind(scene, nodes, renderables, targets);
+	pose.setMorph(eos::world::PoseSource::Clip, 0, 0, 0.6f);
+	pose.setExpressions(definitions);
+	pose.setExpressionWeight("morph", 0.5f);
+	BOOST_REQUIRE(pose.apply(scene));
+	const eos::world::Renderable* renderable = scene.renderables().get(renderableEntity);
+	BOOST_REQUIRE(renderable != nullptr);
+	BOOST_REQUIRE_EQUAL(renderable->morphWeights.size(), 1u);
+	BOOST_CHECK_CLOSE(renderable->morphWeights[0], 0.5f, 0.001f);
+	pose.setExpressionWeight("morph", 0.0f);
+	BOOST_REQUIRE(pose.apply(scene));
+	renderable = scene.renderables().get(renderableEntity);
+	BOOST_REQUIRE(renderable != nullptr);
+	BOOST_REQUIRE_EQUAL(renderable->morphWeights.size(), 1u);
+	BOOST_CHECK_SMALL(renderable->morphWeights[0], 0.0001f);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

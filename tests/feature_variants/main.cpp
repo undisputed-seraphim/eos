@@ -45,13 +45,19 @@ Pixel sample(const std::vector<uint8_t>& pixels, uint32_t width, uint32_t height
 	return {pixels[offset], pixels[offset + 1], pixels[offset + 2], pixels[offset + 3]};
 }
 
-bool waitUntilReady(eos::gpu::Context& context, eos::render::Renderer& renderer) {
+bool waitUntilReady(
+	eos::gpu::Context& context,
+	eos::render::Renderer& renderer,
+	const eos::render::View* view = nullptr) {
+	const auto ready = [&] {
+		return renderer.ready(kColorFormat) && (view == nullptr || renderer.ready(*view, kColorFormat));
+	};
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-	while (!renderer.ready(kColorFormat) && std::chrono::steady_clock::now() < deadline) {
+	while (!ready() && std::chrono::steady_clock::now() < deadline) {
 		context.poll();
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
-	return renderer.ready(kColorFormat);
+	return ready();
 }
 
 bool capture(eos::gpu::Context& context, const wgpu::Texture& target, std::vector<uint8_t>& png) {
@@ -1037,6 +1043,10 @@ int main() {
 		bloomView.bloom.threshold = 0.0f;
 		bloomView.bloom.knee = 0.0f;
 		bloomView.bloom.intensity = 1.0f;
+		if (!waitUntilReady(context, renderer, &bloomView)) {
+			std::fprintf(stderr, "bloom pipelines did not become ready\n");
+			return 1;
+		}
 		if (auto result = renderer.render(scene, bloomView, view, kColorFormat, kWidth, kHeight); !result) {
 			std::fprintf(stderr, "bloom render failed: %s\n", result.error().message.c_str());
 			return 1;
@@ -1074,7 +1084,7 @@ int main() {
 			std::fprintf(stderr, "edge+bloom prepare failed: %s\n", result.error().message.c_str());
 			return 1;
 		}
-		if (!waitUntilReady(context, renderer)) {
+		if (!waitUntilReady(context, renderer, &bloomView)) {
 			std::fprintf(stderr, "edge+bloom scene did not become ready\n");
 			return 1;
 		}
@@ -1317,6 +1327,191 @@ int main() {
 			eos::asset_runtime::destroyInstance(fallbackScene, renderer, *fallback);
 		}
 	}
+	// A clip-less VRM must still bind InstancePose at instantiate, so
+	// expressions apply without ever playing a glTF animation clip. Also checks
+	// texture-transform scale weighting, pair blending and discrete texCoord.
+	{
+		auto asset = eos::assets::loadGltf(std::string(EOS_FIXTURE_DIR) + "/VrmClipLess.vrm");
+		if (!asset) {
+			std::fprintf(stderr, "clip-less VRM fixture load failed: %s\n", asset.error().message.c_str());
+			return 1;
+		}
+		if (!asset->animations.empty()) {
+			std::fprintf(stderr, "clip-less VRM fixture unexpectedly has animation clips\n");
+			return 1;
+		}
+		auto uploaded = eos::asset_runtime::upload(renderer, *asset);
+		if (!uploaded) {
+			std::fprintf(stderr, "clip-less VRM upload failed: %s\n", uploaded.error().message.c_str());
+			return 1;
+		}
+		std::shared_ptr<eos::asset_runtime::AssetResources> resources =
+			std::make_shared<eos::asset_runtime::AssetResources>(std::move(*uploaded));
+		eos::world::Scene clipLessScene;
+		eos::asset_runtime::InstanceOptions options;
+		auto clipLessInstance = eos::asset_runtime::instantiate(clipLessScene, resources, options);
+		if (!clipLessInstance || !clipLessInstance->pose.bound()) {
+			std::fprintf(stderr, "clip-less VRM instance pose was not bound at instantiate\n");
+			return 1;
+		}
+		const eos::world::MaterialHandle sourceMaterial = resources->materials()[0];
+		auto baseColor = renderer.getMaterialParameter(sourceMaterial, "baseColor");
+		auto baseUv = renderer.getMaterialParameter(sourceMaterial, "albedoUv");
+		auto baseRotation = renderer.getMaterialParameter(sourceMaterial, "albedoUvRotSet");
+		if (!baseColor || !baseUv || !baseRotation) {
+			std::fprintf(stderr, "clip-less VRM base parameter query failed\n");
+			return 1;
+		}
+		const auto* baseColorValue = std::get_if<eos::math::Vec4f>(&*baseColor);
+		const auto* baseUvValue = std::get_if<eos::math::Vec4f>(&*baseUv);
+		const auto* baseRotationValue = std::get_if<eos::math::Vec4f>(&*baseRotation);
+		if (baseColorValue == nullptr || baseUvValue == nullptr || baseRotationValue == nullptr) {
+			std::fprintf(stderr, "clip-less VRM base parameter types were wrong\n");
+			return 1;
+		}
+
+		eos::world::ExpressionDefinition clipLess;
+		clipLess.name = "clipLess";
+		clipLess.morphBinds.push_back({0, 0, 1.0f});
+		clipLess.materialColorBinds.push_back({0, "baseColor", {0.2f, 0.4f, 0.6f, 1.0f}, 1.0f});
+		const std::array<eos::world::ExpressionDefinition, 1> clipLessDefinitions = {clipLess};
+		clipLessInstance->pose.setExpressions(clipLessDefinitions);
+		clipLessInstance->pose.setExpressionWeight("clipLess", 1.0f);
+		if (auto applied = clipLessInstance->applyPose(clipLessScene); !applied) {
+			std::fprintf(stderr, "clip-less expression apply failed: %s\n", applied.error().message.c_str());
+			return 1;
+		}
+		bool sawMorph = false;
+		bool sawClone = false;
+		clipLessScene.renderables().forEach([&](eos::world::Entity, const eos::world::Renderable& renderable) {
+			if (!renderable.morphWeights.empty() && std::abs(renderable.morphWeights[0] - 1.0f) < 0.001f)
+				sawMorph = true;
+			sawClone = sawClone || (!clipLessInstance->ownedMaterials.empty() &&
+									renderable.material == clipLessInstance->ownedMaterials.front());
+		});
+		if (!sawMorph || !sawClone || clipLessInstance->ownedMaterials.size() != 1u) {
+			std::fprintf(
+				stderr,
+				"clip-less expressions did not apply morph/clone: morph=%d clone=%d owned=%zu\n",
+				sawMorph ? 1 : 0,
+				sawClone ? 1 : 0,
+				clipLessInstance->ownedMaterials.size());
+			return 1;
+		}
+		const eos::world::MaterialHandle cloneMaterial = clipLessInstance->ownedMaterials.front();
+		auto tinted = renderer.getMaterialParameter(cloneMaterial, "baseColor");
+		if (!tinted) {
+			std::fprintf(stderr, "clip-less clone colour query failed\n");
+			return 1;
+		}
+		const auto* tintedValue = std::get_if<eos::math::Vec4f>(&*tinted);
+		if (tintedValue == nullptr || std::abs(tintedValue->x - 0.2f) > 0.01f ||
+			std::abs(tintedValue->y - 0.4f) > 0.01f || std::abs(tintedValue->z - 0.6f) > 0.01f) {
+			std::fprintf(stderr, "clip-less expression colour bind did not reach the clone\n");
+			return 1;
+		}
+		const uint32_t writesBefore = renderer.stats().bufferWrites;
+		if (auto applied = clipLessInstance->applyPose(clipLessScene); !applied) {
+			std::fprintf(stderr, "clip-less repeat apply failed: %s\n", applied.error().message.c_str());
+			return 1;
+		}
+		if (renderer.stats().bufferWrites != writesBefore) {
+			std::fprintf(stderr, "unchanged expression bind still uploaded material writes\n");
+			return 1;
+		}
+		clipLessInstance->pose.setExpressionWeight("clipLess", 0.0f);
+		if (auto applied = clipLessInstance->applyPose(clipLessScene); !applied) {
+			std::fprintf(stderr, "clip-less expression reset failed: %s\n", applied.error().message.c_str());
+			return 1;
+		}
+		bool restoredMorph = true;
+		clipLessScene.renderables().forEach([&](eos::world::Entity, const eos::world::Renderable& renderable) {
+			if (!renderable.morphWeights.empty() && std::abs(renderable.morphWeights[0]) > 0.001f)
+				restoredMorph = false;
+		});
+		auto restored = renderer.getMaterialParameter(cloneMaterial, "baseColor");
+		const auto* restoredValue = restored ? std::get_if<eos::math::Vec4f>(&*restored) : nullptr;
+		if (!restoredMorph || restoredValue == nullptr || std::abs(restoredValue->x - baseColorValue->x) > 0.001f ||
+			std::abs(restoredValue->y - baseColorValue->y) > 0.001f ||
+			std::abs(restoredValue->z - baseColorValue->z) > 0.001f) {
+			std::fprintf(stderr, "clip-less expression reset did not restore morph/colour\n");
+			return 1;
+		}
+
+		// Scale (2,2) with total weight 0.5 through Instance: base 1 -> 1.5.
+		eos::world::ExpressionDefinition uvHalf;
+		uvHalf.name = "uvHalf";
+		uvHalf.textureTransformBinds.push_back(
+			{0, "albedoUv", "albedoUvRotSet", {0.25f, 0.0f}, {2.0f, 2.0f}, 0.5f, 2.0f, 1.0f});
+		const std::array<eos::world::ExpressionDefinition, 1> uvHalfDefinitions = {uvHalf};
+		clipLessInstance->pose.setExpressions(uvHalfDefinitions);
+		clipLessInstance->pose.setExpressionWeight("uvHalf", 0.5f);
+		if (auto applied = clipLessInstance->applyPose(clipLessScene); !applied) {
+			std::fprintf(stderr, "clip-less texture transform apply failed: %s\n", applied.error().message.c_str());
+			return 1;
+		}
+		auto uvHalfValue = renderer.getMaterialParameter(cloneMaterial, "albedoUv");
+		auto rotHalfValue = renderer.getMaterialParameter(cloneMaterial, "albedoUvRotSet");
+		if (!uvHalfValue || !rotHalfValue) {
+			std::fprintf(stderr, "clip-less texture transform query failed\n");
+			return 1;
+		}
+		const auto* uvHalfVec = std::get_if<eos::math::Vec4f>(&*uvHalfValue);
+		const auto* rotHalfVec = std::get_if<eos::math::Vec4f>(&*rotHalfValue);
+		if (uvHalfVec == nullptr || rotHalfVec == nullptr) {
+			std::fprintf(stderr, "clip-less texture transform parameter types were wrong\n");
+			return 1;
+		}
+		const float expectedScale = baseUvValue->z + (2.0f - baseUvValue->z) * 0.5f;
+		const float expectedOffset = baseUvValue->x + (0.25f - baseUvValue->x) * 0.5f;
+		const float expectedRotation = baseRotationValue->x + (0.5f - baseRotationValue->x) * 0.5f;
+		if (std::abs(uvHalfVec->x - expectedOffset) > 0.001f ||
+			std::abs(uvHalfVec->z - expectedScale) > 0.001f ||
+			std::abs(uvHalfVec->w - expectedScale) > 0.001f ||
+			std::abs(rotHalfVec->x - expectedRotation) > 0.001f || std::abs(rotHalfVec->y - 2.0f) > 0.001f) {
+			std::fprintf(
+				stderr,
+				"texture transform weighting/step mismatch: offset=%.3f scale=%.3f rotation=%.3f texCoord=%.3f\n",
+				uvHalfVec->x,
+				uvHalfVec->z,
+				rotHalfVec->x,
+				rotHalfVec->y);
+			return 1;
+		}
+
+		// Two binds on one material with sum(w) <= 1: base + sum((target - base) * w).
+		eos::world::ExpressionDefinition uvPair;
+		uvPair.name = "uvPair";
+		uvPair.textureTransformBinds.push_back(
+			{0, "albedoUv", "albedoUvRotSet", {0.2f, 0.0f}, {2.0f, 2.0f}, 0.0f, 0.0f, 0.25f});
+		uvPair.textureTransformBinds.push_back(
+			{0, "albedoUv", "albedoUvRotSet", {0.4f, 0.0f}, {3.0f, 3.0f}, 0.0f, 0.0f, 0.25f});
+		const std::array<eos::world::ExpressionDefinition, 1> uvPairDefinitions = {uvPair};
+		clipLessInstance->pose.setExpressions(uvPairDefinitions);
+		clipLessInstance->pose.setExpressionWeight("uvPair", 1.0f);
+		if (auto applied = clipLessInstance->applyPose(clipLessScene); !applied) {
+			std::fprintf(stderr, "clip-less paired texture bind apply failed: %s\n", applied.error().message.c_str());
+			return 1;
+		}
+		auto uvPairValue = renderer.getMaterialParameter(cloneMaterial, "albedoUv");
+		if (!uvPairValue) {
+			std::fprintf(stderr, "clip-less paired texture query failed\n");
+			return 1;
+		}
+		const auto* uvPairVec = std::get_if<eos::math::Vec4f>(&*uvPairValue);
+		const float expectedPairOffset = baseUvValue->x + (0.2f - baseUvValue->x) * 0.25f +
+										 (0.4f - baseUvValue->x) * 0.25f;
+		const float expectedPairScale = baseUvValue->z + (2.0f - baseUvValue->z) * 0.25f +
+										(3.0f - baseUvValue->z) * 0.25f;
+		if (uvPairVec == nullptr || std::abs(uvPairVec->x - expectedPairOffset) > 0.001f ||
+			std::abs(uvPairVec->z - expectedPairScale) > 0.001f) {
+			std::fprintf(stderr, "two-bind texture transform blending mismatch\n");
+			return 1;
+		}
+		eos::asset_runtime::destroyInstance(clipLessScene, renderer, *clipLessInstance);
+		resources.reset();
+	}
+
 	// Two Seed-san instances share one upload in a single world scene, each
 	// with its own edge group and character override; destroying one instance
 	// releases only its per-instance state.
@@ -1693,21 +1888,96 @@ int main() {
 		}
 	}
 
-	// Pipeline-count exit criterion: every definition reports its declared
-	// pass/variant combinations, runtime caching never exceeds that set, and
-	// the built-in/shader-pack totals stay at the M2 contract values.
+	// Mixed single/double-sided and opaque/BLEND lit_mtoon instances share
+	// variants but multiply render state. This exercises the pipeline-count
+	// contract where state permutations legitimately exceed declared variants.
+	{
+		eos::render::MaterialParameterList outlineParameters;
+		outlineParameters.set("outlineWidth", 0.01f);
+		auto makeMToon = [&](bool doubleSided, bool blend, bool zWrite) -> eos::Result<eos::world::MaterialHandle> {
+			eos::render::MaterialDesc description;
+			description.definition = "lit_mtoon";
+			description.baseColor = {0.8f, 0.5f, 0.4f, 1.0f};
+			description.doubleSided = doubleSided;
+			description.overrideBlend = blend;
+			if (blend)
+				description.blend = eos::material::BlendMode::Alpha;
+			description.transparentWithZWrite = zWrite;
+			description.parameters = outlineParameters.span();
+			return renderer.addMaterial(description);
+		};
+		auto singleOpaque = makeMToon(false, false, false);
+		auto doubleOpaque = makeMToon(true, false, false);
+		auto singleBlend = makeMToon(false, true, false);
+		auto doubleBlendZWrite = makeMToon(true, true, true);
+		if (!singleOpaque || !doubleOpaque || !singleBlend || !doubleBlendZWrite) {
+			std::fprintf(stderr, "mixed lit_mtoon fixture material setup failed\n");
+			return 1;
+		}
+		eos::world::Scene stateScene;
+		stateScene.camera = scene.camera;
+		stateScene.lights = scene.lights;
+		const std::array<eos::world::MaterialHandle, 4> materials = {
+			*singleOpaque, *doubleOpaque, *singleBlend, *doubleBlendZWrite};
+		const std::array<eos::render::MeshHandle, 2> meshes = {*staticMesh, *skinnedMesh};
+		uint32_t index = 0;
+		for (const eos::render::MeshHandle mesh : meshes) {
+			for (const eos::world::MaterialHandle stateMaterial : materials) {
+				const eos::world::Entity entity = stateScene.create();
+				stateScene.transforms().setLocal(
+					entity,
+					eos::math::translationMatrix({-1.4f + static_cast<float>(index) * 0.4f, 0.0f, 0.0f}));
+				stateScene.renderables().add(entity, {.mesh = mesh, .material = stateMaterial});
+				++index;
+			}
+		}
+		if (auto result = renderer.prepare(stateScene, kColorFormat); !result) {
+			std::fprintf(stderr, "mixed lit_mtoon state scene prepare failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer)) {
+			std::fprintf(stderr, "mixed lit_mtoon state scene did not become ready\n");
+			return 1;
+		}
+		if (auto result = renderer.render(stateScene, renderView, view, kColorFormat, kWidth, kHeight); !result) {
+			std::fprintf(stderr, "mixed lit_mtoon state scene render failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+	}
+
+	// Pipeline-count exit criterion: declarations bound distinct cached
+	// variants, while state permutations are reported against a soft budget.
 	{
 		const std::vector<eos::render::DefinitionPipelineSummary> summaries = renderer.pipelineSummaries();
 		bool sawFeature = false;
+		bool sawMToonStatePressure = false;
 		for (const eos::render::DefinitionPipelineSummary& summary : summaries) {
-			if (summary.declaredPipelines == 0 || summary.cachedPipelines > summary.declaredPipelines) {
+			if (summary.declaredVariants == 0 || summary.cachedVariants > summary.declaredVariants ||
+				summary.statePermutations < summary.cachedVariants) {
 				std::fprintf(
 					stderr,
-					"pipeline summary invalid for '%s': declared=%u cached=%u\n",
+					"pipeline summary invalid for '%s': declared=%u cachedVariants=%u statePermutations=%u\n",
 					summary.name.c_str(),
-					summary.declaredPipelines,
-					summary.cachedPipelines);
+					summary.declaredVariants,
+					summary.cachedVariants,
+					summary.statePermutations);
 				return 1;
+			}
+			EOS_LOG_INFO(
+				kLogger,
+				"pipeline summary '{}': declaredVariants={} cachedVariants={} statePermutations={} softBudget={}",
+				summary.name,
+				summary.declaredVariants,
+				summary.cachedVariants,
+				summary.statePermutations,
+				eos::render::kPipelineStatePermutationSoftBudget);
+			if (summary.statePermutations > eos::render::kPipelineStatePermutationSoftBudget) {
+				EOS_LOG_WARN(
+					kLogger,
+					"pipeline state permutations for '{}' exceed soft budget: {} > {}",
+					summary.name,
+					summary.statePermutations,
+					eos::render::kPipelineStatePermutationSoftBudget);
 			}
 			struct ExpectedDefinition {
 				std::string_view name;
@@ -1726,26 +1996,32 @@ int main() {
 			for (const ExpectedDefinition& expected : kExpected) {
 				if (summary.name != expected.name)
 					continue;
-				if (summary.declaredPipelines != expected.declared) {
+				if (summary.declaredVariants != expected.declared) {
 					std::fprintf(
 						stderr,
 						"pipeline count mismatch for '%s': actual=%u expected=%u\n",
 						summary.name.c_str(),
-						summary.declaredPipelines,
+						summary.declaredVariants,
 						expected.declared);
 					return 1;
 				}
 				if (summary.name == "feature_variants") {
 					sawFeature = true;
-					if (summary.cachedPipelines == 0) {
+					if (summary.cachedVariants == 0) {
 						std::fprintf(stderr, "feature_variants cached no pipelines\n");
 						return 1;
 					}
 				}
+				if (summary.name == "lit_mtoon" && summary.statePermutations > summary.declaredVariants)
+					sawMToonStatePressure = true;
 			}
 		}
-		if (!sawFeature) {
-			std::fprintf(stderr, "pipeline summaries omitted feature_variants\n");
+		if (!sawFeature || !sawMToonStatePressure) {
+			std::fprintf(
+				stderr,
+				"pipeline summaries did not exercise expected contracts: feature=%d mtoonState=%d\n",
+				sawFeature ? 1 : 0,
+				sawMToonStatePressure ? 1 : 0);
 			return 1;
 		}
 	}

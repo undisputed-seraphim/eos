@@ -72,14 +72,19 @@ uint32_t PipelineRegistry::generation(uint32_t id) const noexcept {
 	return slots_[id].generation;
 }
 
-size_t PipelineRegistry::countForDefinition(uint32_t definition) const noexcept {
-	size_t count = 0;
+PipelineRegistry::CountSummary PipelineRegistry::countForDefinition(uint32_t definition) const noexcept {
+	CountSummary summary;
+	FlatSet<uint64_t> variants;
 	for (const auto& [desc, index] : byDesc_) {
 		(void)index;
-		if (desc.definition == definition)
-			++count;
+		if (desc.definition != definition)
+			continue;
+		++summary.statePermutations;
+		const uint64_t key = (static_cast<uint64_t>(static_cast<uint8_t>(desc.passKind)) << 32) | desc.featureMask;
+		variants.insert(key);
 	}
-	return count;
+	summary.variants = static_cast<uint32_t>(variants.size());
+	return summary;
 }
 
 } // namespace eos::render

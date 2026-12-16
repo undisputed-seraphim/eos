@@ -7,9 +7,9 @@ M2 is verified on two reference backends:
   SwiftShader fallback) running the WASM build.
 
 Real Android, iOS, Safari and Firefox hardware verification is **parked as an
-M3 gate** in `M2_TODO.md` because this host has no physical devices. Keep this
-checklist in the tree and run it when hardware is available; do not silently
-replace it with a desktop-browser pass.
+M3 gate** because this host has no physical devices. Keep this checklist in
+the tree and run it when hardware is available; do not silently replace it with
+a desktop-browser pass.
 
 ## M3 browser/device gate
 
@@ -76,6 +76,6 @@ Run for each new browser/device:
 
 ## Parking rule
 
-Firefox and Android/iOS/Safari device verification remain parked at the bottom
-of M2.9/M3 until hardware is available. Native lavapipe and headless Chrome
-remain the mandatory M2 gates; the checklist above is the M3 entry condition.
+Firefox and Android/iOS/Safari device verification remain parked as an M3 gate
+until hardware is available. Native lavapipe and headless Chrome remain the
+mandatory M2 gates; the checklist above is the M3 entry condition.

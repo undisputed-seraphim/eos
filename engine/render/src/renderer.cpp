@@ -23,6 +23,9 @@ namespace eos::render {
 namespace {
 
 constexpr const char* kLogger = "eos.render";
+// Intensity is calibrated at the five-level 256px bloom look; effective
+// intensity scales inversely with the resolution-derived level count.
+constexpr float kBloomIntensityReferenceLevels = 5.0f;
 
 struct OutputParams {
 	float exposure = 0.0f;
@@ -427,40 +430,36 @@ bool forwardSortLess(const ForwardSortKey& a, const ForwardSortKey& b) noexcept 
 	return false;
 }
 
-wgpu::TextureFormat Renderer::selectForwardDepthStencil(const eos::gpu::Capabilities& capabilities) noexcept {
+ForwardDepthStencilSelection selectForwardDepthStencilPath(const eos::gpu::Capabilities& capabilities) noexcept {
 	// Qualcomm D3D12 (and the same vendor on the web, where the backend type is
 	// not reliable) uses the portable 24-bit depth-stencil format.
-	if (isQualcomm24BitDepthPath(capabilities))
-		return wgpu::TextureFormat::Depth24PlusStencil8;
+	if (isQualcomm24BitDepthPath(capabilities)) {
+		const bool nativeD3D12 =
+			capabilities.backend == wgpu::BackendType::D3D12 && capabilities.adapterVendorID == 0x4D4F4351;
+		return {wgpu::TextureFormat::Depth24PlusStencil8, nativeD3D12 ? "qualcomm-d3d12" : "qualcomm-web"};
+	}
 	if (capabilities.depth32FloatStencil8)
-		return wgpu::TextureFormat::Depth32FloatStencil8;
-	return wgpu::TextureFormat::Depth24PlusStencil8;
+		return {wgpu::TextureFormat::Depth32FloatStencil8, "depth32float-stencil8"};
+	return {wgpu::TextureFormat::Depth24PlusStencil8, "depth24plus-stencil8-fallback"};
+}
+
+wgpu::TextureFormat Renderer::selectForwardDepthStencil(const eos::gpu::Capabilities& capabilities) noexcept {
+	return selectForwardDepthStencilPath(capabilities).format;
 }
 
 const char* forwardDepthStencilPathName(const eos::gpu::Capabilities& capabilities) noexcept {
-	if (capabilities.backend == wgpu::BackendType::D3D12 && capabilities.adapterVendorID == 0x4D4F4351)
-		return "qualcomm-d3d12";
-	if (isWebBackend(capabilities) && hasQualcommVendor(capabilities))
-		return "qualcomm-web";
-	if (capabilities.depth32FloatStencil8)
-		return "depth32float-stencil8";
-	return "depth24plus-stencil8-fallback";
+	return selectForwardDepthStencilPath(capabilities).path;
 }
 
 uint32_t bloomLevelCount(uint32_t width, uint32_t height) noexcept {
-	uint32_t w = width / 2;
-	uint32_t h = height / 2;
-	if (w == 0 || h == 0)
+	const uint32_t minimum = std::min(width, height);
+	if (minimum < 2)
 		return 0;
-	uint32_t levels = 0;
-	while (levels < kBloomMaxLevels) {
-		++levels;
-		if (w <= 1 || h <= 1)
-			break;
-		w /= 2;
-		h /= 2;
-	}
-	return levels;
+	uint32_t log2 = 0;
+	for (uint32_t value = minimum; value > 1; value >>= 1)
+		++log2;
+	const uint32_t levels = log2 > 3 ? log2 - 3 : 1;
+	return std::min(levels, kBloomMaxLevels);
 }
 
 [[nodiscard]] uint32_t declaredPipelinesFor(const MaterialDefinition& definition) noexcept {
@@ -473,16 +472,16 @@ uint32_t bloomLevelCount(uint32_t width, uint32_t height) noexcept {
 namespace {
 
 [[nodiscard]] std::optional<std::vector<std::byte>>
-encodeParameter(const eos::material::ParameterDesc& parameter, const MaterialParameterValue& value) {
+encodeParameterValue(eos::material::ParameterType type, uint32_t size, const MaterialParameterValue& value) {
 	const auto write = [&](const auto& typed) -> std::optional<std::vector<std::byte>> {
-		if (parameter.size < sizeof(typed))
+		if (size < sizeof(typed))
 			return std::nullopt;
-		std::vector<std::byte> bytes(parameter.size, std::byte{0});
+		std::vector<std::byte> bytes(size, std::byte{0});
 		std::memcpy(bytes.data(), &typed, sizeof(typed));
 		return bytes;
 	};
 
-	switch (parameter.type) {
+	switch (type) {
 	case eos::material::ParameterType::Float: {
 		float typed = 0.0f;
 		if (const auto* floatValue = std::get_if<float>(&value))
@@ -585,7 +584,7 @@ applyMaterialParameters(std::span<const MaterialParameter> parameters, eos::mate
 		const eos::material::ParameterDesc* description = block.find(parameter.name);
 		if (description == nullptr)
 			return makeError("material parameter '" + parameter.name + "' is not declared", "eos.render");
-		const auto bytes = encodeParameter(*description, parameter.value);
+		const auto bytes = encodeParameterValue(description->type, description->size, parameter.value);
 		if (!bytes)
 			return makeError(
 				"material parameter '" + parameter.name + "' has a value that does not match its reflected type",
@@ -605,12 +604,13 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 	textureRegistry_.initialize(device_, queue_);
 	capabilities_ = context.capabilities();
 	meshes_.initialize(device_, capabilities_.maxStorageBufferBindingSize);
-	depthStencilFormat_ = Renderer::selectForwardDepthStencil(capabilities_);
+	const ForwardDepthStencilSelection depthSelection = selectForwardDepthStencilPath(capabilities_);
+	depthStencilFormat_ = depthSelection.format;
 	EOS_LOG_INFO(
 		kLogger,
 		"forward depth-stencil: format={} path={} 32-bit-depth={} depth32float-stencil8-feature={}",
 		static_cast<uint32_t>(depthStencilFormat_),
-		forwardDepthStencilPathName(capabilities_),
+		depthSelection.path,
 		uses32BitDepth(),
 		capabilities_.depth32FloatStencil8);
 	upload_ = eos::gpu::UploadRing(queue_, &stats_);
@@ -1252,7 +1252,7 @@ Result<void> Renderer::loadMaterialPacks(const RendererConfig& config) {
 				return makeError(definition.error().message, definition.error().code);
 			EOS_LOG_INFO(
 				kLogger,
-				"material '{}': {} pass(es), {} declared pipeline(s)",
+				"material '{}': {} pass(es), {} declared variant(s)",
 				definition->name,
 				definition->passes.size(),
 				declaredPipelinesFor(*definition));
@@ -1280,10 +1280,9 @@ std::vector<DefinitionPipelineSummary> Renderer::pipelineSummaries() const {
 	summaries.reserve(definitions_.size());
 	for (uint32_t index = 0; index < definitions_.size(); ++index) {
 		const MaterialDefinition& definition = definitions_[index];
+		const PipelineRegistry::CountSummary counts = pipelineRegistry_.countForDefinition(index);
 		summaries.push_back(
-			{definition.name,
-			 declaredPipelinesFor(definition),
-			 static_cast<uint32_t>(pipelineRegistry_.countForDefinition(index))});
+			{definition.name, declaredPipelinesFor(definition), counts.variants, counts.statePermutations});
 	}
 	return summaries;
 }
@@ -1709,15 +1708,14 @@ Result<void> Renderer::destroyMaterial(MaterialHandle handle) {
 	return {};
 }
 
-Result<void>
-Renderer::setMaterialParameter(MaterialHandle handle, std::string_view name, const MaterialParameterValue& value) {
-	MaterialInstance* materialPtr = findMaterial(handle);
-	if (materialPtr == nullptr)
+Result<MaterialParameterAddress>
+Renderer::resolveMaterialParameter(MaterialHandle handle, std::string_view name) const {
+	const MaterialInstance* material = findMaterial(handle);
+	if (material == nullptr)
 		return makeError("invalid material handle", "eos.render");
-	MaterialInstance& material = *materialPtr;
-	if (material.definition >= definitions_.size())
+	if (material->definition >= definitions_.size())
 		return makeError("material instance has no definition", "eos.render");
-	const eos::material::MaterialDesc& description = *definitions_[material.definition].desc;
+	const eos::material::MaterialDesc& description = *definitions_[material->definition].desc;
 	const eos::material::ParameterDesc* parameter = nullptr;
 	for (const eos::material::ParameterDesc& candidate : description.parameters) {
 		if (candidate.name == name) {
@@ -1728,25 +1726,48 @@ Renderer::setMaterialParameter(MaterialHandle handle, std::string_view name, con
 	if (parameter == nullptr)
 		return makeError(
 			"material '" + description.name + "' has no parameter '" + std::string(name) + "'", "eos.render");
-	const auto bytes = encodeParameter(*parameter, value);
+	MaterialParameterAddress address;
+	address.offset = parameter->offset;
+	address.size = parameter->size;
+	address.type = parameter->type;
+	address.outlineEnable =
+		material->hasOutline && !material->outlineEnableParameter.empty() && name == material->outlineEnableParameter;
+	return address;
+}
+
+Result<void> Renderer::setMaterialParameter(
+	MaterialHandle handle,
+	const MaterialParameterAddress& address,
+	const MaterialParameterValue& value) {
+	MaterialInstance* materialPtr = findMaterial(handle);
+	if (materialPtr == nullptr)
+		return makeError("invalid material handle", "eos.render");
+	MaterialInstance& material = *materialPtr;
+	if (material.definition >= definitions_.size())
+		return makeError("material instance has no definition", "eos.render");
+	const auto bytes = encodeParameterValue(address.type, address.size, value);
 	if (!bytes)
-		return makeError(
-			"material parameter '" + std::string(name) + "' has a value that does not match its reflected type",
-			"eos.render");
-	if (static_cast<size_t>(parameter->offset) + bytes->size() > material.parameters.size())
-		return makeError("material parameter '" + std::string(name) + "' exceeds the parameter block", "eos.render");
-	std::memcpy(material.parameters.data() + parameter->offset, bytes->data(), bytes->size());
-	const bool outlineEnable =
-		material.hasOutline && !material.outlineEnableParameter.empty() && name == material.outlineEnableParameter;
-	if (outlineEnable && bytes->size() >= sizeof(float)) {
+		return makeError("material parameter has a value that does not match its reflected type", "eos.render");
+	if (static_cast<size_t>(address.offset) + bytes->size() > material.parameters.size())
+		return makeError("material parameter exceeds the parameter block", "eos.render");
+	std::memcpy(material.parameters.data() + address.offset, bytes->data(), bytes->size());
+	if (address.outlineEnable && bytes->size() >= sizeof(float)) {
 		float width = 0.0f;
 		std::memcpy(&width, bytes->data(), sizeof(width));
 		material.outlineWidth = width;
 	}
-	material.specializations =
-		materialInstanceSpecializations(material.parameters, description, material.receiveShadow);
+	material.specializations = materialInstanceSpecializations(
+		material.parameters, *definitions_[material.definition].desc, material.receiveShadow);
 	reportedInvalidPairs_.clear();
 	return materials_.uploadUniform(material);
+}
+
+Result<void>
+Renderer::setMaterialParameter(MaterialHandle handle, std::string_view name, const MaterialParameterValue& value) {
+	auto address = resolveMaterialParameter(handle, name);
+	if (!address)
+		return makeError(address.error().message, address.error().code);
+	return setMaterialParameter(handle, *address, value);
 }
 
 Result<MaterialParameterValue> Renderer::getMaterialParameter(MaterialHandle handle, std::string_view name) const {
@@ -2688,9 +2709,6 @@ bool Renderer::ready(wgpu::TextureFormat targetFormat) const {
 	if (edge_ != nullptr && (!preparedEdge_ || !pipelines_.get(preparedEdge_.pipelineId) || !preparedEdgeMask_ ||
 							 !pipelines_.get(preparedEdgeMask_.pipelineId)))
 		return false;
-	if (!preparedBloomDown_ || !pipelines_.get(preparedBloomDown_.pipelineId) || !preparedBloomUp_ ||
-		!pipelines_.get(preparedBloomUp_.pipelineId))
-		return false;
 	for (const PreparedRequirement& requirement : preparedRequirements_) {
 		if (!materialAlive(requirement.material))
 			continue;
@@ -2699,6 +2717,15 @@ bool Renderer::ready(wgpu::TextureFormat targetFormat) const {
 			return false;
 	}
 	return true;
+}
+
+bool Renderer::ready(const View& view, wgpu::TextureFormat targetFormat) const {
+	if (!ready(targetFormat))
+		return false;
+	if (!view.bloom.enabled)
+		return true;
+	return preparedBloomDown_ && pipelines_.get(preparedBloomDown_.pipelineId) && preparedBloomUp_ &&
+		   pipelines_.get(preparedBloomUp_.pipelineId);
 }
 
 eos::math::AABB Renderer::worldBoundsFor(const RenderItem& item) const noexcept {
@@ -3221,12 +3248,20 @@ Result<void> Renderer::render(
 	if (edge_ != nullptr && (!preparedEdge_ || !pipelines_.get(preparedEdge_.pipelineId) || !preparedEdgeMask_ ||
 							 !pipelines_.get(preparedEdgeMask_.pipelineId)))
 		return makeError("edge pipeline is not ready", "eos.render");
-	const wgpu::RenderPipeline bloomDownPipeline =
-		preparedBloomDown_ ? pipelines_.get(preparedBloomDown_.pipelineId) : wgpu::RenderPipeline{};
-	const wgpu::RenderPipeline bloomUpPipeline =
-		preparedBloomUp_ ? pipelines_.get(preparedBloomUp_.pipelineId) : wgpu::RenderPipeline{};
-	if (!bloomDownPipeline || !bloomUpPipeline)
-		return makeError("bloom pipeline is not ready", "eos.render");
+	const uint32_t requestedBloomLevels = view.bloom.enabled ? bloomLevelCount(width, height) : 0;
+	const bool bloomRequested = requestedBloomLevels > 0;
+	wgpu::RenderPipeline bloomDownPipeline;
+	wgpu::RenderPipeline bloomUpPipeline;
+	if (bloomRequested) {
+		if (!preparedBloomDown_ || !preparedBloomUp_)
+			return makeError("bloom pipeline is not ready", "eos.render");
+		if (pipelines_.failed(preparedBloomDown_.pipelineId) || pipelines_.failed(preparedBloomUp_.pipelineId))
+			return makeError("bloom pipeline failed to compile", "eos.render");
+		bloomDownPipeline = pipelines_.get(preparedBloomDown_.pipelineId);
+		bloomUpPipeline = pipelines_.get(preparedBloomUp_.pipelineId);
+		if (!bloomDownPipeline || !bloomUpPipeline)
+			return makeError("bloom pipeline is not ready", "eos.render");
+	}
 	sortRenderItems(preparedItems_, sceneExtractor_.camera());
 	buildBatches(sceneExtractor_.camera());
 	if (auto result = updateFrameData(view, width, height); !result)
@@ -3311,7 +3346,7 @@ Result<void> Renderer::render(
 		frameGraph_.preserve(prepassDepth);
 	}
 
-	const uint32_t bloomLevels = view.bloom.enabled ? bloomLevelCount(width, height) : 0;
+	const uint32_t bloomLevels = bloomRequested ? requestedBloomLevels : 0;
 	const bool bloomActive = bloomLevels > 0;
 	std::array<FrameTextureHandle, kBloomMaxLevels> bloomHandles{};
 	std::array<uint32_t, kBloomMaxLevels> bloomWidths{};
@@ -3382,6 +3417,7 @@ Result<void> Renderer::render(
 		const float threshold = nonNegative(view.bloom.threshold, 1.0f);
 		const float knee = nonNegative(view.bloom.knee, 0.5f);
 		const float intensity = nonNegative(view.bloom.intensity, 0.5f);
+		const float finalIntensity = intensity * (kBloomIntensityReferenceLevels / static_cast<float>(bloomLevels));
 		for (uint32_t level = 0; level < bloomLevels; ++level) {
 			const uint32_t sourceWidth = level == 0 ? width : bloomWidths[level - 1];
 			const uint32_t sourceHeight = level == 0 ? height : bloomHeights[level - 1];
@@ -3410,7 +3446,7 @@ Result<void> Renderer::render(
 			const uint32_t sourceIndex = bloomLevels - 1 - index;
 			const uint32_t slot = kBloomMaxLevels + index;
 			BloomParams params{};
-			params.settings = {0.0f, 0.0f, index == bloomLevels - 1 ? intensity : 1.0f, 0.0f};
+			params.settings = {0.0f, 0.0f, index == bloomLevels - 1 ? finalIntensity : 1.0f, 0.0f};
 			params.texel = {
 				1.0f / static_cast<float>(bloomWidths[sourceIndex]),
 				1.0f / static_cast<float>(bloomHeights[sourceIndex]),
@@ -3885,7 +3921,7 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 		const MaterialDefinition& reloaded = definitions_[entry.index];
 		EOS_LOG_INFO(
 			kLogger,
-			"material '{}': {} pass(es), {} declared pipeline(s)",
+			"material '{}': {} pass(es), {} declared variant(s)",
 			reloaded.name,
 			reloaded.passes.size(),
 			declaredPipelinesFor(reloaded));

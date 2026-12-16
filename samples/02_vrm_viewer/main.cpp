@@ -287,7 +287,7 @@ public:
 				return SDL_APP_FAILURE;
 			}
 		}
-		if (!renderer_.ready(surface_->format())) {
+		if (!renderer_.ready(viewerScene_.view, surface_->format())) {
 			if (auto result = renderer_.prepare(viewerScene_.scene, surface_->format()); !result) {
 				std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;
@@ -536,7 +536,7 @@ private:
 			captureTexture_ = context_.device().CreateTexture(&descriptor);
 			captureView_ = captureTexture_.CreateView();
 		}
-		if (!renderer_.ready(wgpu::TextureFormat::RGBA8Unorm))
+		if (!renderer_.ready(viewerScene_.view, wgpu::TextureFormat::RGBA8Unorm))
 			return SDL_APP_CONTINUE;
 		if (captureRendered_)
 			return SDL_APP_CONTINUE;

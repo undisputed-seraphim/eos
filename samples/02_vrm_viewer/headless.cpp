@@ -146,7 +146,7 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
-	if (auto result = harness.waitReady("vrm viewer"); !result) {
+	if (auto result = harness.waitReady("vrm viewer", built->view); !result) {
 		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}

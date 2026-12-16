@@ -94,6 +94,18 @@ Result<void> HeadlessHarness::waitReady(std::string_view label, std::chrono::sec
 	return {};
 }
 
+Result<void>
+HeadlessHarness::waitReady(std::string_view label, const eos::render::View& view, std::chrono::seconds timeout) {
+	const auto deadline = std::chrono::steady_clock::now() + timeout;
+	while (!renderer_.ready(view, wgpu::TextureFormat::RGBA8Unorm) && std::chrono::steady_clock::now() < deadline) {
+		context_.poll();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	if (!renderer_.ready(view, wgpu::TextureFormat::RGBA8Unorm))
+		return makeError(std::string(label) + " pipelines did not become ready", "eos.samples.headless");
+	return {};
+}
+
 Result<void> HeadlessHarness::render(eos::world::Scene& scene, const eos::render::View& view) {
 	if (!rendererInitialized_)
 		return makeError("renderer is not initialized", "eos.samples.headless");

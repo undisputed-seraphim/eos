@@ -163,21 +163,32 @@ BOOST_AUTO_TEST_CASE(registry_reuses_ids_only_after_generation_bump) {
 	BOOST_CHECK_GT(reinserted.generation, first.generation);
 }
 
-BOOST_AUTO_TEST_CASE(counts_entries_owned_by_a_definition) {
+BOOST_AUTO_TEST_CASE(counts_variants_and_state_permutations_separately) {
 	PipelineRegistry registry;
 	PipelineDesc first = baseDesc();
 	first.definition = 1;
-	PipelineDesc second = first;
-	second.featureMask = 2;
+	PipelineDesc sameVariant = first;
+	sameVariant.cull = wgpu::CullMode::None;
+	PipelineDesc secondVariant = first;
+	secondVariant.featureMask = 2;
 	PipelineDesc other = baseDesc();
 	other.definition = 2;
 	(void)registry.intern(first);
-	(void)registry.intern(second);
+	(void)registry.intern(sameVariant);
+	(void)registry.intern(secondVariant);
 	(void)registry.intern(other);
-	BOOST_CHECK_EQUAL(registry.countForDefinition(1), 2u);
-	BOOST_CHECK_EQUAL(registry.countForDefinition(2), 1u);
-	BOOST_CHECK_EQUAL(registry.countForDefinition(3), 0u);
-	BOOST_CHECK_EQUAL(registry.countForDefinition(UINT32_MAX), 0u);
+	const auto one = registry.countForDefinition(1);
+	BOOST_CHECK_EQUAL(one.variants, 2u);
+	BOOST_CHECK_EQUAL(one.statePermutations, 3u);
+	const auto two = registry.countForDefinition(2);
+	BOOST_CHECK_EQUAL(two.variants, 1u);
+	BOOST_CHECK_EQUAL(two.statePermutations, 1u);
+	const auto missing = registry.countForDefinition(3);
+	BOOST_CHECK_EQUAL(missing.variants, 0u);
+	BOOST_CHECK_EQUAL(missing.statePermutations, 0u);
+	const auto engine = registry.countForDefinition(UINT32_MAX);
+	BOOST_CHECK_EQUAL(engine.variants, 0u);
+	BOOST_CHECK_EQUAL(engine.statePermutations, 0u);
 }
 
 BOOST_AUTO_TEST_CASE(take_definition_drops_only_that_definition) {

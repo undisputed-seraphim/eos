@@ -5,6 +5,31 @@
 #include <utility>
 
 namespace eos::asset_runtime {
+namespace {
+
+std::vector<eos::world::MorphTargetBase> collectMorphTargets(const AssetResources& resources, size_t nodeCount) {
+	std::vector<eos::world::MorphTargetBase> morphTargets;
+	std::map<uint32_t, std::vector<float>> baseWeights;
+	for (const RenderTemplate& renderNode : resources.renderNodes()) {
+		if (renderNode.node >= nodeCount)
+			continue;
+		const size_t count = renderNode.morphWeights.size();
+		if (count == 0)
+			continue;
+		auto& weights = baseWeights[renderNode.node];
+		if (weights.size() < count) {
+			weights.resize(count, 0.0f);
+			for (size_t target = 0; target < count; ++target)
+				weights[target] = renderNode.morphWeights[target];
+		}
+	}
+	for (const auto& [node, weights] : baseWeights)
+		for (size_t target = 0; target < weights.size(); ++target)
+			morphTargets.push_back({node, static_cast<uint32_t>(target), weights[target]});
+	return morphTargets;
+}
+
+} // namespace
 
 Instance::~Instance() { release(); }
 
@@ -26,6 +51,7 @@ Instance::Instance(Instance&& other) noexcept
 	, resources_(std::move(other.resources_))
 	, materialOverrides_(std::move(other.materialOverrides_))
 	, baseMaterialParameters_(std::move(other.baseMaterialParameters_))
+	, cachedParameters_(std::move(other.cachedParameters_))
 	, player_(std::move(other.player_))
 	, activeClip_(other.activeClip_)
 	, bound_(other.bound_)
@@ -59,6 +85,7 @@ Instance& Instance::operator=(Instance&& other) noexcept {
 	resources_ = std::move(other.resources_);
 	materialOverrides_ = std::move(other.materialOverrides_);
 	baseMaterialParameters_ = std::move(other.baseMaterialParameters_);
+	cachedParameters_ = std::move(other.cachedParameters_);
 	player_ = std::move(other.player_);
 	activeClip_ = other.activeClip_;
 	bound_ = other.bound_;
@@ -108,6 +135,7 @@ void Instance::release() noexcept {
 	resources_.reset();
 	materialOverrides_.clear();
 	baseMaterialParameters_.clear();
+	cachedParameters_.clear();
 }
 
 Result<void> Instance::applyPose(eos::world::Scene& scene) {
@@ -122,25 +150,7 @@ Result<void> Instance::applyAnimation(eos::world::Scene& scene, size_t clipIndex
 	if (resources == nullptr || clipIndex >= resources->animations().size())
 		return makeError("glTF animation index is out of range", "eos.asset_runtime");
 	if (!pose.bound()) {
-		std::vector<eos::world::MorphTargetBase> morphTargets;
-		std::map<uint32_t, std::vector<float>> baseWeights;
-		for (const RenderTemplate& renderNode : resources->renderNodes()) {
-			if (renderNode.node >= nodeRenderables.size())
-				continue;
-			const size_t count = renderNode.morphWeights.size();
-			if (count == 0)
-				continue;
-			auto& weights = baseWeights[renderNode.node];
-			if (weights.size() < count) {
-				weights.resize(count, 0.0f);
-				for (size_t target = 0; target < count; ++target)
-					weights[target] = renderNode.morphWeights[target];
-			}
-		}
-		for (const auto& [node, weights] : baseWeights)
-			for (size_t target = 0; target < weights.size(); ++target)
-				morphTargets.push_back({node, static_cast<uint32_t>(target), weights[target]});
-		pose.bind(scene, nodeEntities, nodeRenderables, morphTargets);
+		pose.bind(scene, nodeEntities, nodeRenderables, collectMorphTargets(*resources, nodeRenderables.size()));
 	}
 	if (activeClip_ != clipIndex) {
 		player_.setClip(resources->animations()[clipIndex]);
@@ -191,6 +201,32 @@ Instance::baseMaterialParameter(eos::world::MaterialHandle handle, std::string_v
 	return *value;
 }
 
+Result<void> Instance::setCachedMaterialParameter(
+	eos::world::MaterialHandle handle,
+	std::string_view parameter,
+	const eos::render::MaterialParameterValue& value) {
+	if (renderer_ == nullptr)
+		return makeError("instance has no renderer", "eos.asset_runtime");
+	const auto key = std::make_pair(handle.index, std::string(parameter));
+	auto found = cachedParameters_.find(key);
+	if (found == cachedParameters_.end()) {
+		auto address = renderer_->resolveMaterialParameter(handle, parameter);
+		if (!address)
+			return makeError(address.error().message, address.error().code);
+		CachedParameter entry;
+		entry.address = *address;
+		found = cachedParameters_.emplace(std::move(key), entry).first;
+	}
+	CachedParameter& cached = found->second;
+	if (cached.hasLastValue && cached.lastValue == value)
+		return {};
+	if (auto result = renderer_->setMaterialParameter(handle, cached.address, value); !result)
+		return makeError(result.error().message, result.error().code);
+	cached.lastValue = value;
+	cached.hasLastValue = true;
+	return {};
+}
+
 Result<void> Instance::applyMaterialColor(const eos::world::ResolvedMaterialColorBinding& binding) {
 	if (binding.weight <= 0.0f) {
 		bool hasOverride = false;
@@ -211,7 +247,7 @@ Result<void> Instance::applyMaterialColor(const eos::world::ResolvedMaterialColo
 			"expression colour bind parameter '" + binding.parameter + "' is not a vec4", "eos.asset_runtime");
 	const eos::math::Vec4f target =
 		binding.weight <= 0.0f ? *baseColor : *baseColor + (binding.color - *baseColor) * binding.weight;
-	return renderer_->setMaterialParameter(*handle, binding.parameter, target);
+	return setCachedMaterialParameter(*handle, binding.parameter, target);
 }
 
 Result<void>
@@ -241,7 +277,7 @@ Instance::applyMaterialTextureTransform(const eos::world::ResolvedMaterialTextur
 				: *baseUv + (eos::math::Vec4f{binding.offset.x, binding.offset.y, binding.scale.x, binding.scale.y} -
 							 *baseUv) *
 								binding.weight;
-		if (auto result = renderer_->setMaterialParameter(*handle, binding.uvParameter, targetUv); !result)
+		if (auto result = setCachedMaterialParameter(*handle, binding.uvParameter, targetUv); !result)
 			return result;
 	}
 	if (!binding.rotationParameter.empty()) {
@@ -254,15 +290,14 @@ Instance::applyMaterialTextureTransform(const eos::world::ResolvedMaterialTextur
 				"expression texture bind parameter '" + binding.rotationParameter + "' is not a vec4",
 				"eos.asset_runtime");
 		}
-		const eos::math::Vec4f targetRotation =
-			binding.weight <= 0.0f
-				? *baseRotation
-				: *baseRotation + (eos::math::Vec4f{binding.rotation, binding.texCoord, 0.0f, 0.0f} - *baseRotation) *
-									  binding.weight;
-		if (auto result = renderer_->setMaterialParameter(*handle, binding.rotationParameter, targetRotation);
-			!result) {
-			return result;
+		eos::math::Vec4f targetRotation = *baseRotation;
+		if (binding.weight > 0.0f) {
+			targetRotation.x = baseRotation->x + (binding.rotation - baseRotation->x) * binding.weight;
+			// UV set selection is discrete; do not interpolate it as a float.
+			targetRotation.y = binding.texCoord;
 		}
+		if (auto result = setCachedMaterialParameter(*handle, binding.rotationParameter, targetRotation); !result)
+			return result;
 	}
 	return {};
 }
@@ -422,6 +457,11 @@ instantiate(eos::world::Scene& scene, std::shared_ptr<const AssetResources> reso
 			result.nodeRenderables[nodeIndex].push_back(entity);
 	}
 
+	result.pose.bind(
+		scene,
+		result.nodeEntities,
+		result.nodeRenderables,
+		collectMorphTargets(assetResources, result.nodeRenderables.size()));
 	result.springBones_.bind(scene, result.nodeEntities, assetResources.springBone());
 	guard.commit();
 	return result;

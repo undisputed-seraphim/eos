@@ -76,17 +76,55 @@ BOOST_AUTO_TEST_CASE(depth_stencil_path_names_match_selection) {
 	BOOST_CHECK_EQUAL(eos::render::forwardDepthStencilPathName(caps), "depth24plus-stencil8-fallback");
 }
 
-BOOST_AUTO_TEST_CASE(bloom_level_count_caps_the_downsample_chain) {
+BOOST_AUTO_TEST_CASE(bloom_level_count_scales_with_target_size) {
 	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(256, 256), 5u);
-	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(512, 512), 5u);
-	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(128, 128), 5u);
-	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(64, 64), 5u);
-	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(8, 8), 3u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(512, 512), 6u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(1024, 1024), 7u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(4096, 4096), 8u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(128, 128), 4u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(64, 64), 3u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(8, 8), 1u);
 	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(2, 2), 1u);
 	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(1, 1), 0u);
 	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(256, 1), 0u);
-	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(256, 8), 3u);
-	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(1920, 1080), 5u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(256, 8), 1u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(1920, 1080), 7u);
+	BOOST_CHECK_EQUAL(eos::render::bloomLevelCount(1024, 640), 6u);
+}
+
+BOOST_AUTO_TEST_CASE(depth_stencil_selection_and_path_share_one_decision) {
+	Capabilities caps;
+	caps.depth32FloatStencil8 = true;
+	auto selection = eos::render::selectForwardDepthStencilPath(caps);
+	BOOST_CHECK(selection.format == wgpu::TextureFormat::Depth32FloatStencil8);
+	BOOST_CHECK_EQUAL(std::string(selection.path), "depth32float-stencil8");
+	BOOST_CHECK(selection.format == Renderer::selectForwardDepthStencil(caps));
+	BOOST_CHECK_EQUAL(std::string(eos::render::forwardDepthStencilPathName(caps)), selection.path);
+
+	caps.backend = wgpu::BackendType::D3D12;
+	caps.adapterVendorID = 0x4D4F4351;
+	selection = eos::render::selectForwardDepthStencilPath(caps);
+	BOOST_CHECK(selection.format == wgpu::TextureFormat::Depth24PlusStencil8);
+	BOOST_CHECK_EQUAL(std::string(selection.path), "qualcomm-d3d12");
+	BOOST_CHECK(selection.format == Renderer::selectForwardDepthStencil(caps));
+	BOOST_CHECK_EQUAL(std::string(eos::render::forwardDepthStencilPathName(caps)), selection.path);
+
+	caps.backend = wgpu::BackendType::WebGPU;
+	caps.adapterVendorID = 0;
+	caps.adapterVendor = "Qualcomm Technologies Inc.";
+	selection = eos::render::selectForwardDepthStencilPath(caps);
+	BOOST_CHECK(selection.format == wgpu::TextureFormat::Depth24PlusStencil8);
+	BOOST_CHECK_EQUAL(std::string(selection.path), "qualcomm-web");
+	BOOST_CHECK(selection.format == Renderer::selectForwardDepthStencil(caps));
+	BOOST_CHECK_EQUAL(std::string(eos::render::forwardDepthStencilPathName(caps)), selection.path);
+
+	caps.adapterVendor.clear();
+	caps.depth32FloatStencil8 = false;
+	selection = eos::render::selectForwardDepthStencilPath(caps);
+	BOOST_CHECK(selection.format == wgpu::TextureFormat::Depth24PlusStencil8);
+	BOOST_CHECK_EQUAL(std::string(selection.path), "depth24plus-stencil8-fallback");
+	BOOST_CHECK(selection.format == Renderer::selectForwardDepthStencil(caps));
+	BOOST_CHECK_EQUAL(std::string(eos::render::forwardDepthStencilPathName(caps)), selection.path);
 }
 
 BOOST_AUTO_TEST_CASE(feature_mask_resolution_keeps_required_bits) {

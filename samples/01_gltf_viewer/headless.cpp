@@ -123,7 +123,7 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
-	if (auto result = harness.waitReady("gltf viewer"); !result) {
+	if (auto result = harness.waitReady("gltf viewer", renderView); !result) {
 		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
@@ -136,7 +136,7 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "material reload failed: %s\n", result.error().message.c_str());
 			return 1;
 		}
-		if (auto result = harness.waitReady("reloaded gltf viewer"); !result) {
+		if (auto result = harness.waitReady("reloaded gltf viewer", renderView); !result) {
 			std::fprintf(stderr, "%s\n", result.error().message.c_str());
 			return 1;
 		}

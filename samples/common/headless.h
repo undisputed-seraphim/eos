@@ -45,6 +45,10 @@ public:
 	[[nodiscard]] Result<void> prepare(eos::world::Scene& scene);
 	[[nodiscard]] Result<void>
 	waitReady(std::string_view label, std::chrono::seconds timeout = std::chrono::seconds(20));
+	[[nodiscard]] Result<void> waitReady(
+		std::string_view label,
+		const eos::render::View& view,
+		std::chrono::seconds timeout = std::chrono::seconds(20));
 	[[nodiscard]] Result<void> render(eos::world::Scene& scene, const eos::render::View& view);
 	[[nodiscard]] Result<void> checkStats(const HeadlessStatsExpectation& expected, std::string_view label) const;
 	[[nodiscard]] Result<void> checkDeviceErrors() const;

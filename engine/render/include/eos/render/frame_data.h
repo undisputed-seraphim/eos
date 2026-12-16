@@ -73,7 +73,7 @@ static_assert(sizeof(EdgeParams) == 48);
 
 // Per-pass bloom constants. Mirrors BloomParams in bloom_down/up.slang.
 struct BloomParams {
-	// x: threshold, y: knee, z: final intensity, w: prefilter enabled.
+	// x: threshold, y: knee, z: final intensity, w: level-0 prefilter/Karis enabled.
 	eos::math::Vec4f settings{1.0f, 0.5f, 0.5f, 1.0f};
 	// xy: source texel size (1/width, 1/height).
 	eos::math::Vec4f texel{1.0f, 1.0f, 0.0f, 0.0f};

@@ -92,6 +92,15 @@ private:
 	eos::Result<eos::world::MaterialHandle> expressionMaterialHandle(uint32_t sourceIndex);
 	eos::Result<eos::render::MaterialParameterValue>
 	baseMaterialParameter(eos::world::MaterialHandle handle, std::string_view name);
+	struct CachedParameter {
+		eos::render::MaterialParameterAddress address;
+		eos::render::MaterialParameterValue lastValue;
+		bool hasLastValue = false;
+	};
+	eos::Result<void> setCachedMaterialParameter(
+		eos::world::MaterialHandle handle,
+		std::string_view parameter,
+		const eos::render::MaterialParameterValue& value);
 
 	friend Result<Instance> instantiate(
 		eos::world::Scene& scene,
@@ -103,6 +112,7 @@ private:
 	std::shared_ptr<const AssetResources> resources_;
 	std::vector<std::pair<uint32_t, eos::world::MaterialHandle>> materialOverrides_;
 	std::map<std::pair<uint32_t, std::string>, eos::render::MaterialParameterValue> baseMaterialParameters_;
+	std::map<std::pair<uint32_t, std::string>, CachedParameter> cachedParameters_;
 	eos::world::AnimationPlayer player_;
 	size_t activeClip_ = UINT32_MAX;
 	bool bound_ = false;

@@ -77,6 +77,16 @@ resolvePassFeatureMask(uint32_t required, uint32_t specializations, uint32_t var
 // Human-readable bit names for feature-resolution errors.
 [[nodiscard]] std::string featureMaskLabel(uint32_t mask);
 
+// The forward depth-stencil format and the human-readable capability path that
+// selected it, produced together so logs cannot drift from the chosen format.
+struct ForwardDepthStencilSelection {
+	wgpu::TextureFormat format = wgpu::TextureFormat::Depth24PlusStencil8;
+	const char* path = "depth24plus-stencil8-fallback";
+};
+
+[[nodiscard]] ForwardDepthStencilSelection
+selectForwardDepthStencilPath(const eos::gpu::Capabilities& capabilities) noexcept;
+
 // Human-readable capability path selected for forward depth-stencil.
 [[nodiscard]] const char* forwardDepthStencilPathName(const eos::gpu::Capabilities& capabilities) noexcept;
 
@@ -108,11 +118,13 @@ resolveShadowFlags(const eos::material::MaterialDesc& pack, const MaterialDesc& 
 [[nodiscard]] wgpu::CullMode
 resolvePassCull(bool doubleSided, eos::material::PassKind kind, wgpu::CullMode authored) noexcept;
 
-inline constexpr uint32_t kBloomMaxLevels = 5;
+inline constexpr uint32_t kBloomMaxLevels = 8;
 
 // Dual-filter bloom settings. Disabled by default so existing views keep their
 // exact output; the renderer runs a down/up chain after screen-space edges and
 // composites it into the resolved HDR image before the output transform.
+// Intensity is normalised against the five-level 256px reference look so the
+// screen-space glow radius and energy stay consistent across target sizes.
 struct BloomSettings {
 	bool enabled = false;
 	float threshold = 1.0f;
@@ -120,8 +132,9 @@ struct BloomSettings {
 	float intensity = 0.5f;
 };
 
-// Number of half-resolution bloom levels for a target size. Zero means the
-// target is too small to run the chain.
+// Number of half-resolution bloom levels for a target size, derived from
+// log2(min(width, height)) minus a constant and capped at kBloomMaxLevels.
+// Zero means the target is too small to run the chain.
 [[nodiscard]] uint32_t bloomLevelCount(uint32_t width, uint32_t height) noexcept;
 
 // Per-view overrides only. The active camera, light and ambient environment
@@ -163,9 +176,20 @@ struct RendererConfig {
 // are the live registrations owned by the definition.
 struct DefinitionPipelineSummary {
 	std::string name;
-	uint32_t declaredPipelines = 0;
-	uint32_t cachedPipelines = 0;
+	// Compiler-emitted pass x feature-mask variants.
+	uint32_t declaredVariants = 0;
+	// Distinct (definition, passKind, featureMask) combinations among cached
+	// pipelines. This is what the declared variant count bounds.
+	uint32_t cachedVariants = 0;
+	// Total cached PipelineDesc state permutations (cull/blend/depth/stencil/
+	// vertex layout included). This may legitimately exceed declaredVariants.
+	uint32_t statePermutations = 0;
 };
+
+// Soft warning threshold for state permutations per definition. Exceeding it is
+// logged, not an error, because mixed double-sided/BLEND content multiplies
+// state legitimately.
+inline constexpr uint32_t kPipelineStatePermutationSoftBudget = 64;
 
 // Group-3 storage layout, one entry per render item. The four scalar words are
 // the prepass/edge/character words; the first is the entity id and the second
@@ -206,6 +230,14 @@ private:
 	std::vector<std::pair<uint64_t, eos::math::AABB>> entries_;
 };
 
+// Reflected material parameter location cached by per-instance binders.
+struct MaterialParameterAddress {
+	uint32_t offset = 0;
+	uint32_t size = 0;
+	eos::material::ParameterType type = eos::material::ParameterType::Unknown;
+	bool outlineEnable = false;
+};
+
 // Engine renderer: instanced forward rendering with a material-definition
 // registry, mesh registry, depth/normal/ID prepass, 4x MSAA and an explicit
 // output transform.
@@ -234,6 +266,7 @@ public:
 	Result<void> initialize(const gpu::Context& context, const RendererConfig& config);
 	Result<void> prepare(eos::world::Scene& scene, wgpu::TextureFormat targetFormat);
 	[[nodiscard]] bool ready(wgpu::TextureFormat targetFormat) const;
+	[[nodiscard]] bool ready(const View& view, wgpu::TextureFormat targetFormat) const;
 	[[nodiscard]] bool initialized() const noexcept { return device_ != nullptr; }
 
 	Result<MeshHandle> addMesh(std::span<const Vertex> vertices, std::span<const uint32_t> indices);
@@ -250,6 +283,14 @@ public:
 	Result<void> setMaterialAlphaCutoff(MaterialHandle handle, float cutoff);
 	Result<void>
 	setMaterialParameter(MaterialHandle handle, std::string_view name, const MaterialParameterValue& value);
+	// Resolve a parameter name to its reflected address once; cached addresses
+	// can be written without repeating the string lookup.
+	[[nodiscard]] Result<MaterialParameterAddress>
+	resolveMaterialParameter(MaterialHandle handle, std::string_view name) const;
+	Result<void> setMaterialParameter(
+		MaterialHandle handle,
+		const MaterialParameterAddress& address,
+		const MaterialParameterValue& value);
 	[[nodiscard]] Result<MaterialParameterValue>
 	getMaterialParameter(MaterialHandle handle, std::string_view name) const;
 	template <class T>

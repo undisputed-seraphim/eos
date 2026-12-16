@@ -50,12 +50,17 @@ Key rules:
    writes an `R32Uint` mask; `EdgePass` dilates/blends edge colour into
    `hdrResolved` with alpha blending. Skipped when no edge group is enabled.
 5. **Bloom** — optional dual-filter chain when `View::bloom.enabled` and the
-   render target is at least 2x2. A 13-tap downsample pass per half-resolution
-   level (up to `kBloomMaxLevels = 5`), with a soft-knee threshold prefilter on
-   the first level, followed by a 9-tap tent upsample pass per level. Upsample
-   passes additive-blend onto the previous downsample level; the final pass
-   additive-blends the bloom result into `hdrResolved` with the configured
-   intensity. Bloom therefore composites after edges and before output.
+   render target is at least 2x2. The number of half-resolution levels is
+   derived from `log2(min(width, height)) - 3`, capped at
+   `kBloomMaxLevels = 8`, so the screen-space glow radius stays a consistent
+   fraction of the image. Level 0 uses a soft-knee threshold prefilter plus a
+   Karis-average-weighted 13-tap downsample to suppress single-texel fireflies;
+   later levels use the plain 13-tap filter. Each level is paired with a 9-tap
+   tent upsample pass. Upsample passes additive-blend onto the previous
+   downsample level; the final pass additive-blends the bloom result into
+   `hdrResolved` with the configured intensity, normalised against the
+   five-level 256px reference so brightness does not drift with target size.
+   Bloom therefore composites after edges and before output.
 6. **Output** — output transform (`View::outputTransform`), exposure and
    sRGB encode to the imported final target.
 

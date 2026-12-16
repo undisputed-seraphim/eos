@@ -427,6 +427,23 @@ if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
     TIMEOUT 120
     ENVIRONMENT "EOS_LOG_LEVEL=info")
 
+  add_test(NAME bloom_non_square_differential_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DOUT=${CMAKE_BINARY_DIR}/tests/bloom_non_square_differential_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=1024
+      -DHEIGHT=640
+      "-DARGS_A=--bloom --tonemap 0"
+      "-DARGS_B=--tonemap 0"
+      -DEXPECT=DIFFERENT
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_differential_test.cmake")
+  set_tests_properties(bloom_non_square_differential_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
   add_test(NAME output_transform_differential_native
     COMMAND ${CMAKE_COMMAND}
       -DEXE=$<TARGET_FILE:eos_lit_cube_headless>

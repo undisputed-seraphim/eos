@@ -50,6 +50,11 @@ float3 sampleSource(float2 uv) {
     return prefilter(sourceTex.SampleLevel(sourceSampler, uv, 0.0).rgb);
 }
 
+float karisWeight(float3 color) {
+    const float luminance = max(dot(color, float3(0.2126, 0.7152, 0.0722)), 0.0);
+    return 1.0 / (1.0 + luminance);
+}
+
 [shader("fragment")]
 float4 fsMain(VSOut input) : SV_Target {
     const float2 uv = input.uv;
@@ -68,6 +73,23 @@ float4 fsMain(VSOut input) : SV_Target {
     const float3 k = sampleSource(uv + t * float2(1.0, -1.0));
     const float3 l = sampleSource(uv + t * float2(-1.0, 1.0));
     const float3 m = sampleSource(uv + t * float2(1.0, 1.0));
+
+    if (bloomParams.settings.w >= 0.5) {
+        // Level 0: Karis-average the filtered 13-tap groups so tiny very bright
+        // specular/emissive texels cannot dominate the first downsample.
+        const float3 center = e;
+        const float3 inner = (j + k + l + m) * 0.25;
+        const float3 edges = (b + d + f + h) * 0.25;
+        const float3 corners = (a + c + g + i) * 0.25;
+        const float wCenter = 0.125 * karisWeight(center);
+        const float wInner = 0.5 * karisWeight(inner);
+        const float wEdges = 0.25 * karisWeight(edges);
+        const float wCorners = 0.125 * karisWeight(corners);
+        const float total = max(wCenter + wInner + wEdges + wCorners, 1.0e-5);
+        const float3 color =
+            (center * wCenter + inner * wInner + edges * wEdges + corners * wCorners) / total;
+        return float4(color, 0.0);
+    }
 
     float3 color = e * 0.125;
     color += (a + c + g + i) * 0.03125;
