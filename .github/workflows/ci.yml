@@ -129,6 +129,9 @@ jobs:
           cmake --preset wasm-debug
           cmake --build --preset wasm-debug
 
+      - name: Test wasm (unit)
+        run: ctest --test-dir build/wasm-debug -L unit --output-on-failure
+
       - name: Build wasm (release)
         run: |
           cmake --preset wasm-release

@@ -45,6 +45,7 @@ cmake --build --preset linux-debug
 
 cmake --preset wasm-debug
 cmake --build --preset wasm-debug
+ctest --test-dir build/wasm-debug -L unit --output-on-failure
 
 if [ ! -d tests/web/node_modules ]; then
   (cd tests/web && npm ci)

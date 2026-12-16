@@ -81,7 +81,8 @@
       "displayName": "WASM Debug (emdawnwebgpu)",
       "inherits": "wasm",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
+        "CMAKE_BUILD_TYPE": "Debug",
+        "EOS_BUILD_TESTS": "ON"
       }
     },
     {

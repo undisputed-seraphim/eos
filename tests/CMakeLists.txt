@@ -1,4 +1,5 @@
 if(EMSCRIPTEN)
+  add_subdirectory(unit)
   return()
 endif()
 
