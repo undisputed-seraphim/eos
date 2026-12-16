@@ -29,6 +29,9 @@ Key rules:
   `.read(handle)` as well as `.write(handle)`. Reads are ordering edges.
 - `importTexture` is used for the final swapchain/headless target. `preserve`
   keeps a resource visible for this frame and keeps its producer alive.
+- `prepareTexture(handle)` materializes a declared texture before `compile()` so
+  post-pass bind groups can be built from its view and captured in per-pass
+  input structs.
 - `dumpJson()` emits resources, pass liveness, reads and writes for debugging.
 - The renderer uses fixed per-frame caller-scoped keys; descriptor pooling,
   aliasing and async compute are deferred to M3.
@@ -77,34 +80,54 @@ pixel-identical to the pre-bloom output.
   outline, overlay, eyebrow, custom. Outline, overlay and eyebrow draw inside
   the forward render pass against its MSAA colour/depth-stencil attachments.
 
-Engine post passes (output, edges, bloom) own `PipelineDesc` entries with
+Engine post passes (output, edges, bloom) are `FullscreenPass` instances
+(`engine/render/include/eos/render/fullscreen_pass.h`). Each owns its material
+pack, shader modules, bind-group/pipeline layouts, a source-view-keyed bind
+group cache and a `PipelineDesc` template; the renderer holds a small array of
+these and checks readiness per active pass. Their `PipelineDesc` entries use
 `PipelineOwner::Output` / `Edges` / `Bloom` and do not belong to a material
-definition.
+definition. Frame-graph pass implementations take a small per-pass input struct
+captured by value and call back into material drawing through the narrow
+`DrawRecorder` interface rather than a shared resource grab bag.
 
 ## Pipeline identity and accounting
 
 `PipelineDesc` is the canonical pipeline identity: definition or engine owner,
-pass kind, feature mask, render-pass type, colour/depth formats, sample count,
-vertex input layout, cull/depth/blend/stencil state and override revision. The
-stencil reference is dynamic state and is normalized out of the key.
+pass kind, feature mask, shader content hash, render-pass type, colour/depth
+formats, sample count, vertex input layout, cull/depth/blend/stencil state and
+override revision. The shader content hash (entry points plus vertex/fragment
+WGSL) keeps post passes with matching render state from aliasing each other.
+The stencil reference is dynamic state and is normalized out of the key.
 
 `PipelineRegistry` assigns dense `uint32_t` ids with generations. Callbacks from
 replaced requests are dropped on generation mismatch. Reload/override changes
-erase only the affected definition's entries and bump generations before reuse.
-The renderer logs the declared pipeline count per definition at startup and on
-reload (`pipelineSummaries()` exposes the declared and cached counts for tests).
+erase only the affected definition's or post-pass owner's entries and bump
+generations before reuse. Post packs are reloaded through
+`Renderer::reloadMaterialPack` on the same invalidation path as material packs.
+
+Each material definition has two formal budgets: declared pass/variant entries
+are a hard limit from the pack (cached variants may not exceed them), while
+render-state permutations are reported against a soft warning budget
+(`kPipelineStatePermutationSoftBudget`) and logged once per definition.
+`pipelineSummaries()` exposes declared variants, cached variants and state
+permutations for tests.
 
 ## Adding a pass
 
-1. Add a pass class next to `ShadowPass`/`ForwardPass` in
-   `engine/render/include/eos/render/render_passes.h` and implement
-   `addToFrameGraph` + `record` in `render_passes.cpp`.
+1. For a fullscreen post pass, instantiate a `FullscreenPass` with its pack,
+   binding recipe and `PipelineDesc` template instead of hand-writing module,
+   layout, bind-group and pipeline plumbing. For a scene pass, add a class next
+   to `ShadowPass`/`ForwardPass` in
+   `engine/render/include/eos/render/render_passes.h` with its own small input
+   struct and implement `addToFrameGraph` + `record` in `render_passes.cpp`.
 2. Declare every attachment read/write explicitly, including load targets, and
    update `FrameStats` counters (`passes`, `draws`, `bindGroups`,
    `pipelineBinds`).
-3. Create/reuse engine-owned pipelines through `PipelineDesc` and add readiness
-   checks to `Renderer::prepare`, `ready` and `render`.
-4. If the pass needs textures, add caller-scoped frame-graph keys and bind
-   groups created after `compile()` (views are only materialized there).
+3. Create/reuse engine-owned pipelines through `PipelineDesc` (with a shader
+   content hash) and add readiness checks to `Renderer::prepare`, `ready` and
+   `render` for active passes only.
+4. If the pass needs textures, add caller-scoped frame-graph keys and build
+   bind groups from views materialized with `prepareTexture()` (or after
+   `compile()`) before capturing them in the per-pass input struct.
 5. Cover it with a golden or differential test and validation-error checks
    (native `Context::errorCount()` and the Chrome harness).

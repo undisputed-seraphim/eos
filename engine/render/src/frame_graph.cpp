@@ -242,6 +242,12 @@ wgpu::Texture FrameGraph::texture(FrameTextureHandle handle) const {
 	return textures_[handle.index].texture;
 }
 
+void FrameGraph::prepareTexture(FrameTextureHandle handle) {
+	if (handle.index >= textures_.size())
+		return;
+	ensureTexture(textures_[handle.index]);
+}
+
 bool FrameGraph::live(size_t passIndex) const { return passIndex < live_.size() && live_[passIndex]; }
 
 size_t FrameGraph::livePassCount() const { return static_cast<size_t>(std::count(live_.begin(), live_.end(), true)); }

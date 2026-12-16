@@ -20,6 +20,15 @@ namespace eos::world {
 // components stay in a lazy type-indexed registry.
 class Scene {
 public:
+	// Scenes are pinned: instances hold a pointer to the scene they were
+	// instantiated into, so moving a scene must not silently dangle it.
+	Scene() = default;
+	~Scene() = default;
+	Scene(const Scene&) = delete;
+	Scene& operator=(const Scene&) = delete;
+	Scene(Scene&&) = delete;
+	Scene& operator=(Scene&&) = delete;
+
 	[[nodiscard]] Entity create() { return entities_.create(); }
 
 	// Destroys this entity's components. Transform children are re-rooted to

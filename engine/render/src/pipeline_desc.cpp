@@ -5,6 +5,28 @@
 
 namespace eos::render {
 
+uint64_t shaderContentHash(
+	std::string_view vertexEntry,
+	std::string_view vertexWgsl,
+	std::string_view fragmentEntry,
+	std::string_view fragmentWgsl) noexcept {
+	uint64_t hash = 14695981039346656037ull;
+	const auto mix = [&](std::string_view bytes) {
+		for (const unsigned char byte : bytes) {
+			hash ^= byte;
+			hash *= 1099511628211ull;
+		}
+		// Separator so concatenation boundaries are content-distinct.
+		hash ^= 0xFFu;
+		hash *= 1099511628211ull;
+	};
+	mix(vertexEntry);
+	mix(vertexWgsl);
+	mix(fragmentEntry);
+	mix(fragmentWgsl);
+	return hash;
+}
+
 PipelineRegistry::Entry PipelineRegistry::intern(PipelineDesc desc) {
 	normalize(desc);
 	if (const auto found = byDesc_.find(desc); found != byDesc_.end()) {
@@ -54,6 +76,22 @@ std::vector<uint32_t> PipelineRegistry::takeDefinition(uint32_t definition) {
 	std::vector<uint32_t> ids;
 	for (const auto& [desc, index] : byDesc_) {
 		if (desc.definition == definition)
+			ids.push_back(index);
+	}
+	for (const uint32_t index : ids) {
+		const PipelineDesc& desc = slots_[index].desc;
+		byDesc_.erase(desc);
+		slots_[index].live = false;
+		freeSlots_.push_back(index);
+	}
+	std::sort(ids.begin(), ids.end());
+	return ids;
+}
+
+std::vector<uint32_t> PipelineRegistry::takeOwner(PipelineOwner owner) {
+	std::vector<uint32_t> ids;
+	for (const auto& [desc, index] : byDesc_) {
+		if (desc.owner == owner)
 			ids.push_back(index);
 	}
 	for (const uint32_t index : ids) {

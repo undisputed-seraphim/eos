@@ -3,6 +3,7 @@ add_library(eos_render STATIC
   src/frame_data.cpp
   src/mesh_registry.cpp
   src/frame_graph.cpp
+  src/fullscreen_pass.cpp
   src/material_registry.cpp
   src/pipeline_desc.cpp
   src/render_passes.cpp

@@ -57,29 +57,60 @@ void InstancePose::bind(
 	}
 	for (LocalSource& source : localSources_)
 		source.overrides.clear();
-	morphChannels_.clear();
-	std::map<uint64_t, size_t> indexByKey;
-	for (const MorphTargetBase& target : morphTargets) {
-		const uint64_t key = morphKey(target.node, target.target);
-		if (indexByKey.contains(key))
+
+	// Sort morph targets by (node, target) so each node owns one contiguous
+	// channel range addressed through nodeChannelOffsets_.
+	std::vector<MorphTargetBase> sorted(morphTargets.begin(), morphTargets.end());
+	std::sort(sorted.begin(), sorted.end(), [](const MorphTargetBase& a, const MorphTargetBase& b) {
+		if (a.node != b.node)
+			return a.node < b.node;
+		return a.target < b.target;
+	});
+	std::vector<MorphTargetBase> unique;
+	unique.reserve(sorted.size());
+	for (const MorphTargetBase& target : sorted) {
+		if (target.node >= nodes_.size())
 			continue;
-		indexByKey.emplace(key, morphChannels_.size());
-		MorphChannel channel;
+		if (!unique.empty() && unique.back().node == target.node && unique.back().target == target.target)
+			continue;
+		unique.push_back(target);
+	}
+	std::vector<uint32_t> counts(nodes_.size(), 0);
+	for (const MorphTargetBase& target : unique)
+		++counts[target.node];
+	nodeChannelOffsets_.assign(nodes_.size() + 1, 0);
+	for (size_t node = 0; node < nodes_.size(); ++node)
+		nodeChannelOffsets_[node + 1] = nodeChannelOffsets_[node] + counts[node];
+	morphChannels_.assign(nodeChannelOffsets_.back(), MorphChannel{});
+	std::vector<uint32_t> cursor(nodes_.size(), 0);
+	for (size_t node = 0; node < nodes_.size(); ++node)
+		cursor[node] = nodeChannelOffsets_[node];
+	for (const MorphTargetBase& target : unique) {
+		MorphChannel& channel = morphChannels_[cursor[target.node]++];
 		channel.node = target.node;
 		channel.target = target.target;
 		channel.base = target.baseWeight;
-		morphChannels_.push_back(channel);
 	}
+
 	resolvedMorph_.clear();
 	appliedLocalNodes_.assign(nodes_.size(), 0);
 	appliedMorphNodes_.assign(nodes_.size(), 0);
+	morphBindingsCompiled_ = false;
+	expressionBoundChannels_.clear();
+	expressionMorphAccum_.clear();
 	// Expression definitions and weights are independent of the node set;
 	// callers may configure them before or after binding.
 	resolvedExpressionWeights_.assign(expressions_.size(), 0.0f);
 	if (expressionWeights_.size() != expressions_.size())
 		expressionWeights_.resize(expressions_.size(), 0.0f);
+	materialBindingsCompiled_ = false;
+	materialTargetsResolved_ = false;
+	materialTargetBinder_ = nullptr;
+	lastBinder_ = nullptr;
 	resolvedMaterialColors_.clear();
 	resolvedMaterialTransforms_.clear();
+	dirty_ = true;
+	expressionDirty_ = true;
 	bound_ = true;
 }
 
@@ -91,7 +122,9 @@ void InstancePose::clearSource(PoseSource source) {
 	if (source == PoseSource::Expression) {
 		expressionWeights_.assign(expressions_.size(), 0.0f);
 		resolvedExpressionWeights_.assign(expressions_.size(), 0.0f);
+		expressionDirty_ = true;
 	}
+	dirty_ = true;
 }
 
 void InstancePose::setLocal(PoseSource source, uint32_t node, const AnimationBasePose& pose) {
@@ -102,26 +135,60 @@ void InstancePose::setLocal(PoseSource source, uint32_t node, const AnimationBas
 	if (overrides.size() != nodes_.size())
 		overrides.resize(nodes_.size());
 	overrides[node] = pose;
+	dirty_ = true;
 }
 
-InstancePose::MorphChannel& InstancePose::ensureMorphChannel(uint32_t node, uint32_t target) {
-	const uint64_t key = morphKey(node, target);
-	for (MorphChannel& channel : morphChannels_) {
-		if (morphKey(channel.node, channel.target) == key)
-			return channel;
-	}
+uint32_t InstancePose::findMorphChannelIndex(uint32_t node, uint32_t target) const noexcept {
+	if (node >= nodes_.size() || nodeChannelOffsets_.size() != nodes_.size() + 1)
+		return UINT32_MAX;
+	uint32_t begin = nodeChannelOffsets_[node];
+	const uint32_t end = nodeChannelOffsets_[node + 1];
+	const auto found = std::lower_bound(
+		morphChannels_.begin() + begin,
+		morphChannels_.begin() + end,
+		target,
+		[](const MorphChannel& channel, uint32_t value) { return channel.target < value; });
+	if (found == morphChannels_.begin() + end || found->target != target)
+		return UINT32_MAX;
+	return static_cast<uint32_t>(found - morphChannels_.begin());
+}
+
+uint32_t InstancePose::ensureMorphChannelIndex(uint32_t node, uint32_t target) {
+	if (node >= nodes_.size())
+		return UINT32_MAX;
+	if (nodeChannelOffsets_.size() != nodes_.size() + 1)
+		nodeChannelOffsets_.assign(nodes_.size() + 1, 0);
+	const uint32_t begin = nodeChannelOffsets_[node];
+	const uint32_t end = nodeChannelOffsets_[node + 1];
+	const auto position = std::lower_bound(
+		morphChannels_.begin() + begin,
+		morphChannels_.begin() + end,
+		target,
+		[](const MorphChannel& channel, uint32_t value) { return channel.target < value; });
+	if (position != morphChannels_.begin() + end && position->target == target)
+		return static_cast<uint32_t>(position - morphChannels_.begin());
 	MorphChannel channel;
 	channel.node = node;
 	channel.target = target;
-	morphChannels_.push_back(channel);
-	return morphChannels_.back();
+	const uint32_t index = static_cast<uint32_t>(position - morphChannels_.begin());
+	morphChannels_.insert(position, channel);
+	for (size_t boundary = static_cast<size_t>(node) + 1; boundary < nodeChannelOffsets_.size(); ++boundary)
+		++nodeChannelOffsets_[boundary];
+	morphBindingsCompiled_ = false;
+	return index;
 }
 
 void InstancePose::setMorph(PoseSource source, uint32_t node, uint32_t target, float value, bool additive) {
-	MorphChannel& channel = ensureMorphChannel(node, target);
-	const size_t index = static_cast<size_t>(source);
-	channel.values[index] = value;
-	channel.modes[index] = additive ? 2 : 1;
+	if (node >= nodes_.size())
+		return;
+	const uint32_t index = ensureMorphChannelIndex(node, target);
+	if (index == UINT32_MAX)
+		return;
+	MorphChannel& channel = morphChannels_[index];
+	const size_t sourceIndex = static_cast<size_t>(source);
+	channel.values[sourceIndex] = value;
+	channel.modes[sourceIndex] = additive ? 2 : 1;
+	dirty_ = true;
 }
 
 void InstancePose::setClipSamples(std::span<const AnimationSample> samples, std::span<const float> weights) {
@@ -163,18 +230,39 @@ void InstancePose::setExpressions(std::span<const ExpressionDefinition> definiti
 	expressions_.assign(definitions.begin(), definitions.end());
 	expressionWeights_.assign(expressions_.size(), 0.0f);
 	resolvedExpressionWeights_.assign(expressions_.size(), 0.0f);
+	morphBindingsCompiled_ = false;
+	materialBindingsCompiled_ = false;
+	materialTargetsResolved_ = false;
+	materialTargetBinder_ = nullptr;
+	dirty_ = true;
+	expressionDirty_ = true;
 }
 
 void InstancePose::setExpressionWeight(std::string_view name, float weight) {
 	for (size_t index = 0; index < expressions_.size(); ++index) {
-		if (expressions_[index].name == name) {
-			expressionWeights_[index] = weight;
+		if (expressions_[index].name != name)
+			continue;
+		if (index < expressionWeights_.size() && expressionWeights_[index] == weight)
 			return;
-		}
+		if (index >= expressionWeights_.size())
+			expressionWeights_.resize(expressions_.size(), 0.0f);
+		expressionWeights_[index] = weight;
+		dirty_ = true;
+		expressionDirty_ = true;
+		return;
 	}
 }
 
-void InstancePose::clearExpressionWeights() { expressionWeights_.assign(expressions_.size(), 0.0f); }
+void InstancePose::clearExpressionWeights() {
+	bool changed = false;
+	for (const float weight : expressionWeights_)
+		changed = changed || weight != 0.0f;
+	expressionWeights_.assign(expressions_.size(), 0.0f);
+	if (changed) {
+		dirty_ = true;
+		expressionDirty_ = true;
+	}
+}
 
 float InstancePose::expressionWeight(std::string_view name) const noexcept {
 	for (size_t index = 0; index < expressions_.size(); ++index) {
@@ -218,14 +306,50 @@ void InstancePose::resolveExpressionWeights() {
 	}
 }
 
-Result<void> InstancePose::resolveMaterialBindings(ExpressionMaterialBinder* materialBinder) {
-	resolvedMaterialColors_.clear();
-	resolvedMaterialTransforms_.clear();
+void InstancePose::compileMorphBindings() {
+	compiledMorphBinds_.clear();
+	expressionBoundChannels_.clear();
+	// Ensure every referenced (node, target) exists before taking channel
+	// indices so insertions cannot invalidate earlier lookups.
+	for (const ExpressionDefinition& definition : expressions_) {
+		for (const ExpressionMorphBind& bind : definition.morphBinds) {
+			if (bind.node < nodes_.size())
+				(void)ensureMorphChannelIndex(bind.node, bind.target);
+		}
+	}
+	const size_t source = static_cast<size_t>(PoseSource::Expression);
+	for (MorphChannel& channel : morphChannels_) {
+		channel.values[source] = 0.0f;
+		channel.modes[source] = 0;
+	}
+	std::vector<uint8_t> bound(morphChannels_.size(), 0);
+	for (size_t expression = 0; expression < expressions_.size(); ++expression) {
+		for (const ExpressionMorphBind& bind : expressions_[expression].morphBinds) {
+			if (bind.node >= nodes_.size())
+				continue;
+			const uint32_t channel = findMorphChannelIndex(bind.node, bind.target);
+			if (channel == UINT32_MAX)
+				continue;
+			compiledMorphBinds_.push_back({static_cast<uint32_t>(expression), channel, bind.weight});
+			bound[channel] = 1;
+		}
+	}
+	for (uint32_t channel = 0; channel < bound.size(); ++channel) {
+		if (bound[channel] != 0)
+			expressionBoundChannels_.push_back(channel);
+	}
+	expressionMorphAccum_.assign(morphChannels_.size(), 0.0f);
+	morphBindingsCompiled_ = true;
+}
+
+void InstancePose::compileMaterialBindings() {
+	colorGroups_.clear();
+	transformGroups_.clear();
+	compiledColorBinds_.clear();
+	compiledTransformBinds_.clear();
 	std::map<std::pair<uint32_t, std::string>, size_t> colorIndex;
 	std::map<std::tuple<uint32_t, std::string, std::string>, size_t> transformIndex;
 	for (size_t expression = 0; expression < expressions_.size(); ++expression) {
-		const float expressionWeight =
-			expression < resolvedExpressionWeights_.size() ? resolvedExpressionWeights_[expression] : 0.0f;
 		const ExpressionDefinition& definition = expressions_[expression];
 		for (const ExpressionMaterialColorBind& bind : definition.materialColorBinds) {
 			if (bind.material == UINT32_MAX)
@@ -233,18 +357,11 @@ Result<void> InstancePose::resolveMaterialBindings(ExpressionMaterialBinder* mat
 			const auto key = std::make_pair(bind.material, bind.parameter);
 			auto found = colorIndex.find(key);
 			if (found == colorIndex.end()) {
-				ResolvedMaterialColorBinding resolved;
-				resolved.material = bind.material;
-				resolved.parameter = bind.parameter;
-				resolved.color = {0.0f, 0.0f, 0.0f, 0.0f};
-				resolved.weight = 0.0f;
-				resolvedMaterialColors_.push_back(std::move(resolved));
-				found = colorIndex.emplace(std::move(key), resolvedMaterialColors_.size() - 1).first;
+				colorGroups_.push_back({bind.material, bind.parameter, UINT32_MAX});
+				found = colorIndex.emplace(std::move(key), colorGroups_.size() - 1).first;
 			}
-			ResolvedMaterialColorBinding& resolved = resolvedMaterialColors_[found->second];
-			const float contribution = std::max(0.0f, expressionWeight * bind.weight);
-			resolved.color = resolved.color + bind.color * contribution;
-			resolved.weight += contribution;
+			compiledColorBinds_.push_back(
+				{static_cast<uint32_t>(found->second), static_cast<uint32_t>(expression), bind.color, bind.weight});
 		}
 		for (const ExpressionMaterialTextureTransformBind& bind : definition.textureTransformBinds) {
 			if (bind.material == UINT32_MAX)
@@ -252,42 +369,138 @@ Result<void> InstancePose::resolveMaterialBindings(ExpressionMaterialBinder* mat
 			const auto key = std::make_tuple(bind.material, bind.uvParameter, bind.rotationParameter);
 			auto found = transformIndex.find(key);
 			if (found == transformIndex.end()) {
-				ResolvedMaterialTextureTransformBinding resolved;
-				resolved.material = bind.material;
-				resolved.uvParameter = bind.uvParameter;
-				resolved.rotationParameter = bind.rotationParameter;
-				resolved.offset = {0.0f, 0.0f};
-				resolved.scale = {0.0f, 0.0f};
-				resolved.rotation = 0.0f;
-				resolved.texCoord = 0.0f;
-				resolved.weight = 0.0f;
-				resolvedMaterialTransforms_.push_back(std::move(resolved));
-				found = transformIndex.emplace(std::move(key), resolvedMaterialTransforms_.size() - 1).first;
+				transformGroups_.push_back({bind.material, bind.uvParameter, bind.rotationParameter, UINT32_MAX});
+				found = transformIndex.emplace(std::move(key), transformGroups_.size() - 1).first;
 			}
-			ResolvedMaterialTextureTransformBinding& resolved = resolvedMaterialTransforms_[found->second];
-			const float contribution = std::max(0.0f, expressionWeight * bind.weight);
-			resolved.offset = resolved.offset + bind.offset * contribution;
-			resolved.scale = resolved.scale + bind.scale * contribution;
-			resolved.rotation += bind.rotation * contribution;
-			// UV set selection is discrete; the active target wins as a step.
-			if (contribution > 0.0f)
-				resolved.texCoord = bind.texCoord;
-			resolved.weight += contribution;
+			compiledTransformBinds_.push_back(
+				{static_cast<uint32_t>(found->second),
+				 static_cast<uint32_t>(expression),
+				 bind.offset,
+				 bind.scale,
+				 bind.rotation,
+				 bind.texCoord,
+				 bind.weight});
 		}
 	}
-	for (ResolvedMaterialColorBinding& binding : resolvedMaterialColors_) {
-		if (binding.weight > 0.0f)
-			binding.color = binding.color / binding.weight;
-		binding.weight = std::clamp(binding.weight, 0.0f, 1.0f);
+	colorAccumColor_.assign(colorGroups_.size(), {0.0f, 0.0f, 0.0f, 0.0f});
+	colorAccumWeight_.assign(colorGroups_.size(), 0.0f);
+	transformAccum_.assign(transformGroups_.size(), TransformAccum{});
+	resolvedMaterialColors_.clear();
+	resolvedMaterialColors_.reserve(colorGroups_.size());
+	for (const ColorGroup& group : colorGroups_) {
+		ResolvedMaterialColorBinding binding;
+		binding.material = group.material;
+		binding.parameter = group.parameter;
+		binding.color = {0.0f, 0.0f, 0.0f, 0.0f};
+		binding.weight = 0.0f;
+		resolvedMaterialColors_.push_back(std::move(binding));
 	}
-	for (ResolvedMaterialTextureTransformBinding& binding : resolvedMaterialTransforms_) {
-		if (binding.weight > 0.0f) {
-			binding.offset = binding.offset / binding.weight;
-			binding.scale = binding.scale / binding.weight;
-			binding.rotation /= binding.weight;
+	resolvedMaterialTransforms_.clear();
+	resolvedMaterialTransforms_.reserve(transformGroups_.size());
+	for (const TransformGroup& group : transformGroups_) {
+		ResolvedMaterialTextureTransformBinding binding;
+		binding.material = group.material;
+		binding.uvParameter = group.uvParameter;
+		binding.rotationParameter = group.rotationParameter;
+		binding.offset = {0.0f, 0.0f};
+		binding.scale = {0.0f, 0.0f};
+		binding.rotation = 0.0f;
+		binding.texCoord = 0.0f;
+		binding.weight = 0.0f;
+		resolvedMaterialTransforms_.push_back(std::move(binding));
+	}
+	materialBindingsCompiled_ = true;
+	materialTargetsResolved_ = false;
+	materialTargetBinder_ = nullptr;
+}
+
+Result<void> InstancePose::resolveMaterialTargets(ExpressionMaterialBinder* materialBinder) {
+	for (ColorGroup& group : colorGroups_)
+		group.target = UINT32_MAX;
+	for (TransformGroup& group : transformGroups_)
+		group.target = UINT32_MAX;
+	if (materialBinder != nullptr) {
+		for (ColorGroup& group : colorGroups_) {
+			ResolvedMaterialColorBinding probe;
+			probe.material = group.material;
+			probe.parameter = group.parameter;
+			auto resolved = materialBinder->resolveMaterialColorTarget(probe);
+			if (!resolved)
+				return makeError(resolved.error().message, resolved.error().code);
+			group.target = *resolved;
 		}
-		binding.weight = std::clamp(binding.weight, 0.0f, 1.0f);
+		for (TransformGroup& group : transformGroups_) {
+			ResolvedMaterialTextureTransformBinding probe;
+			probe.material = group.material;
+			probe.uvParameter = group.uvParameter;
+			probe.rotationParameter = group.rotationParameter;
+			auto resolved = materialBinder->resolveMaterialTextureTransformTarget(probe);
+			if (!resolved)
+				return makeError(resolved.error().message, resolved.error().code);
+			group.target = *resolved;
+		}
 	}
+	materialTargetBinder_ = materialBinder;
+	materialTargetsResolved_ = true;
+	return {};
+}
+
+Result<void> InstancePose::applyMaterialBindings(ExpressionMaterialBinder* materialBinder) {
+	std::fill(colorAccumColor_.begin(), colorAccumColor_.end(), eos::math::Vec4f{0.0f, 0.0f, 0.0f, 0.0f});
+	std::fill(colorAccumWeight_.begin(), colorAccumWeight_.end(), 0.0f);
+	for (const CompiledColorBind& bind : compiledColorBinds_) {
+		const float expressionWeight =
+			bind.expression < resolvedExpressionWeights_.size() ? resolvedExpressionWeights_[bind.expression] : 0.0f;
+		const float contribution = std::max(0.0f, expressionWeight * bind.weight);
+		if (contribution <= 0.0f)
+			continue;
+		colorAccumColor_[bind.group] = colorAccumColor_[bind.group] + bind.color * contribution;
+		colorAccumWeight_[bind.group] += contribution;
+	}
+	for (size_t index = 0; index < resolvedMaterialColors_.size(); ++index) {
+		ResolvedMaterialColorBinding& binding = resolvedMaterialColors_[index];
+		eos::math::Vec4f color = colorAccumColor_[index];
+		const float accumulated = colorAccumWeight_[index];
+		if (accumulated > 0.0f)
+			color = color / accumulated;
+		binding.color = color;
+		binding.weight = std::clamp(accumulated, 0.0f, 1.0f);
+		binding.target = colorGroups_[index].target;
+	}
+
+	for (TransformAccum& accum : transformAccum_)
+		accum = TransformAccum{};
+	for (const CompiledTransformBind& bind : compiledTransformBinds_) {
+		const float expressionWeight =
+			bind.expression < resolvedExpressionWeights_.size() ? resolvedExpressionWeights_[bind.expression] : 0.0f;
+		const float contribution = std::max(0.0f, expressionWeight * bind.weight);
+		if (contribution <= 0.0f)
+			continue;
+		TransformAccum& accum = transformAccum_[bind.group];
+		accum.offset = accum.offset + bind.offset * contribution;
+		accum.scale = accum.scale + bind.scale * contribution;
+		accum.rotation += bind.rotation * contribution;
+		// UV set selection is discrete; the active target wins as a step.
+		accum.texCoord = bind.texCoord;
+		accum.weight += contribution;
+	}
+	for (size_t index = 0; index < resolvedMaterialTransforms_.size(); ++index) {
+		ResolvedMaterialTextureTransformBinding& binding = resolvedMaterialTransforms_[index];
+		const TransformAccum accum = transformAccum_[index];
+		if (accum.weight > 0.0f) {
+			binding.offset = accum.offset / accum.weight;
+			binding.scale = accum.scale / accum.weight;
+			binding.rotation = accum.rotation / accum.weight;
+		} else {
+			binding.offset = {0.0f, 0.0f};
+			binding.scale = {0.0f, 0.0f};
+			binding.rotation = 0.0f;
+		}
+		binding.texCoord = accum.texCoord;
+		binding.weight = std::clamp(accum.weight, 0.0f, 1.0f);
+		binding.target = transformGroups_[index].target;
+	}
+
 	if (materialBinder == nullptr)
 		return {};
 	for (const ResolvedMaterialColorBinding& binding : resolvedMaterialColors_) {
@@ -301,46 +514,29 @@ Result<void> InstancePose::resolveMaterialBindings(ExpressionMaterialBinder* mat
 	return {};
 }
 
-Result<void> InstancePose::apply(Scene& scene, ExpressionMaterialBinder* materialBinder) {
-	if (!bound_)
-		return {};
+Result<void> InstancePose::applyPoseData(Scene& scene) {
+	if (!morphBindingsCompiled_)
+		compileMorphBindings();
 
-	resolveExpressionWeights();
-
-	// Expression morph binds accumulate into the Expression source before the
-	// fixed-order source resolution below. Every target referenced by an
-	// expression bind is zeroed first, matching three-vrm's clear-then-add
-	// semantics for glTF defaults and clips.
-	for (MorphChannel& channel : morphChannels_) {
-		channel.values[static_cast<size_t>(PoseSource::Expression)] = 0.0f;
-		channel.modes[static_cast<size_t>(PoseSource::Expression)] = 0;
-	}
-	std::map<uint64_t, float> expressionMorph;
-	std::map<uint64_t, bool> expressionBound;
-	for (size_t expression = 0; expression < expressions_.size(); ++expression) {
-		for (const ExpressionMorphBind& bind : expressions_[expression].morphBinds) {
-			if (bind.node >= nodes_.size())
-				continue;
-			const uint64_t key = morphKey(bind.node, bind.target);
-			expressionBound[key] = true;
-			const float expressionWeight =
-				expression < resolvedExpressionWeights_.size() ? resolvedExpressionWeights_[expression] : 0.0f;
+	if (!expressionBoundChannels_.empty()) {
+		for (const uint32_t channel : expressionBoundChannels_)
+			expressionMorphAccum_[channel] = 0.0f;
+		for (const CompiledMorphBind& bind : compiledMorphBinds_) {
+			const float expressionWeight = bind.expression < resolvedExpressionWeights_.size()
+											   ? resolvedExpressionWeights_[bind.expression]
+											   : 0.0f;
 			if (expressionWeight <= 0.0f)
 				continue;
 			const float value = expressionWeight * bind.weight;
 			if (value != 0.0f)
-				expressionMorph[key] += value;
+				expressionMorphAccum_[bind.channel] += value;
 		}
-	}
-	for (const auto& [key, bound] : expressionBound) {
-		(void)bound;
-		const uint32_t node = static_cast<uint32_t>(key >> 32);
-		const uint32_t target = static_cast<uint32_t>(key & 0xFFFFFFFFu);
-		MorphChannel& channel = ensureMorphChannel(node, target);
 		const size_t source = static_cast<size_t>(PoseSource::Expression);
-		const auto found = expressionMorph.find(key);
-		channel.values[source] = found != expressionMorph.end() ? found->second : 0.0f;
-		channel.modes[source] = 2;
+		for (const uint32_t index : expressionBoundChannels_) {
+			MorphChannel& channel = morphChannels_[index];
+			channel.values[source] = expressionMorphAccum_[index];
+			channel.modes[source] = 2;
+		}
 	}
 
 	if (appliedLocalNodes_.size() != nodes_.size())
@@ -373,32 +569,32 @@ Result<void> InstancePose::apply(Scene& scene, ExpressionMaterialBinder* materia
 		appliedLocalNodes_[node] = hasOverride ? 1 : 0;
 	}
 
-	std::vector<uint8_t> activeMorph(nodes_.size(), 0);
-	for (const MorphChannel& channel : morphChannels_) {
-		if (channel.node >= nodes_.size())
-			continue;
-		for (const uint8_t mode : channel.modes) {
-			if (mode != 0) {
-				activeMorph[channel.node] = 1;
-				break;
+	if (nodeChannelOffsets_.size() != nodes_.size() + 1)
+		nodeChannelOffsets_.assign(nodes_.size() + 1, 0);
+	resolvedMorph_.resize(nodes_.size());
+	const size_t expressionSource = static_cast<size_t>(PoseSource::Expression);
+	for (size_t node = 0; node < nodes_.size(); ++node) {
+		const uint32_t begin = nodeChannelOffsets_[node];
+		const uint32_t end = nodeChannelOffsets_[node + 1];
+		bool active = false;
+		for (uint32_t index = begin; index < end && !active; ++index) {
+			for (const uint8_t mode : morphChannels_[index].modes) {
+				if (mode != 0) {
+					active = true;
+					break;
+				}
 			}
 		}
-	}
-	resolvedMorph_.assign(nodes_.size(), {});
-	for (size_t node = 0; node < nodes_.size(); ++node) {
-		if (activeMorph[node] == 0 && appliedMorphNodes_[node] == 0)
+		if (!active && appliedMorphNodes_[node] == 0)
 			continue;
 		uint32_t maxTarget = 0;
-		for (const MorphChannel& channel : morphChannels_) {
-			if (channel.node == node)
-				maxTarget = std::max(maxTarget, channel.target + 1);
-		}
+		for (uint32_t index = begin; index < end; ++index)
+			maxTarget = std::max(maxTarget, morphChannels_[index].target + 1);
 		std::vector<float>& weights = resolvedMorph_[node];
 		weights.assign(maxTarget, 0.0f);
-		for (const MorphChannel& channel : morphChannels_) {
-			if (channel.node != node)
-				continue;
-			const bool boundToExpression = expressionBound.contains(morphKey(channel.node, channel.target));
+		for (uint32_t index = begin; index < end; ++index) {
+			const MorphChannel& channel = morphChannels_[index];
+			const bool boundToExpression = channel.modes[expressionSource] != 0;
 			float value = boundToExpression ? 0.0f : channel.base;
 			for (size_t source = 0; source < static_cast<size_t>(PoseSource::Count); ++source) {
 				// Bound targets ignore glTF base/clip weights before summing
@@ -420,9 +616,39 @@ Result<void> InstancePose::apply(Scene& scene, ExpressionMaterialBinder* materia
 					renderable->morphWeights = weights;
 			}
 		}
-		appliedMorphNodes_[node] = activeMorph[node];
+		appliedMorphNodes_[node] = active ? 1 : 0;
 	}
-	return resolveMaterialBindings(materialBinder);
+	return {};
+}
+
+Result<void> InstancePose::apply(Scene& scene, ExpressionMaterialBinder* materialBinder) {
+	if (!bound_)
+		return {};
+	const bool binderChanged = materialBinder != lastBinder_;
+	if (!dirty_ && !expressionDirty_ && !binderChanged)
+		return {};
+
+	if (dirty_ || expressionDirty_) {
+		resolveExpressionWeights();
+		if (auto result = applyPoseData(scene); !result)
+			return result;
+		dirty_ = false;
+	}
+	const bool compiledMaterialBindings = !materialBindingsCompiled_;
+	if (compiledMaterialBindings)
+		compileMaterialBindings();
+	const bool resolvedTargets = materialBinder != materialTargetBinder_ || !materialTargetsResolved_;
+	if (resolvedTargets) {
+		if (auto result = resolveMaterialTargets(materialBinder); !result)
+			return result;
+	}
+	if (expressionDirty_ || binderChanged || compiledMaterialBindings || resolvedTargets) {
+		if (auto result = applyMaterialBindings(materialBinder); !result)
+			return result;
+	}
+	expressionDirty_ = false;
+	lastBinder_ = materialBinder;
+	return {};
 }
 
 } // namespace eos::world

@@ -1,99 +1,73 @@
 #include "eos/render/render_passes.h"
 
+#include <utility>
+
 namespace eos::render {
 
-void ShadowPass::addToFrameGraph(FrameGraph& graph, PassResources& resources) {
+void ShadowPass::addToFrameGraph(FrameGraph& graph, ShadowPassInputs inputs) {
 	graph.addPass("shadow").sideEffect().execute(
-		[&resources](PassContext& context) { ShadowPass{}.record(resources, context); });
+		[inputs = std::move(inputs)](PassContext& context) { ShadowPass{}.record(inputs, context); });
 }
 
-void PrepassPass::addToFrameGraph(
-	FrameGraph& graph,
-	PassResources& resources,
-	FrameTextureHandle depth,
-	FrameTextureHandle normal,
-	FrameTextureHandle id) {
-	graph.addPass("prepass").write(depth).write(normal).write(id).execute(
-		[&resources, depth, normal, id](PassContext& context) {
-			PrepassPass{}.record(resources, context, depth, normal, id);
-		});
+void PrepassPass::addToFrameGraph(FrameGraph& graph, PrepassPassInputs inputs) {
+	graph.addPass("prepass")
+		.write(inputs.depth)
+		.write(inputs.normal)
+		.write(inputs.id)
+		.execute([inputs = std::move(inputs)](PassContext& context) { PrepassPass{}.record(inputs, context); });
 }
 
-void ForwardPass::addToFrameGraph(
-	FrameGraph& graph,
-	PassResources& resources,
-	FrameTextureHandle color,
-	FrameTextureHandle resolved,
-	FrameTextureHandle depth) {
-	graph.addPass("forward").write(color).write(resolved).write(depth).execute(
-		[&resources, color, resolved, depth](PassContext& context) {
-			ForwardPass{}.record(resources, context, color, resolved, depth);
-		});
+void ForwardPass::addToFrameGraph(FrameGraph& graph, ForwardPassInputs inputs) {
+	graph.addPass("forward")
+		.write(inputs.color)
+		.write(inputs.resolved)
+		.write(inputs.depth)
+		.execute([inputs = std::move(inputs)](PassContext& context) { ForwardPass{}.record(inputs, context); });
 }
 
-void EdgeMaskPass::addToFrameGraph(
-	FrameGraph& graph,
-	PassResources& resources,
-	FrameTextureHandle depth,
-	FrameTextureHandle normal,
-	FrameTextureHandle id,
-	FrameTextureHandle mask) {
+void EdgeMaskPass::addToFrameGraph(FrameGraph& graph, EdgeMaskPassInputs inputs) {
 	graph.addPass("edge mask")
-		.read(depth)
-		.read(normal)
-		.read(id)
-		.write(mask)
-		.execute([&resources, mask](PassContext& context) { EdgeMaskPass{}.record(resources, context, mask); });
+		.read(inputs.depth)
+		.read(inputs.normal)
+		.read(inputs.id)
+		.write(inputs.target)
+		.execute([inputs = std::move(inputs)](PassContext& context) { EdgeMaskPass{}.record(inputs, context); });
 }
 
-void EdgePass::addToFrameGraph(
-	FrameGraph& graph,
-	PassResources& resources,
-	FrameTextureHandle target,
-	FrameTextureHandle mask) {
-	graph.addPass("edges").read(target).read(mask).write(target).execute(
-		[&resources, target](PassContext& context) { EdgePass{}.record(resources, context, target); });
+void EdgePass::addToFrameGraph(FrameGraph& graph, EdgePassInputs inputs) {
+	graph.addPass("edges")
+		.read(inputs.target)
+		.read(inputs.mask)
+		.write(inputs.target)
+		.execute([inputs = std::move(inputs)](PassContext& context) { EdgePass{}.record(inputs, context); });
 }
 
-void BloomDownPass::addToFrameGraph(
-	FrameGraph& graph,
-	PassResources& resources,
-	uint32_t index,
-	FrameTextureHandle source,
-	FrameTextureHandle target) {
-	graph.addPass("bloom down").read(source).write(target).execute([&resources, index, target](PassContext& context) {
-		BloomDownPass{}.record(resources, context, index, target);
-	});
+void BloomDownPass::addToFrameGraph(FrameGraph& graph, BloomDownPassInputs inputs) {
+	graph.addPass("bloom down")
+		.read(inputs.source)
+		.write(inputs.target)
+		.execute([inputs = std::move(inputs)](PassContext& context) { BloomDownPass{}.record(inputs, context); });
 }
 
-void BloomUpPass::addToFrameGraph(
-	FrameGraph& graph,
-	PassResources& resources,
-	uint32_t index,
-	FrameTextureHandle source,
-	FrameTextureHandle target) {
+void BloomUpPass::addToFrameGraph(FrameGraph& graph, BloomUpPassInputs inputs) {
 	graph.addPass("bloom up")
-		.read(source)
-		.read(target)
-		.write(target)
-		.execute([&resources, index, target](PassContext& context) {
-			BloomUpPass{}.record(resources, context, index, target);
-		});
+		.read(inputs.source)
+		.read(inputs.target)
+		.write(inputs.target)
+		.execute([inputs = std::move(inputs)](PassContext& context) { BloomUpPass{}.record(inputs, context); });
 }
 
-void OutputPass::addToFrameGraph(
-	FrameGraph& graph,
-	PassResources& resources,
-	FrameTextureHandle resolved,
-	FrameTextureHandle target) {
-	graph.addPass("output").read(resolved).write(target).execute(
-		[&resources, target](PassContext& context) { OutputPass{}.record(resources, context, target); });
+void OutputPass::addToFrameGraph(FrameGraph& graph, OutputPassInputs inputs) {
+	graph.addPass("output")
+		.read(inputs.resolved)
+		.write(inputs.target)
+		.execute([inputs = std::move(inputs)](PassContext& context) { OutputPass{}.record(inputs, context); });
 }
 
-void ShadowPass::record(PassResources& resources, PassContext& context) {
+void ShadowPass::record(const ShadowPassInputs& inputs, PassContext& context) {
 	for (uint32_t cascade = 0; cascade < kShadowCascadeCount; ++cascade) {
 		wgpu::RenderPassDepthStencilAttachment depthAttachment{};
-		depthAttachment.view = resources.shadowCascadeViews[cascade];
+		depthAttachment.view = inputs.cascadeViews[cascade];
 		depthAttachment.depthLoadOp = wgpu::LoadOp::Clear;
 		depthAttachment.depthStoreOp = wgpu::StoreOp::Store;
 		depthAttachment.depthClearValue = 0.0f;
@@ -105,32 +79,28 @@ void ShadowPass::record(PassResources& resources, PassContext& context) {
 		descriptor.depthStencilAttachment = &depthAttachment;
 
 		wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
-		pass.SetBindGroup(0, resources.shadowCastingBindGroup);
-		pass.SetBindGroup(1, resources.passParamsBindGroup, 1, &resources.passParamsOffsets[4 + cascade]);
-		pass.SetBindGroup(3, resources.objectBindGroup);
-		resources.draw(pass, resources.shadowBatches, eos::material::PassKind::Shadow);
+		pass.SetBindGroup(0, inputs.shadowCastingBindGroup);
+		pass.SetBindGroup(1, inputs.passParamsBindGroup, 1, &inputs.passParamsOffsets[4 + cascade]);
+		pass.SetBindGroup(3, inputs.objectBindGroup);
+		if (inputs.drawRecorder != nullptr)
+			inputs.drawRecorder->drawBatches(pass, inputs.batches, eos::material::PassKind::Shadow);
 		pass.End();
 	}
 }
 
-void PrepassPass::record(
-	PassResources& resources,
-	PassContext& context,
-	FrameTextureHandle depth,
-	FrameTextureHandle normal,
-	FrameTextureHandle id) {
+void PrepassPass::record(const PrepassPassInputs& inputs, PassContext& context) {
 	wgpu::RenderPassColorAttachment colorAttachments[2]{};
-	colorAttachments[0].view = context.view(normal);
+	colorAttachments[0].view = context.view(inputs.normal);
 	colorAttachments[0].loadOp = wgpu::LoadOp::Clear;
 	colorAttachments[0].storeOp = wgpu::StoreOp::Store;
 	colorAttachments[0].clearValue = {0.5, 0.5, 1.0, 1.0};
-	colorAttachments[1].view = context.view(id);
+	colorAttachments[1].view = context.view(inputs.id);
 	colorAttachments[1].loadOp = wgpu::LoadOp::Clear;
 	colorAttachments[1].storeOp = wgpu::StoreOp::Store;
 	colorAttachments[1].clearValue = {0.0, 0.0, 0.0, 0.0};
 
 	wgpu::RenderPassDepthStencilAttachment depthAttachment{};
-	depthAttachment.view = context.view(depth);
+	depthAttachment.view = context.view(inputs.depth);
 	depthAttachment.depthLoadOp = wgpu::LoadOp::Clear;
 	depthAttachment.depthStoreOp = wgpu::StoreOp::Store;
 	depthAttachment.depthClearValue = 0.0f;
@@ -142,30 +112,27 @@ void PrepassPass::record(
 	descriptor.depthStencilAttachment = &depthAttachment;
 
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
-	pass.SetBindGroup(0, resources.viewBindGroup);
-	pass.SetBindGroup(1, resources.passParamsBindGroup, 1, &resources.passParamsOffsets[0]);
-	pass.SetBindGroup(3, resources.objectBindGroup);
-	++resources.stats->passes;
-	resources.draw(pass, resources.prepassBatches, eos::material::PassKind::Prepass);
+	pass.SetBindGroup(0, inputs.viewBindGroup);
+	pass.SetBindGroup(1, inputs.passParamsBindGroup, 1, &inputs.passParamsOffsets[0]);
+	pass.SetBindGroup(3, inputs.objectBindGroup);
+	if (inputs.stats != nullptr)
+		++inputs.stats->passes;
+	if (inputs.drawRecorder != nullptr)
+		inputs.drawRecorder->drawBatches(pass, inputs.batches, eos::material::PassKind::Prepass);
 	pass.End();
 }
 
-void ForwardPass::record(
-	PassResources& resources,
-	PassContext& context,
-	FrameTextureHandle color,
-	FrameTextureHandle resolved,
-	FrameTextureHandle depth) {
+void ForwardPass::record(const ForwardPassInputs& inputs, PassContext& context) {
 	wgpu::RenderPassColorAttachment colorAttachment{};
-	colorAttachment.view = context.view(color);
-	colorAttachment.resolveTarget = context.view(resolved);
+	colorAttachment.view = context.view(inputs.color);
+	colorAttachment.resolveTarget = context.view(inputs.resolved);
 	colorAttachment.loadOp = wgpu::LoadOp::Clear;
 	// The MSAA colour is resolved into hdrResolved and never read again.
 	colorAttachment.storeOp = wgpu::StoreOp::Discard;
 	colorAttachment.clearValue = {0.01, 0.01, 0.012, 1.0};
 
 	wgpu::RenderPassDepthStencilAttachment depthAttachment{};
-	depthAttachment.view = context.view(depth);
+	depthAttachment.view = context.view(inputs.depth);
 	depthAttachment.depthLoadOp = wgpu::LoadOp::Clear;
 	// The forward MSAA depth/stencil is pass-local; screen-space edges use the
 	// single-sample prepass depth target instead.
@@ -182,20 +149,22 @@ void ForwardPass::record(
 	descriptor.depthStencilAttachment = &depthAttachment;
 
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
-	pass.SetBindGroup(0, resources.viewBindGroup);
-	pass.SetBindGroup(1, resources.passParamsBindGroup, 1, &resources.passParamsOffsets[1]);
-	pass.SetBindGroup(3, resources.objectBindGroup);
-	++resources.stats->passes;
-	for (const ForwardDraw& draw : resources.forwardDraws) {
+	pass.SetBindGroup(0, inputs.viewBindGroup);
+	pass.SetBindGroup(1, inputs.passParamsBindGroup, 1, &inputs.passParamsOffsets[1]);
+	pass.SetBindGroup(3, inputs.objectBindGroup);
+	if (inputs.stats != nullptr)
+		++inputs.stats->passes;
+	for (const ForwardDraw& draw : inputs.forwardDraws) {
 		const std::span<const Batch> batch(&draw.batch, 1);
-		resources.draw(pass, batch, draw.kind);
+		if (inputs.drawRecorder != nullptr)
+			inputs.drawRecorder->drawBatches(pass, batch, draw.kind);
 	}
 	pass.End();
 }
 
-void EdgeMaskPass::record(PassResources& resources, PassContext& context, FrameTextureHandle target) {
+void EdgeMaskPass::record(const EdgeMaskPassInputs& inputs, PassContext& context) {
 	wgpu::RenderPassColorAttachment colorAttachment{};
-	colorAttachment.view = context.view(target);
+	colorAttachment.view = context.view(inputs.target);
 	colorAttachment.loadOp = wgpu::LoadOp::Clear;
 	colorAttachment.storeOp = wgpu::StoreOp::Store;
 	colorAttachment.clearValue = {0.0, 0.0, 0.0, 0.0};
@@ -205,25 +174,28 @@ void EdgeMaskPass::record(PassResources& resources, PassContext& context, FrameT
 	descriptor.colorAttachmentCount = 1;
 	descriptor.colorAttachments = &colorAttachment;
 
-	if (!resources.edgeMaskPipeline || !resources.edgeMaskBindGroup) {
-		++resources.stats->passes;
+	if (!inputs.pipeline || !inputs.bindGroup) {
+		if (inputs.stats != nullptr)
+			++inputs.stats->passes;
 		return;
 	}
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
-	pass.SetPipeline(resources.edgeMaskPipeline);
-	pass.SetBindGroup(0, resources.edgeMaskBindGroup);
+	pass.SetPipeline(inputs.pipeline);
+	pass.SetBindGroup(0, inputs.bindGroup);
 	pass.Draw(3);
 	pass.End();
 
-	++resources.stats->passes;
-	++resources.stats->draws;
-	resources.stats->bindGroups += 1;
-	++resources.stats->pipelineBinds;
+	if (inputs.stats != nullptr) {
+		++inputs.stats->passes;
+		++inputs.stats->draws;
+		inputs.stats->bindGroups += 1;
+		++inputs.stats->pipelineBinds;
+	}
 }
 
-void EdgePass::record(PassResources& resources, PassContext& context, FrameTextureHandle target) {
+void EdgePass::record(const EdgePassInputs& inputs, PassContext& context) {
 	wgpu::RenderPassColorAttachment colorAttachment{};
-	colorAttachment.view = context.view(target);
+	colorAttachment.view = context.view(inputs.target);
 	colorAttachment.loadOp = wgpu::LoadOp::Load;
 	colorAttachment.storeOp = wgpu::StoreOp::Store;
 
@@ -232,25 +204,28 @@ void EdgePass::record(PassResources& resources, PassContext& context, FrameTextu
 	descriptor.colorAttachmentCount = 1;
 	descriptor.colorAttachments = &colorAttachment;
 
-	if (!resources.edgePipeline || !resources.edgeBindGroup) {
-		++resources.stats->passes;
+	if (!inputs.pipeline || !inputs.bindGroup) {
+		if (inputs.stats != nullptr)
+			++inputs.stats->passes;
 		return;
 	}
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
-	pass.SetPipeline(resources.edgePipeline);
-	pass.SetBindGroup(0, resources.edgeBindGroup);
+	pass.SetPipeline(inputs.pipeline);
+	pass.SetBindGroup(0, inputs.bindGroup);
 	pass.Draw(3);
 	pass.End();
 
-	++resources.stats->passes;
-	++resources.stats->draws;
-	resources.stats->bindGroups += 1;
-	++resources.stats->pipelineBinds;
+	if (inputs.stats != nullptr) {
+		++inputs.stats->passes;
+		++inputs.stats->draws;
+		inputs.stats->bindGroups += 1;
+		++inputs.stats->pipelineBinds;
+	}
 }
 
-void BloomDownPass::record(PassResources& resources, PassContext& context, uint32_t index, FrameTextureHandle target) {
+void BloomDownPass::record(const BloomDownPassInputs& inputs, PassContext& context) {
 	wgpu::RenderPassColorAttachment colorAttachment{};
-	colorAttachment.view = context.view(target);
+	colorAttachment.view = context.view(inputs.target);
 	colorAttachment.loadOp = wgpu::LoadOp::Clear;
 	colorAttachment.storeOp = wgpu::StoreOp::Store;
 	colorAttachment.clearValue = {0.0, 0.0, 0.0, 0.0};
@@ -260,26 +235,28 @@ void BloomDownPass::record(PassResources& resources, PassContext& context, uint3
 	descriptor.colorAttachmentCount = 1;
 	descriptor.colorAttachments = &colorAttachment;
 
-	if (!resources.bloomDownPipeline || index >= resources.bloomDownBindGroups.size() ||
-		!resources.bloomDownBindGroups[index]) {
-		++resources.stats->passes;
+	if (!inputs.pipeline || !inputs.bindGroup) {
+		if (inputs.stats != nullptr)
+			++inputs.stats->passes;
 		return;
 	}
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
-	pass.SetPipeline(resources.bloomDownPipeline);
-	pass.SetBindGroup(0, resources.bloomDownBindGroups[index]);
+	pass.SetPipeline(inputs.pipeline);
+	pass.SetBindGroup(0, inputs.bindGroup);
 	pass.Draw(3);
 	pass.End();
 
-	++resources.stats->passes;
-	++resources.stats->draws;
-	resources.stats->bindGroups += 1;
-	++resources.stats->pipelineBinds;
+	if (inputs.stats != nullptr) {
+		++inputs.stats->passes;
+		++inputs.stats->draws;
+		inputs.stats->bindGroups += 1;
+		++inputs.stats->pipelineBinds;
+	}
 }
 
-void BloomUpPass::record(PassResources& resources, PassContext& context, uint32_t index, FrameTextureHandle target) {
+void BloomUpPass::record(const BloomUpPassInputs& inputs, PassContext& context) {
 	wgpu::RenderPassColorAttachment colorAttachment{};
-	colorAttachment.view = context.view(target);
+	colorAttachment.view = context.view(inputs.target);
 	colorAttachment.loadOp = wgpu::LoadOp::Load;
 	colorAttachment.storeOp = wgpu::StoreOp::Store;
 
@@ -288,26 +265,28 @@ void BloomUpPass::record(PassResources& resources, PassContext& context, uint32_
 	descriptor.colorAttachmentCount = 1;
 	descriptor.colorAttachments = &colorAttachment;
 
-	if (!resources.bloomUpPipeline || index >= resources.bloomUpBindGroups.size() ||
-		!resources.bloomUpBindGroups[index]) {
-		++resources.stats->passes;
+	if (!inputs.pipeline || !inputs.bindGroup) {
+		if (inputs.stats != nullptr)
+			++inputs.stats->passes;
 		return;
 	}
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
-	pass.SetPipeline(resources.bloomUpPipeline);
-	pass.SetBindGroup(0, resources.bloomUpBindGroups[index]);
+	pass.SetPipeline(inputs.pipeline);
+	pass.SetBindGroup(0, inputs.bindGroup);
 	pass.Draw(3);
 	pass.End();
 
-	++resources.stats->passes;
-	++resources.stats->draws;
-	resources.stats->bindGroups += 1;
-	++resources.stats->pipelineBinds;
+	if (inputs.stats != nullptr) {
+		++inputs.stats->passes;
+		++inputs.stats->draws;
+		inputs.stats->bindGroups += 1;
+		++inputs.stats->pipelineBinds;
+	}
 }
 
-void OutputPass::record(PassResources& resources, PassContext& context, FrameTextureHandle target) {
+void OutputPass::record(const OutputPassInputs& inputs, PassContext& context) {
 	wgpu::RenderPassColorAttachment colorAttachment{};
-	colorAttachment.view = context.view(target);
+	colorAttachment.view = context.view(inputs.target);
 	colorAttachment.loadOp = wgpu::LoadOp::Clear;
 	colorAttachment.storeOp = wgpu::StoreOp::Store;
 	colorAttachment.clearValue = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -318,16 +297,18 @@ void OutputPass::record(PassResources& resources, PassContext& context, FrameTex
 	descriptor.colorAttachments = &colorAttachment;
 
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
-	pass.SetPipeline(resources.outputPipeline);
-	pass.SetBindGroup(0, resources.hdrBindGroup);
-	pass.SetBindGroup(1, resources.outputParamsBindGroup);
+	pass.SetPipeline(inputs.pipeline);
+	pass.SetBindGroup(0, inputs.hdrBindGroup);
+	pass.SetBindGroup(1, inputs.outputParamsBindGroup);
 	pass.Draw(3);
 	pass.End();
 
-	++resources.stats->passes;
-	++resources.stats->draws;
-	resources.stats->bindGroups += 2;
-	++resources.stats->pipelineBinds;
+	if (inputs.stats != nullptr) {
+		++inputs.stats->passes;
+		++inputs.stats->draws;
+		inputs.stats->bindGroups += 2;
+		++inputs.stats->pipelineBinds;
+	}
 }
 
 } // namespace eos::render

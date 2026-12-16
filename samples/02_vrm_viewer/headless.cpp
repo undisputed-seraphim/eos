@@ -142,7 +142,7 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "VRM scene setup failed: %s\n", built.error().message.c_str());
 		return 1;
 	}
-	if (auto result = harness.prepare(built->scene); !result) {
+	if (auto result = harness.prepare(*built->scene); !result) {
 		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
@@ -150,7 +150,7 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
-	if (auto result = harness.render(built->scene, built->view); !result) {
+	if (auto result = harness.render(*built->scene, built->view); !result) {
 		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}

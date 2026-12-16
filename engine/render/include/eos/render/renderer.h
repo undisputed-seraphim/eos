@@ -26,6 +26,7 @@
 #include "eos/render/edge_group_registry.h"
 #include "eos/render/frame_data.h"
 #include "eos/render/frame_graph.h"
+#include "eos/render/fullscreen_pass.h"
 #include "eos/render/material_registry.h"
 #include "eos/render/mesh_registry.h"
 #include "eos/render/pipeline_desc.h"
@@ -191,6 +192,17 @@ struct DefinitionPipelineSummary {
 // state legitimately.
 inline constexpr uint32_t kPipelineStatePermutationSoftBudget = 64;
 
+enum class FullscreenPassId : uint32_t {
+	Output,
+	EdgeMask,
+	Edges,
+	BloomDown,
+	BloomUp,
+	Count,
+};
+
+inline constexpr size_t kFullscreenPassCount = static_cast<size_t>(FullscreenPassId::Count);
+
 // Group-3 storage layout, one entry per render item. The four scalar words are
 // the prepass/edge/character words; the first is the entity id and the second
 // the screen-space edge group written to the prepass ID target.
@@ -256,7 +268,17 @@ struct ForwardDraw {
 	ForwardSortKey key;
 };
 
-class Renderer {
+// Narrow callback interface handed to frame-graph passes for drawing material
+// batches. Replaces the old void*/function-pointer trampoline back into
+// Renderer.
+class DrawRecorder {
+public:
+	virtual ~DrawRecorder() = default;
+	virtual void
+	drawBatches(wgpu::RenderPassEncoder& pass, std::span<const Batch> batches, eos::material::PassKind kind) = 0;
+};
+
+class Renderer : private DrawRecorder {
 public:
 	Renderer() = default;
 	~Renderer() = default;
@@ -347,6 +369,11 @@ public:
 		uint32_t width,
 		uint32_t height);
 
+	// Debug lifetime accounting used by asset_runtime::Instance so shutdown()
+	// can assert that no instance-owned resources outlive their instance.
+	void
+	debugAdjustInstanceResources(int32_t materials, int32_t skins, int32_t characters, int32_t edgeGroups) noexcept;
+
 	// Releases GPU resources. Call before destroying the Context/device.
 	void shutdown();
 
@@ -369,11 +396,9 @@ private:
 		return !transparent(material) || material.renderState.depthWrite;
 	}
 
-	Result<void> requestOutputPipeline(wgpu::TextureFormat format, PipelineRef& out);
-	Result<void> requestEdgePipeline(wgpu::TextureFormat format, PipelineRef& out);
-	Result<void> requestEdgeMaskPipeline(wgpu::TextureFormat format, PipelineRef& out);
-	Result<void> requestBloomDownPipeline(wgpu::TextureFormat format, PipelineRef& out);
-	Result<void> requestBloomUpPipeline(wgpu::TextureFormat format, PipelineRef& out);
+	Result<void> requestPostPipeline(FullscreenPassId id, wgpu::TextureFormat format);
+	Result<void> requestPostPipelines(wgpu::TextureFormat format);
+	Result<void> reportPipelineBudgets();
 	Result<PipelineRef> requestPassPipeline(
 		MaterialInstance& material,
 		eos::material::PassKind kind,
@@ -401,6 +426,7 @@ private:
 	Result<void> resolvePreparedItems(bool failFast);
 	Result<void> requestPreparedPipelines();
 	void eraseDefinitionPipelines(uint32_t definition);
+	void eraseOwnerPipelines(PipelineOwner owner);
 	Result<void> createEngineLayouts();
 	Result<MaterialDefinition> buildDefinition(size_t libraryIndex, const eos::material::MaterialDesc& description);
 	Result<void> loadMaterialPacks(const RendererConfig& config);
@@ -412,7 +438,6 @@ private:
 	[[nodiscard]] bool meshAlive(uint32_t index) const noexcept;
 	Result<MaterialDefinition>
 	rebuildDefinition(const MaterialDefinition& definition, const eos::material::MaterialDesc& description);
-	Result<void> ensureHdrBindGroup(const wgpu::TextureView& view);
 	Result<void> ensureObjectBuffer(uint32_t count);
 	Result<void> ensureSkinBuffer(uint32_t count);
 	Result<void> ensureInstanceIndexBuffer(uint32_t count);
@@ -431,28 +456,10 @@ private:
 	void buildBatches(const eos::world::Camera& camera);
 	Result<void> updateFrameData(const View& view, uint32_t width, uint32_t height);
 	void sortRenderItems(std::span<const RenderItem> items, const eos::world::Camera& camera);
-	void drawBatches(
-		wgpu::RenderPassEncoder& pass,
-		std::span<const Batch> batches,
-		eos::material::PassKind kind,
-		eos::gpu::FrameStats& stats);
+	void
+	drawBatches(wgpu::RenderPassEncoder& pass, std::span<const Batch> batches, eos::material::PassKind kind) override;
 	[[nodiscard]] const eos::material::RenderState&
 	stateFor(const MaterialInstance& material, eos::material::PassKind kind) const noexcept;
-	Result<void> ensureEdgeBindGroup(const wgpu::TextureView& mask);
-	struct BloomBinding {
-		wgpu::TextureView source;
-		wgpu::BindGroup group;
-	};
-	Result<void> ensureBloomBindGroup(
-		BloomBinding& binding,
-		wgpu::BindGroupLayout layout,
-		const wgpu::TextureView& source,
-		uint32_t slot,
-		const char* label);
-	Result<void> ensureEdgeMaskBindGroup(
-		const wgpu::TextureView& depth,
-		const wgpu::TextureView& normal,
-		const wgpu::TextureView& id);
 	Result<void> ensureEdgeGroupBuffer(uint32_t count);
 
 	wgpu::Device device_;
@@ -461,42 +468,17 @@ private:
 	std::vector<std::shared_ptr<eos::material::Library>> materialLibraries_;
 	std::vector<MaterialDefinition> definitions_;
 
-	eos::material::Library outputLibrary_;
 	eos::material::Library prepassLibrary_;
 	eos::material::Library shadowLibrary_;
-	eos::material::Library edgeLibrary_;
-	eos::material::Library edgeMaskLibrary_;
-	eos::material::Library bloomDownLibrary_;
-	eos::material::Library bloomUpLibrary_;
-	const eos::material::MaterialDesc* output_ = nullptr;
 	const eos::material::MaterialDesc* prepass_ = nullptr;
 	const eos::material::MaterialDesc* shadow_ = nullptr;
-	const eos::material::MaterialDesc* edge_ = nullptr;
-	const eos::material::PassDesc* outputPass_ = nullptr;
 	const eos::material::PassDesc* prepassPass_ = nullptr;
 	const eos::material::PassDesc* shadowPass_ = nullptr;
-	const eos::material::PassDesc* edgePass_ = nullptr;
-	const eos::material::MaterialDesc* edgeMask_ = nullptr;
-	const eos::material::PassDesc* edgeMaskPass_ = nullptr;
-	const eos::material::MaterialDesc* bloomDown_ = nullptr;
-	const eos::material::PassDesc* bloomDownPass_ = nullptr;
-	const eos::material::MaterialDesc* bloomUp_ = nullptr;
-	const eos::material::PassDesc* bloomUpPass_ = nullptr;
-
-	std::vector<wgpu::ShaderModule> outputVertexModules_;
-	std::vector<wgpu::ShaderModule> outputFragmentModules_;
+	std::array<FullscreenPass, kFullscreenPassCount> postPasses_{};
 	std::vector<wgpu::ShaderModule> prepassVertexModules_;
 	std::vector<wgpu::ShaderModule> prepassFragmentModules_;
 	std::vector<wgpu::ShaderModule> shadowVertexModules_;
 	std::vector<wgpu::ShaderModule> shadowFragmentModules_;
-	std::vector<wgpu::ShaderModule> edgeVertexModules_;
-	std::vector<wgpu::ShaderModule> edgeFragmentModules_;
-	std::vector<wgpu::ShaderModule> edgeMaskVertexModules_;
-	std::vector<wgpu::ShaderModule> edgeMaskFragmentModules_;
-	std::vector<wgpu::ShaderModule> bloomDownVertexModules_;
-	std::vector<wgpu::ShaderModule> bloomDownFragmentModules_;
-	std::vector<wgpu::ShaderModule> bloomUpVertexModules_;
-	std::vector<wgpu::ShaderModule> bloomUpFragmentModules_;
 	std::array<int8_t, kVertexStreamCount> prepassStreamSlots_{};
 	std::array<int8_t, kVertexStreamCount> shadowStreamSlots_{};
 	std::array<wgpu::Buffer, kVertexStreamCount> defaultVertexBuffers_{};
@@ -506,12 +488,9 @@ private:
 	wgpu::BindGroupLayout passLayout_;
 	wgpu::BindGroupLayout objectLayout_;
 	wgpu::BindGroupLayout prepassMaterialLayout_;
-	wgpu::BindGroupLayout outputGroup0Layout_;
-	wgpu::BindGroupLayout outputGroup1Layout_;
 
 	wgpu::PipelineLayout prepassPipelineLayout_;
 	wgpu::PipelineLayout shadowPipelineLayout_;
-	wgpu::PipelineLayout outputPipelineLayout_;
 
 	PipelineRegistry pipelineRegistry_;
 	eos::gpu::PipelineCache pipelines_;
@@ -527,8 +506,6 @@ private:
 	wgpu::Buffer outputBuffer_;
 	wgpu::Buffer bloomParamsBuffer_;
 	uint32_t bloomParamsStride_ = 0;
-	std::array<BloomBinding, kBloomMaxLevels> bloomDownBindings_{};
-	std::array<BloomBinding, kBloomMaxLevels> bloomUpBindings_{};
 	wgpu::Buffer edgeParamsBuffer_;
 	wgpu::Buffer edgeGroupBuffer_;
 	uint32_t edgeGroupCapacity_ = 0;
@@ -562,27 +539,9 @@ private:
 
 	wgpu::BindGroup viewBindGroup_;
 	wgpu::BindGroup objectBindGroup_;
-	wgpu::BindGroup outputParamsBindGroup_;
-	wgpu::BindGroup edgeBindGroup_;
-	wgpu::BindGroup edgeMaskBindGroup_;
-	wgpu::BindGroupLayout edgeGroupLayout_;
-	wgpu::BindGroupLayout edgeMaskGroupLayout_;
-	wgpu::PipelineLayout edgePipelineLayout_;
-	wgpu::PipelineLayout edgeMaskPipelineLayout_;
-	wgpu::BindGroupLayout bloomDownGroupLayout_;
-	wgpu::BindGroupLayout bloomUpGroupLayout_;
-	wgpu::PipelineLayout bloomDownPipelineLayout_;
-	wgpu::PipelineLayout bloomUpPipelineLayout_;
-	wgpu::TextureView edgeDepthView_;
-	wgpu::TextureView edgeNormalView_;
-	wgpu::TextureView edgeIdView_;
-	wgpu::TextureView edgeMaskView_;
 
 	wgpu::TextureFormat depthStencilFormat_ = wgpu::TextureFormat::Depth32Float;
 	eos::gpu::Capabilities capabilities_;
-
-	wgpu::TextureView hdrView_;
-	wgpu::BindGroup hdrBindGroup_;
 
 	eos::render::FrameGraph frameGraph_;
 	std::vector<wgpu::TextureFormat> requestedOutputFormats_;
@@ -603,12 +562,13 @@ private:
 	std::vector<PreparedRequirement> preparedRequirements_;
 	FlatSet<uint64_t> reportedInvalidPairs_;
 	FlatSet<uint32_t> reportedStaleRenderables_;
+	FlatSet<uint32_t> reportedStateBudget_;
+	int32_t debugInstanceMaterials_ = 0;
+	int32_t debugInstanceSkins_ = 0;
+	int32_t debugInstanceCharacters_ = 0;
+	int32_t debugInstanceEdgeGroups_ = 0;
 	wgpu::TextureFormat preparedFormat_ = wgpu::TextureFormat::Undefined;
-	PipelineRef preparedOutput_;
-	PipelineRef preparedEdge_;
-	PipelineRef preparedEdgeMask_;
-	PipelineRef preparedBloomDown_;
-	PipelineRef preparedBloomUp_;
+	std::array<PipelineRef, kFullscreenPassCount> preparedPostPipelines_{};
 	std::vector<Batch> prepassBatches_;
 	std::vector<ForwardDraw> forwardDraws_;
 	std::vector<Batch> shadowBatches_;

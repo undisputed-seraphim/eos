@@ -13,6 +13,7 @@
 #include "eos/world/animation.h"
 #include "eos/world/handles.h"
 #include "eos/world/humanoid.h"
+#include "eos/world/pose.h"
 #include "eos/world/spring_bone.h"
 
 namespace eos::asset_runtime {
@@ -65,6 +66,8 @@ public:
 	[[nodiscard]] const std::vector<NodeTemplate>& nodes() const noexcept { return nodes_; }
 	[[nodiscard]] const std::vector<SkinTemplate>& skins() const noexcept { return skins_; }
 	[[nodiscard]] const std::vector<RenderTemplate>& renderNodes() const noexcept { return renderNodes_; }
+	// Base morph-target weights derived once from render templates at upload.
+	[[nodiscard]] std::span<const eos::world::MorphTargetBase> morphTargets() const noexcept { return morphTargets_; }
 	[[nodiscard]] const std::vector<eos::world::AnimationClip>& animations() const noexcept { return animations_; }
 	[[nodiscard]] const std::vector<HumanoidBoneTemplate>& humanoidBones() const noexcept { return humanoidBones_; }
 	[[nodiscard]] uint32_t headNode() const noexcept { return headNode_; }
@@ -83,6 +86,7 @@ private:
 	std::vector<NodeTemplate> nodes_;
 	std::vector<SkinTemplate> skins_;
 	std::vector<RenderTemplate> renderNodes_;
+	std::vector<eos::world::MorphTargetBase> morphTargets_;
 	std::vector<eos::world::AnimationClip> animations_;
 	std::vector<HumanoidBoneTemplate> humanoidBones_;
 	uint32_t headNode_ = UINT32_MAX;

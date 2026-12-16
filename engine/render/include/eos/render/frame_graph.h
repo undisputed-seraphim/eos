@@ -91,6 +91,9 @@ public:
 
 	[[nodiscard]] wgpu::TextureView textureView(FrameTextureHandle handle) const;
 	[[nodiscard]] wgpu::Texture texture(FrameTextureHandle handle) const;
+	// Allocates a declared texture before compile() so callers can build bind
+	// groups from its view and then capture them in per-pass inputs.
+	void prepareTexture(FrameTextureHandle handle);
 
 	[[nodiscard]] bool live(size_t passIndex) const;
 	[[nodiscard]] size_t passCount() const noexcept { return passes_.size(); }

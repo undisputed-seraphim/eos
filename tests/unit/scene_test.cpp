@@ -1,12 +1,19 @@
 #include <boost/test/unit_test.hpp>
 
 #include <cmath>
+#include <type_traits>
 
 #include "eos/world/scene.h"
 
 namespace {
 
 BOOST_AUTO_TEST_SUITE(scene_suite)
+
+BOOST_AUTO_TEST_CASE(scene_is_pinned_for_instance_references) {
+	BOOST_CHECK(!std::is_copy_constructible_v<eos::world::Scene>);
+	BOOST_CHECK(!std::is_move_constructible_v<eos::world::Scene>);
+	BOOST_CHECK(!std::is_move_assignable_v<eos::world::Scene>);
+}
 
 BOOST_AUTO_TEST_CASE(camera_exposure) {
 	eos::world::Camera camera;

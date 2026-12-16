@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include <webgpu/webgpu_cpp.h>
@@ -64,6 +65,10 @@ struct PipelineDesc {
 	PipelineOwner owner = PipelineOwner::Material;
 	material::PassKind passKind = material::PassKind::Forward;
 	uint32_t featureMask = 0;
+	// Content identity of the vertex/fragment shader pair. Post passes share
+	// owner/render-state fields, so this keeps distinct shaders from aliasing
+	// even when their pipeline state happens to match.
+	uint64_t shader = 0;
 	RenderPassType renderPass = RenderPassType::Forward;
 	wgpu::TextureFormat colorFormat = wgpu::TextureFormat::Undefined;
 	wgpu::TextureFormat depthFormat = wgpu::TextureFormat::Undefined;
@@ -89,6 +94,7 @@ BOOST_DESCRIBE_STRUCT(
 	 owner,
 	 passKind,
 	 featureMask,
+	 shader,
 	 renderPass,
 	 colorFormat,
 	 depthFormat,
@@ -101,6 +107,14 @@ BOOST_DESCRIBE_STRUCT(
 	 colorWriteMask,
 	 stencil,
 	 overrideRevision))
+
+// Deterministic content hash for a compiled shader pair. Includes entry-point
+// names so renamed entry points never alias at the pipeline-identity level.
+[[nodiscard]] uint64_t shaderContentHash(
+	std::string_view vertexEntry,
+	std::string_view vertexWgsl,
+	std::string_view fragmentEntry,
+	std::string_view fragmentWgsl) noexcept;
 
 [[nodiscard]] inline size_t hash_value(const PipelineVertexAttribute& value) noexcept {
 	return eos::hashDescribe(value);
@@ -160,6 +174,8 @@ public:
 	// Erases every entry owned by a definition and returns their ids so the
 	// caller can drop the matching cache entries.
 	[[nodiscard]] std::vector<uint32_t> takeDefinition(uint32_t definition);
+	// Erases every entry owned by an engine post-pass owner.
+	[[nodiscard]] std::vector<uint32_t> takeOwner(PipelineOwner owner);
 
 	[[nodiscard]] uint32_t generation(uint32_t id) const noexcept;
 	[[nodiscard]] CountSummary countForDefinition(uint32_t definition) const noexcept;

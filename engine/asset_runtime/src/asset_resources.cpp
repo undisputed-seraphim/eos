@@ -53,6 +53,7 @@ AssetResources::AssetResources(AssetResources&& other) noexcept
 	, nodes_(std::move(other.nodes_))
 	, skins_(std::move(other.skins_))
 	, renderNodes_(std::move(other.renderNodes_))
+	, morphTargets_(std::move(other.morphTargets_))
 	, animations_(std::move(other.animations_))
 	, humanoidBones_(std::move(other.humanoidBones_))
 	, headNode_(other.headNode_)
@@ -75,6 +76,7 @@ AssetResources& AssetResources::operator=(AssetResources&& other) noexcept {
 	nodes_ = std::move(other.nodes_);
 	skins_ = std::move(other.skins_);
 	renderNodes_ = std::move(other.renderNodes_);
+	morphTargets_ = std::move(other.morphTargets_);
 	animations_ = std::move(other.animations_);
 	humanoidBones_ = std::move(other.humanoidBones_);
 	headNode_ = other.headNode_;
@@ -107,6 +109,7 @@ void AssetResources::release() noexcept {
 	nodes_.clear();
 	skins_.clear();
 	renderNodes_.clear();
+	morphTargets_.clear();
 	animations_.clear();
 	humanoidBones_.clear();
 	headNode_ = UINT32_MAX;
@@ -497,6 +500,26 @@ Result<AssetResources> upload(eos::render::Renderer& renderer, const eos::assets
 		target.skin = node.skin;
 		target.morphWeights = node.morphWeights;
 		resources.renderNodes_.push_back(std::move(target));
+	}
+
+	{
+		std::map<uint32_t, std::vector<float>> baseWeights;
+		for (const RenderTemplate& renderNode : resources.renderNodes_) {
+			if (renderNode.node >= resources.nodes_.size())
+				continue;
+			const size_t count = renderNode.morphWeights.size();
+			if (count == 0)
+				continue;
+			auto& weights = baseWeights[renderNode.node];
+			if (weights.size() < count) {
+				weights.resize(count, 0.0f);
+				for (size_t target = 0; target < count; ++target)
+					weights[target] = renderNode.morphWeights[target];
+			}
+		}
+		for (const auto& [node, weights] : baseWeights)
+			for (size_t target = 0; target < weights.size(); ++target)
+				resources.morphTargets_.push_back({node, static_cast<uint32_t>(target), weights[target]});
 	}
 
 	resources.animations_ = asset.animations;

@@ -16,10 +16,11 @@ struct GltfScene {
 	GltfScene() = default;
 	GltfScene(const GltfScene&) = delete;
 	GltfScene& operator=(const GltfScene&) = delete;
-	GltfScene(GltfScene&& other) noexcept;
-	GltfScene& operator=(GltfScene&& other) noexcept;
+	GltfScene(GltfScene&&) noexcept = default;
+	GltfScene& operator=(GltfScene&&) noexcept = default;
 
-	eos::world::Scene scene;
+	// The scene address is stable across moves so instances keep a valid pointer.
+	std::unique_ptr<eos::world::Scene> scene = std::make_unique<eos::world::Scene>();
 	std::shared_ptr<eos::asset_runtime::AssetResources> resources;
 	eos::asset_runtime::Instance instance;
 	eos::render::View view;

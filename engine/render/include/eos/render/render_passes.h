@@ -12,152 +12,152 @@
 
 namespace eos::render {
 
-// Narrow per-frame view handed to the frame-graph passes. It carries only the
-// bind groups, batches, pipelines, stats and targets a pass records against,
-// instead of exposing Renderer internals.
-struct PassResources {
-	std::span<const wgpu::TextureView> shadowCascadeViews;
+// Each frame-graph pass receives only the small input struct it records
+// against, built by the renderer when the pass is added and captured by value.
+struct ShadowPassInputs {
+	std::span<const wgpu::TextureView> cascadeViews;
 	wgpu::BindGroup shadowCastingBindGroup;
+	wgpu::BindGroup passParamsBindGroup;
+	std::span<const uint32_t> passParamsOffsets;
+	wgpu::BindGroup objectBindGroup;
+	std::span<const Batch> batches;
+	eos::gpu::FrameStats* stats = nullptr;
+	DrawRecorder* drawRecorder = nullptr;
+};
+
+struct PrepassPassInputs {
+	FrameTextureHandle depth;
+	FrameTextureHandle normal;
+	FrameTextureHandle id;
 	wgpu::BindGroup viewBindGroup;
 	wgpu::BindGroup passParamsBindGroup;
 	std::span<const uint32_t> passParamsOffsets;
 	wgpu::BindGroup objectBindGroup;
-	wgpu::BindGroup edgeMaskBindGroup;
-	wgpu::BindGroup edgeBindGroup;
-	wgpu::BindGroup hdrBindGroup;
-	wgpu::BindGroup outputParamsBindGroup;
-	std::span<const Batch> shadowBatches;
-	std::span<const Batch> prepassBatches;
-	std::span<const ForwardDraw> forwardDraws;
-	wgpu::RenderPipeline edgeMaskPipeline;
-	wgpu::RenderPipeline edgePipeline;
-	wgpu::RenderPipeline outputPipeline;
-	wgpu::RenderPipeline bloomDownPipeline;
-	wgpu::RenderPipeline bloomUpPipeline;
-	std::span<const wgpu::BindGroup> bloomDownBindGroups;
-	std::span<const wgpu::BindGroup> bloomUpBindGroups;
+	std::span<const Batch> batches;
 	eos::gpu::FrameStats* stats = nullptr;
-
-	using DrawBatchesFn = void (*)(
-		void* context,
-		wgpu::RenderPassEncoder& pass,
-		std::span<const Batch> batches,
-		eos::material::PassKind kind,
-		eos::gpu::FrameStats& stats);
-	DrawBatchesFn drawBatches = nullptr;
-	void* drawContext = nullptr;
-
-	void draw(wgpu::RenderPassEncoder& pass, std::span<const Batch> batches, eos::material::PassKind kind) const {
-		if (drawBatches != nullptr && stats != nullptr)
-			drawBatches(drawContext, pass, batches, kind, *stats);
-	}
+	DrawRecorder* drawRecorder = nullptr;
 };
 
-// One class per frame-graph pass. Each registers its own frame-graph pass and
-// records its commands against PassResources.
+struct ForwardPassInputs {
+	FrameTextureHandle color;
+	FrameTextureHandle resolved;
+	FrameTextureHandle depth;
+	wgpu::BindGroup viewBindGroup;
+	wgpu::BindGroup passParamsBindGroup;
+	std::span<const uint32_t> passParamsOffsets;
+	wgpu::BindGroup objectBindGroup;
+	std::span<const ForwardDraw> forwardDraws;
+	eos::gpu::FrameStats* stats = nullptr;
+	DrawRecorder* drawRecorder = nullptr;
+};
+
+struct EdgeMaskPassInputs {
+	FrameTextureHandle depth;
+	FrameTextureHandle normal;
+	FrameTextureHandle id;
+	FrameTextureHandle target;
+	wgpu::BindGroup bindGroup;
+	wgpu::RenderPipeline pipeline;
+	eos::gpu::FrameStats* stats = nullptr;
+};
+
+struct EdgePassInputs {
+	FrameTextureHandle target;
+	FrameTextureHandle mask;
+	wgpu::BindGroup bindGroup;
+	wgpu::RenderPipeline pipeline;
+	eos::gpu::FrameStats* stats = nullptr;
+};
+
+struct BloomDownPassInputs {
+	uint32_t index = 0;
+	FrameTextureHandle source;
+	FrameTextureHandle target;
+	wgpu::BindGroup bindGroup;
+	wgpu::RenderPipeline pipeline;
+	eos::gpu::FrameStats* stats = nullptr;
+};
+
+struct BloomUpPassInputs {
+	uint32_t index = 0;
+	FrameTextureHandle source;
+	FrameTextureHandle target;
+	wgpu::BindGroup bindGroup;
+	wgpu::RenderPipeline pipeline;
+	eos::gpu::FrameStats* stats = nullptr;
+};
+
+struct OutputPassInputs {
+	FrameTextureHandle resolved;
+	FrameTextureHandle target;
+	wgpu::BindGroup hdrBindGroup;
+	wgpu::BindGroup outputParamsBindGroup;
+	wgpu::RenderPipeline pipeline;
+	eos::gpu::FrameStats* stats = nullptr;
+};
+
 class ShadowPass {
 public:
-	void addToFrameGraph(FrameGraph& graph, PassResources& resources);
+	void addToFrameGraph(FrameGraph& graph, ShadowPassInputs inputs);
 
 private:
-	void record(PassResources& resources, PassContext& context);
+	void record(const ShadowPassInputs& inputs, PassContext& context);
 };
 
 class PrepassPass {
 public:
-	void addToFrameGraph(
-		FrameGraph& graph,
-		PassResources& resources,
-		FrameTextureHandle depth,
-		FrameTextureHandle normal,
-		FrameTextureHandle id);
+	void addToFrameGraph(FrameGraph& graph, PrepassPassInputs inputs);
 
 private:
-	void record(
-		PassResources& resources,
-		PassContext& context,
-		FrameTextureHandle depth,
-		FrameTextureHandle normal,
-		FrameTextureHandle id);
+	void record(const PrepassPassInputs& inputs, PassContext& context);
 };
 
 class ForwardPass {
 public:
-	void addToFrameGraph(
-		FrameGraph& graph,
-		PassResources& resources,
-		FrameTextureHandle color,
-		FrameTextureHandle resolved,
-		FrameTextureHandle depth);
+	void addToFrameGraph(FrameGraph& graph, ForwardPassInputs inputs);
 
 private:
-	void record(
-		PassResources& resources,
-		PassContext& context,
-		FrameTextureHandle color,
-		FrameTextureHandle resolved,
-		FrameTextureHandle depth);
+	void record(const ForwardPassInputs& inputs, PassContext& context);
 };
 
 class EdgeMaskPass {
 public:
-	void addToFrameGraph(
-		FrameGraph& graph,
-		PassResources& resources,
-		FrameTextureHandle depth,
-		FrameTextureHandle normal,
-		FrameTextureHandle id,
-		FrameTextureHandle mask);
+	void addToFrameGraph(FrameGraph& graph, EdgeMaskPassInputs inputs);
 
 private:
-	void record(PassResources& resources, PassContext& context, FrameTextureHandle mask);
+	void record(const EdgeMaskPassInputs& inputs, PassContext& context);
 };
 
 class EdgePass {
 public:
-	void
-	addToFrameGraph(FrameGraph& graph, PassResources& resources, FrameTextureHandle target, FrameTextureHandle mask);
+	void addToFrameGraph(FrameGraph& graph, EdgePassInputs inputs);
 
 private:
-	void record(PassResources& resources, PassContext& context, FrameTextureHandle target);
+	void record(const EdgePassInputs& inputs, PassContext& context);
 };
 
 class BloomDownPass {
 public:
-	void addToFrameGraph(
-		FrameGraph& graph,
-		PassResources& resources,
-		uint32_t index,
-		FrameTextureHandle source,
-		FrameTextureHandle target);
+	void addToFrameGraph(FrameGraph& graph, BloomDownPassInputs inputs);
 
 private:
-	void record(PassResources& resources, PassContext& context, uint32_t index, FrameTextureHandle target);
+	void record(const BloomDownPassInputs& inputs, PassContext& context);
 };
 
 class BloomUpPass {
 public:
-	void addToFrameGraph(
-		FrameGraph& graph,
-		PassResources& resources,
-		uint32_t index,
-		FrameTextureHandle source,
-		FrameTextureHandle target);
+	void addToFrameGraph(FrameGraph& graph, BloomUpPassInputs inputs);
 
 private:
-	void record(PassResources& resources, PassContext& context, uint32_t index, FrameTextureHandle target);
+	void record(const BloomUpPassInputs& inputs, PassContext& context);
 };
 
 class OutputPass {
 public:
-	void addToFrameGraph(
-		FrameGraph& graph,
-		PassResources& resources,
-		FrameTextureHandle resolved,
-		FrameTextureHandle target);
+	void addToFrameGraph(FrameGraph& graph, OutputPassInputs inputs);
 
 private:
-	void record(PassResources& resources, PassContext& context, FrameTextureHandle target);
+	void record(const OutputPassInputs& inputs, PassContext& context);
 };
 
 } // namespace eos::render

@@ -61,6 +61,10 @@ BOOST_AUTO_TEST_CASE(field_changes_change_identity) {
 	differs(changed);
 
 	changed = base;
+	changed.shader = 0x1234;
+	differs(changed);
+
+	changed = base;
 	changed.renderPass = RenderPassType::Prepass;
 	differs(changed);
 
@@ -189,6 +193,46 @@ BOOST_AUTO_TEST_CASE(counts_variants_and_state_permutations_separately) {
 	const auto engine = registry.countForDefinition(UINT32_MAX);
 	BOOST_CHECK_EQUAL(engine.variants, 0u);
 	BOOST_CHECK_EQUAL(engine.statePermutations, 0u);
+}
+
+BOOST_AUTO_TEST_CASE(shader_identity_distinguishes_post_passes_with_equal_state) {
+	const uint64_t down = eos::render::shaderContentHash("vs", "vertex", "fs", "down");
+	const uint64_t up = eos::render::shaderContentHash("vs", "vertex", "fs", "up");
+	BOOST_CHECK_NE(down, up);
+	BOOST_CHECK_EQUAL(down, eos::render::shaderContentHash("vs", "vertex", "fs", "down"));
+	BOOST_CHECK_NE(down, eos::render::shaderContentHash("vs2", "vertex", "fs", "down"));
+
+	PipelineRegistry registry;
+	PipelineDesc bloom = baseDesc();
+	bloom.definition = UINT32_MAX;
+	bloom.owner = PipelineOwner::Bloom;
+	bloom.passKind = PassKind::Custom;
+	bloom.renderPass = RenderPassType::Bloom;
+	bloom.shader = down;
+	PipelineDesc sameState = bloom;
+	sameState.shader = up;
+	const auto downEntry = registry.intern(bloom);
+	const auto upEntry = registry.intern(sameState);
+	BOOST_CHECK_NE(downEntry.id, upEntry.id);
+	BOOST_CHECK_EQUAL(registry.size(), 2u);
+}
+
+BOOST_AUTO_TEST_CASE(take_owner_drops_only_that_owner) {
+	PipelineRegistry registry;
+	PipelineDesc output = baseDesc();
+	output.definition = UINT32_MAX;
+	output.owner = PipelineOwner::Output;
+	PipelineDesc bloom = output;
+	bloom.owner = PipelineOwner::Bloom;
+	const auto outputEntry = registry.intern(output);
+	const auto bloomEntry = registry.intern(bloom);
+	const auto dropped = registry.takeOwner(PipelineOwner::Bloom);
+	BOOST_REQUIRE_EQUAL(dropped.size(), 1u);
+	BOOST_CHECK_EQUAL(dropped.front(), bloomEntry.id);
+	BOOST_CHECK(!registry.find(bloom));
+	BOOST_CHECK(registry.find(output));
+	BOOST_CHECK_EQUAL(registry.size(), 1u);
+	(void)outputEntry;
 }
 
 BOOST_AUTO_TEST_CASE(take_definition_drops_only_that_definition) {

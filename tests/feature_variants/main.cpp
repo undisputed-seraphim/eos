@@ -15,11 +15,12 @@
 
 #include "alpha_only_material.h"
 #include "capture.h"
+#include "eos/asset_runtime/instance.h"
 #include "eos/assets/gltf.h"
+#include "eos/builtin_materials/materials.h"
 #include "eos/core/log.h"
 #include "eos/gpu/context.h"
 #include "eos/render/renderer.h"
-#include "eos/asset_runtime/instance.h"
 #include "feature_variants_material.h"
 #include "sample_content.h"
 #include "scene_helpers.h"
@@ -349,6 +350,63 @@ int main() {
 		}
 	}
 
+	// Post packs use the same reload/invalidation path as material packs:
+	// editing a post shader invalidates its cached pipelines and rebuilds the
+	// FullscreenPass on the next prepare.
+	{
+		boost::json::value document = boost::json::parse(eos::builtin::materialAssets().bloomDownJson);
+		boost::json::object& material = document.as_object()["materials"].as_array()[0].as_object();
+		boost::json::array& passes = material["passes"].as_array();
+		boost::json::object& pass = passes[0].as_object();
+		boost::json::array& variants = pass["variants"].as_array();
+		boost::json::object& variant = variants[0].as_object();
+		std::string fragment = variant["fragmentWgsl"].as_string().c_str();
+		fragment += "\n// post-pack reload\n";
+		variant["fragmentWgsl"] = std::move(fragment);
+		const std::string reloaded = boost::json::serialize(document);
+
+		eos::render::View bloomView;
+		bloomView.outputTransform = 0;
+		bloomView.bloom.enabled = true;
+		if (auto result = renderer.reloadMaterialPack(reloaded); !result) {
+			std::fprintf(stderr, "post pack reload failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (renderer.ready(bloomView, kColorFormat)) {
+			std::fprintf(stderr, "post pack reload left old bloom pipelines ready\n");
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer, &bloomView)) {
+			std::fprintf(stderr, "reloaded post pipelines did not become ready\n");
+			return 1;
+		}
+		eos::world::Scene postReloadScene;
+		if (auto result = renderer.prepare(postReloadScene, kColorFormat); !result) {
+			std::fprintf(stderr, "post reload prepare failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer, &bloomView)) {
+			std::fprintf(stderr, "post reload prepare pipelines did not become ready\n");
+			return 1;
+		}
+		if (auto result = renderer.render(postReloadScene, bloomView, view, kColorFormat, kWidth, kHeight); !result) {
+			std::fprintf(stderr, "post reload render failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (context.errorCount() != 0) {
+			std::fprintf(stderr, "post reload reported %u WebGPU error(s)\n", context.errorCount());
+			return 1;
+		}
+		if (auto result = renderer.reloadMaterialPack(eos::builtin::materialAssets().bloomDownJson); !result) {
+			std::fprintf(stderr, "post pack restore failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer, &bloomView)) {
+			std::fprintf(stderr, "restored post pipelines did not become ready\n");
+			return 1;
+		}
+	}
+
 	const eos::samples::MeshData quad = eos::samples::makeQuadMesh();
 	auto staticMesh = eos::samples::addSampleMesh(renderer, quad);
 	if (!staticMesh) {
@@ -385,8 +443,7 @@ int main() {
 		std::fprintf(stderr, "pending-pipeline render failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
-	if (renderer.stats().forwardDraws != 0 || renderer.stats().prepassDraws != 0 ||
-		renderer.stats().shadowDraws != 0) {
+	if (renderer.stats().forwardDraws != 0 || renderer.stats().prepassDraws != 0 || renderer.stats().shadowDraws != 0) {
 		std::fprintf(
 			stderr,
 			"pending pipelines still drew: forward=%u prepass=%u shadow=%u\n",
@@ -405,12 +462,7 @@ int main() {
 		const Pixel center = sample(pendingPixels, kWidth, kHeight, 128, 128);
 		if (!isClearBackground(center)) {
 			std::fprintf(
-				stderr,
-				"pending pipeline draw left pixels: (%u,%u,%u,%u)\n",
-				center.r,
-				center.g,
-				center.b,
-				center.a);
+				stderr, "pending pipeline draw left pixels: (%u,%u,%u,%u)\n", center.r, center.g, center.b, center.a);
 			return 1;
 		}
 	}
@@ -638,7 +690,8 @@ int main() {
 		transparentDesc.blend = eos::material::BlendMode::Alpha;
 		auto transparentMaterial = renderer.addMaterial(transparentDesc);
 		if (!transparentMaterial) {
-			std::fprintf(stderr, "transparent material setup failed: %s\n", transparentMaterial.error().message.c_str());
+			std::fprintf(
+				stderr, "transparent material setup failed: %s\n", transparentMaterial.error().message.c_str());
 			return 1;
 		}
 		eos::render::MaterialDesc opaqueDesc;
@@ -1051,8 +1104,7 @@ int main() {
 			std::fprintf(stderr, "bloom render failed: %s\n", result.error().message.c_str());
 			return 1;
 		}
-		const uint32_t expectedBloomPasses =
-			plainPasses + 2u * eos::render::bloomLevelCount(kWidth, kHeight);
+		const uint32_t expectedBloomPasses = plainPasses + 2u * eos::render::bloomLevelCount(kWidth, kHeight);
 		if (renderer.stats().passes != expectedBloomPasses) {
 			std::fprintf(
 				stderr,
@@ -1092,8 +1144,7 @@ int main() {
 			std::fprintf(stderr, "edge+bloom render failed: %s\n", result.error().message.c_str());
 			return 1;
 		}
-		const uint32_t expectedCombinedPasses =
-			5u + 2u * eos::render::bloomLevelCount(kWidth, kHeight);
+		const uint32_t expectedCombinedPasses = 5u + 2u * eos::render::bloomLevelCount(kWidth, kHeight);
 		if (renderer.stats().passes != expectedCombinedPasses || renderer.stats().prepassInstances != 2) {
 			std::fprintf(
 				stderr,
@@ -1267,8 +1318,7 @@ int main() {
 				std::fprintf(stderr, "rotated-head VRM upload failed: %s\n", rotatedUploaded.error().message.c_str());
 				return 1;
 			}
-			auto rotatedResources =
-				std::make_shared<eos::asset_runtime::AssetResources>(std::move(*rotatedUploaded));
+			auto rotatedResources = std::make_shared<eos::asset_runtime::AssetResources>(std::move(*rotatedUploaded));
 			eos::world::Scene rotatedScene;
 			auto rotated = eos::asset_runtime::instantiate(rotatedScene, rotatedResources, noEdges);
 			if (!rotated) {
@@ -1313,7 +1363,8 @@ int main() {
 				node.material = UINT32_MAX;
 			auto uploadedMaterialless = eos::asset_runtime::upload(renderer, materialless);
 			if (!uploadedMaterialless) {
-				std::fprintf(stderr, "material-less VRM upload failed: %s\n", uploadedMaterialless.error().message.c_str());
+				std::fprintf(
+					stderr, "material-less VRM upload failed: %s\n", uploadedMaterialless.error().message.c_str());
 				return 1;
 			}
 			auto materiallessResources =
@@ -1465,10 +1516,9 @@ int main() {
 		const float expectedScale = baseUvValue->z + (2.0f - baseUvValue->z) * 0.5f;
 		const float expectedOffset = baseUvValue->x + (0.25f - baseUvValue->x) * 0.5f;
 		const float expectedRotation = baseRotationValue->x + (0.5f - baseRotationValue->x) * 0.5f;
-		if (std::abs(uvHalfVec->x - expectedOffset) > 0.001f ||
-			std::abs(uvHalfVec->z - expectedScale) > 0.001f ||
-			std::abs(uvHalfVec->w - expectedScale) > 0.001f ||
-			std::abs(rotHalfVec->x - expectedRotation) > 0.001f || std::abs(rotHalfVec->y - 2.0f) > 0.001f) {
+		if (std::abs(uvHalfVec->x - expectedOffset) > 0.001f || std::abs(uvHalfVec->z - expectedScale) > 0.001f ||
+			std::abs(uvHalfVec->w - expectedScale) > 0.001f || std::abs(rotHalfVec->x - expectedRotation) > 0.001f ||
+			std::abs(rotHalfVec->y - 2.0f) > 0.001f) {
 			std::fprintf(
 				stderr,
 				"texture transform weighting/step mismatch: offset=%.3f scale=%.3f rotation=%.3f texCoord=%.3f\n",
@@ -1499,10 +1549,10 @@ int main() {
 			return 1;
 		}
 		const auto* uvPairVec = std::get_if<eos::math::Vec4f>(&*uvPairValue);
-		const float expectedPairOffset = baseUvValue->x + (0.2f - baseUvValue->x) * 0.25f +
-										 (0.4f - baseUvValue->x) * 0.25f;
-		const float expectedPairScale = baseUvValue->z + (2.0f - baseUvValue->z) * 0.25f +
-										(3.0f - baseUvValue->z) * 0.25f;
+		const float expectedPairOffset =
+			baseUvValue->x + (0.2f - baseUvValue->x) * 0.25f + (0.4f - baseUvValue->x) * 0.25f;
+		const float expectedPairScale =
+			baseUvValue->z + (2.0f - baseUvValue->z) * 0.25f + (3.0f - baseUvValue->z) * 0.25f;
 		if (uvPairVec == nullptr || std::abs(uvPairVec->x - expectedPairOffset) > 0.001f ||
 			std::abs(uvPairVec->z - expectedPairScale) > 0.001f) {
 			std::fprintf(stderr, "two-bind texture transform blending mismatch\n");
@@ -1562,8 +1612,8 @@ int main() {
 				std::fprintf(stderr, "two-instance Seed-san instantiate failed\n");
 				return 1;
 			}
-			if (!first->edgeGroup || !second->edgeGroup || first->edgeGroup == second->edgeGroup ||
-				!first->character || !second->character || first->character == second->character) {
+			if (!first->edgeGroup || !second->edgeGroup || first->edgeGroup == second->edgeGroup || !first->character ||
+				!second->character || first->character == second->character) {
 				std::fprintf(stderr, "two Seed-san instances did not receive distinct edge/character handles\n");
 				return 1;
 			}
@@ -1925,8 +1975,7 @@ int main() {
 			for (const eos::world::MaterialHandle stateMaterial : materials) {
 				const eos::world::Entity entity = stateScene.create();
 				stateScene.transforms().setLocal(
-					entity,
-					eos::math::translationMatrix({-1.4f + static_cast<float>(index) * 0.4f, 0.0f, 0.0f}));
+					entity, eos::math::translationMatrix({-1.4f + static_cast<float>(index) * 0.4f, 0.0f, 0.0f}));
 				stateScene.renderables().add(entity, {.mesh = mesh, .material = stateMaterial});
 				++index;
 			}

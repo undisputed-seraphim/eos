@@ -44,10 +44,11 @@ struct VrmViewerScene {
 	VrmViewerScene() = default;
 	VrmViewerScene(const VrmViewerScene&) = delete;
 	VrmViewerScene& operator=(const VrmViewerScene&) = delete;
-	VrmViewerScene(VrmViewerScene&& other) noexcept;
-	VrmViewerScene& operator=(VrmViewerScene&& other) noexcept;
+	VrmViewerScene(VrmViewerScene&&) noexcept = default;
+	VrmViewerScene& operator=(VrmViewerScene&&) noexcept = default;
 
-	eos::world::Scene scene;
+	// The scene address is stable across moves so instances keep a valid pointer.
+	std::unique_ptr<eos::world::Scene> scene = std::make_unique<eos::world::Scene>();
 	std::shared_ptr<eos::asset_runtime::AssetResources> resources;
 	eos::asset_runtime::Instance instance;
 	eos::render::View view;

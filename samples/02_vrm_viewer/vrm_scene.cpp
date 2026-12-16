@@ -6,28 +6,6 @@
 
 namespace eos::samples {
 
-VrmViewerScene::VrmViewerScene(VrmViewerScene&& other) noexcept
-	: scene(std::move(other.scene))
-	, resources(std::move(other.resources))
-	, instance(std::move(other.instance))
-	, view(other.view) {
-	if (instance.resources() != nullptr)
-		instance.rebindScene(scene);
-}
-
-VrmViewerScene& VrmViewerScene::operator=(VrmViewerScene&& other) noexcept {
-	if (this == &other)
-		return *this;
-	instance = {};
-	scene = std::move(other.scene);
-	resources = std::move(other.resources);
-	instance = std::move(other.instance);
-	view = other.view;
-	if (instance.resources() != nullptr)
-		instance.rebindScene(scene);
-	return *this;
-}
-
 namespace {
 
 eos::math::Vec3f lightDirection(float yaw, float pitch) noexcept {
@@ -74,11 +52,11 @@ eos::Result<VrmViewerScene> buildVrmViewerScene(
 	characterDesc.keyLightNormalization = 0.0f;
 	characterDesc.outlineWidthScale = options.outlines ? 1.0f : 0.0f;
 	instantiate.character = characterDesc;
-	auto built = eos::asset_runtime::instantiate(result.scene, result.resources, instantiate);
+	auto built = eos::asset_runtime::instantiate(*result.scene, result.resources, instantiate);
 	if (!built)
 		return eos::makeError(built.error().message, built.error().code);
 	result.instance = std::move(*built);
-	eos::world::Scene& scene = result.scene;
+	eos::world::Scene& scene = *result.scene;
 	const eos::math::Vec3f cameraTarget{0.0f, 0.85f, 0.0f};
 	const eos::math::Vec3f cameraOffset{0.0f, 0.10f, 3.2f};
 	const float cameraCos = std::cos(options.cameraYaw);

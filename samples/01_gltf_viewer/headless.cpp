@@ -119,7 +119,7 @@ int main(int argc, char** argv) {
 	}
 	eos::render::View renderView = built->view;
 	renderView.outputTransform = options.tonemap;
-	if (auto result = harness.prepare(built->scene); !result) {
+	if (auto result = harness.prepare(*built->scene); !result) {
 		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
@@ -127,7 +127,7 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
-	if (auto result = harness.render(built->scene, renderView); !result) {
+	if (auto result = harness.render(*built->scene, renderView); !result) {
 		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
@@ -140,7 +140,7 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "%s\n", result.error().message.c_str());
 			return 1;
 		}
-		if (auto result = harness.render(built->scene, renderView); !result) {
+		if (auto result = harness.render(*built->scene, renderView); !result) {
 			std::fprintf(stderr, "%s\n", result.error().message.c_str());
 			return 1;
 		}

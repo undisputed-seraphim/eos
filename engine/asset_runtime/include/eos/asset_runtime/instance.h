@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -54,10 +55,6 @@ public:
 	[[nodiscard]] const AssetResources* resources() const noexcept { return resources_.get(); }
 	// Explicit early destruction; the destructor calls this automatically.
 	void release() noexcept;
-	// Updates the scene used for release after a scene has been moved into its
-	// final storage.
-	void rebindScene(eos::world::Scene& scene) noexcept { scene_ = &scene; }
-
 	eos::world::Entity root{};
 	std::vector<eos::world::Entity> nodeEntities;
 	std::vector<std::vector<eos::world::Entity>> nodeRenderables;
@@ -89,18 +86,34 @@ private:
 	eos::Result<void> applyMaterialColor(const eos::world::ResolvedMaterialColorBinding& binding) override;
 	eos::Result<void>
 	applyMaterialTextureTransform(const eos::world::ResolvedMaterialTextureTransformBinding& binding) override;
+	eos::Result<uint32_t> resolveMaterialColorTarget(const eos::world::ResolvedMaterialColorBinding& binding) override;
+	eos::Result<uint32_t>
+	resolveMaterialTextureTransformTarget(const eos::world::ResolvedMaterialTextureTransformBinding& binding) override;
 	eos::Result<eos::world::MaterialHandle> expressionMaterialHandle(uint32_t sourceIndex);
-	eos::Result<eos::render::MaterialParameterValue>
-	baseMaterialParameter(eos::world::MaterialHandle handle, std::string_view name);
-	struct CachedParameter {
+	[[nodiscard]] bool materialOverrideExists(uint32_t sourceIndex) const noexcept;
+	struct ColorTarget {
+		uint32_t sourceMaterial = UINT32_MAX;
+		eos::world::MaterialHandle sourceHandle{};
+		eos::world::MaterialHandle handle{};
 		eos::render::MaterialParameterAddress address;
-		eos::render::MaterialParameterValue lastValue;
-		bool hasLastValue = false;
+		eos::math::Vec4f baseColor{1.0f, 1.0f, 1.0f, 1.0f};
+		eos::math::Vec4f lastColor{1.0f, 1.0f, 1.0f, 1.0f};
+		bool hasLastColor = false;
 	};
-	eos::Result<void> setCachedMaterialParameter(
-		eos::world::MaterialHandle handle,
-		std::string_view parameter,
-		const eos::render::MaterialParameterValue& value);
+	struct TransformTarget {
+		struct Parameter {
+			eos::render::MaterialParameterAddress address;
+			eos::math::Vec4f base{1.0f, 1.0f, 1.0f, 1.0f};
+			eos::math::Vec4f last{1.0f, 1.0f, 1.0f, 1.0f};
+			bool present = false;
+			bool hasLast = false;
+		};
+		uint32_t sourceMaterial = UINT32_MAX;
+		eos::world::MaterialHandle sourceHandle{};
+		eos::world::MaterialHandle handle{};
+		Parameter uv;
+		Parameter rotation;
+	};
 
 	friend Result<Instance> instantiate(
 		eos::world::Scene& scene,
@@ -111,8 +124,10 @@ private:
 	eos::render::Renderer* renderer_ = nullptr;
 	std::shared_ptr<const AssetResources> resources_;
 	std::vector<std::pair<uint32_t, eos::world::MaterialHandle>> materialOverrides_;
-	std::map<std::pair<uint32_t, std::string>, eos::render::MaterialParameterValue> baseMaterialParameters_;
-	std::map<std::pair<uint32_t, std::string>, CachedParameter> cachedParameters_;
+	std::vector<ColorTarget> colorTargets_;
+	std::vector<TransformTarget> transformTargets_;
+	std::map<std::pair<uint32_t, std::string>, uint32_t> colorTargetIndex_;
+	std::map<std::tuple<uint32_t, std::string, std::string>, uint32_t> transformTargetIndex_;
 	eos::world::AnimationPlayer player_;
 	size_t activeClip_ = UINT32_MAX;
 	bool bound_ = false;

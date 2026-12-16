@@ -82,6 +82,10 @@ struct ResolvedMaterialColorBinding {
 	std::string parameter;
 	eos::math::Vec4f color{1.0f, 1.0f, 1.0f, 1.0f};
 	float weight = 0.0f;
+	// Binder-assigned token for an eagerly resolved material clone and
+	// parameter address. UINT32_MAX means the binder has no pre-resolved
+	// target and will resolve the legacy material/parameter fields itself.
+	uint32_t target = UINT32_MAX;
 };
 
 struct ResolvedMaterialTextureTransformBinding {
@@ -93,6 +97,7 @@ struct ResolvedMaterialTextureTransformBinding {
 	float rotation = 0.0f;
 	float texCoord = 0.0f;
 	float weight = 0.0f;
+	uint32_t target = UINT32_MAX;
 };
 
 // Receives resolved expression material bindings. Per-instance material
@@ -102,6 +107,19 @@ public:
 	virtual ~ExpressionMaterialBinder() = default;
 	virtual eos::Result<void> applyMaterialColor(const ResolvedMaterialColorBinding& binding) = 0;
 	virtual eos::Result<void> applyMaterialTextureTransform(const ResolvedMaterialTextureTransformBinding& binding) = 0;
+	// Resolve a unique expression binding target once so apply() does not
+	// rebuild material handles or string-keyed parameter lookups every frame.
+	// The default implementation returns UINT32_MAX (no token) for simple
+	// binders such as test capture sinks.
+	virtual eos::Result<uint32_t> resolveMaterialColorTarget(const ResolvedMaterialColorBinding& binding) {
+		(void)binding;
+		return uint32_t{UINT32_MAX};
+	}
+	virtual eos::Result<uint32_t>
+	resolveMaterialTextureTransformTarget(const ResolvedMaterialTextureTransformBinding& binding) {
+		(void)binding;
+		return uint32_t{UINT32_MAX};
+	}
 };
 
 struct MorphTargetBase {
@@ -156,24 +174,86 @@ private:
 		std::array<float, static_cast<size_t>(PoseSource::Count)> values{};
 		std::array<uint8_t, static_cast<size_t>(PoseSource::Count)> modes{};
 	};
+	struct CompiledMorphBind {
+		uint32_t expression = 0;
+		uint32_t channel = 0;
+		float weight = 1.0f;
+	};
+	struct CompiledColorBind {
+		uint32_t group = 0;
+		uint32_t expression = 0;
+		eos::math::Vec4f color{};
+		float weight = 0.0f;
+	};
+	struct CompiledTransformBind {
+		uint32_t group = 0;
+		uint32_t expression = 0;
+		eos::math::Vec2f offset{};
+		eos::math::Vec2f scale{};
+		float rotation = 0.0f;
+		float texCoord = 0.0f;
+		float weight = 0.0f;
+	};
+	struct ColorGroup {
+		uint32_t material = UINT32_MAX;
+		std::string parameter;
+		uint32_t target = UINT32_MAX;
+	};
+	struct TransformGroup {
+		uint32_t material = UINT32_MAX;
+		std::string uvParameter;
+		std::string rotationParameter;
+		uint32_t target = UINT32_MAX;
+	};
+	struct TransformAccum {
+		eos::math::Vec2f offset{0.0f, 0.0f};
+		eos::math::Vec2f scale{0.0f, 0.0f};
+		float rotation = 0.0f;
+		float texCoord = 0.0f;
+		float weight = 0.0f;
+	};
 
-	[[nodiscard]] MorphChannel& ensureMorphChannel(uint32_t node, uint32_t target);
+	[[nodiscard]] uint32_t findMorphChannelIndex(uint32_t node, uint32_t target) const noexcept;
+	uint32_t ensureMorphChannelIndex(uint32_t node, uint32_t target);
+	void compileMorphBindings();
+	void compileMaterialBindings();
+	eos::Result<void> resolveMaterialTargets(ExpressionMaterialBinder* materialBinder);
 	void resolveExpressionWeights();
-	eos::Result<void> resolveMaterialBindings(ExpressionMaterialBinder* materialBinder);
+	eos::Result<void> applyMaterialBindings(ExpressionMaterialBinder* materialBinder);
+	eos::Result<void> applyPoseData(Scene& scene);
 
 	std::vector<Entity> nodes_;
 	std::vector<std::vector<Entity>> nodeRenderables_;
 	std::vector<AnimationBasePose> basePose_;
 	std::array<LocalSource, static_cast<size_t>(PoseSource::Count)> localSources_;
 	std::vector<MorphChannel> morphChannels_;
+	// Half-open [offsets[node], offsets[node + 1]) range of channels for a node.
+	std::vector<uint32_t> nodeChannelOffsets_;
 	std::vector<std::vector<float>> resolvedMorph_;
 	std::vector<uint8_t> appliedLocalNodes_;
 	std::vector<uint8_t> appliedMorphNodes_;
 	std::vector<ExpressionDefinition> expressions_;
 	std::vector<float> expressionWeights_;
 	std::vector<float> resolvedExpressionWeights_;
+	std::vector<CompiledMorphBind> compiledMorphBinds_;
+	std::vector<uint32_t> expressionBoundChannels_;
+	std::vector<float> expressionMorphAccum_;
+	bool morphBindingsCompiled_ = false;
+	std::vector<ColorGroup> colorGroups_;
+	std::vector<TransformGroup> transformGroups_;
+	std::vector<CompiledColorBind> compiledColorBinds_;
+	std::vector<CompiledTransformBind> compiledTransformBinds_;
+	std::vector<eos::math::Vec4f> colorAccumColor_;
+	std::vector<float> colorAccumWeight_;
+	std::vector<TransformAccum> transformAccum_;
 	std::vector<ResolvedMaterialColorBinding> resolvedMaterialColors_;
 	std::vector<ResolvedMaterialTextureTransformBinding> resolvedMaterialTransforms_;
+	bool materialBindingsCompiled_ = false;
+	bool materialTargetsResolved_ = false;
+	const ExpressionMaterialBinder* materialTargetBinder_ = nullptr;
+	const ExpressionMaterialBinder* lastBinder_ = nullptr;
+	bool dirty_ = true;
+	bool expressionDirty_ = true;
 	bool bound_ = false;
 };
 

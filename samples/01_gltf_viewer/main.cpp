@@ -215,7 +215,7 @@ public:
 			}
 		}
 		if (!renderer_.ready(view_, surface_->format())) {
-			if (auto result = renderer_.prepare(scene_, surface_->format()); !result) {
+			if (auto result = renderer_.prepare(*scene_, surface_->format()); !result) {
 				std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;
 			}
@@ -239,7 +239,7 @@ public:
 			}
 		}
 
-		if (auto result = renderer_.render(scene_, view_, frame->view, surface_->format(), width_, height_); !result) {
+		if (auto result = renderer_.render(*scene_, view_, frame->view, surface_->format(), width_, height_); !result) {
 			std::fprintf(stderr, "render failed: %s\n", result.error().message.c_str());
 			return SDL_APP_FAILURE;
 		}
@@ -296,8 +296,8 @@ public:
 				resetCamera();
 			} else if (event.key.key == SDLK_LEFTBRACKET || event.key.key == SDLK_RIGHTBRACKET) {
 				const float step = event.key.key == SDLK_LEFTBRACKET ? -0.5f : 0.5f;
-				scene_.camera.ev100 = std::clamp(scene_.camera.ev100 + step, -10.0f, 30.0f);
-				EOS_LOG_INFO(kLogger, "EV100: {}", scene_.camera.ev100);
+				scene_->camera.ev100 = std::clamp(scene_->camera.ev100 + step, -10.0f, 30.0f);
+				EOS_LOG_INFO(kLogger, "EV100: {}", scene_->camera.ev100);
 			}
 			return SDL_APP_CONTINUE;
 		case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -377,7 +377,6 @@ private:
 		}
 		assetInstance_ = {};
 		scene_ = std::move(built->scene);
-		built->instance.rebindScene(scene_);
 		assetInstance_ = std::move(built->instance);
 		resources_ = std::move(built->resources);
 		view_ = built->view;
@@ -387,8 +386,8 @@ private:
 	}
 
 	void initOrbit() {
-		orbitTarget_ = scene_.camera.target;
-		const eos::math::Vec3f offset = scene_.camera.position - orbitTarget_;
+		orbitTarget_ = scene_->camera.target;
+		const eos::math::Vec3f offset = scene_->camera.position - orbitTarget_;
 		orbitDistance_ = std::max(eos::math::length(offset), 1.0e-3f);
 		orbitYaw_ = std::atan2(offset.x, offset.z);
 		orbitPitch_ = std::asin(std::clamp(offset.y / orbitDistance_, -1.0f, 1.0f));
@@ -400,11 +399,11 @@ private:
 
 	void updateCameraFromOrbit() {
 		const float cosPitch = std::cos(orbitPitch_);
-		scene_.camera.position = orbitTarget_ + eos::math::Vec3f{
-													orbitDistance_ * cosPitch * std::sin(orbitYaw_),
-													orbitDistance_ * std::sin(orbitPitch_),
-													orbitDistance_ * cosPitch * std::cos(orbitYaw_)};
-		scene_.camera.target = orbitTarget_;
+		scene_->camera.position = orbitTarget_ + eos::math::Vec3f{
+													 orbitDistance_ * cosPitch * std::sin(orbitYaw_),
+													 orbitDistance_ * std::sin(orbitPitch_),
+													 orbitDistance_ * cosPitch * std::cos(orbitYaw_)};
+		scene_->camera.target = orbitTarget_;
 	}
 
 	void resetCamera() {
@@ -453,7 +452,7 @@ private:
 		}
 		if (!captureStarted_) {
 			captureStarted_ = true;
-			if (auto result = renderer_.prepare(scene_, wgpu::TextureFormat::RGBA8Unorm); !result) {
+			if (auto result = renderer_.prepare(*scene_, wgpu::TextureFormat::RGBA8Unorm); !result) {
 				std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
 				return SDL_APP_FAILURE;
 			}
@@ -472,7 +471,7 @@ private:
 
 		captureRendered_ = true;
 		if (auto result = renderer_.render(
-				scene_, view_, captureView_, wgpu::TextureFormat::RGBA8Unorm, kCaptureWidth, kCaptureHeight);
+				*scene_, view_, captureView_, wgpu::TextureFormat::RGBA8Unorm, kCaptureWidth, kCaptureHeight);
 			!result) {
 			std::fprintf(stderr, "capture render failed: %s\n", result.error().message.c_str());
 			return SDL_APP_FAILURE;
@@ -517,7 +516,7 @@ private:
 	std::optional<eos::gpu::Surface> surface_;
 	eos::render::Renderer renderer_;
 	eos::render::View view_;
-	eos::world::Scene scene_;
+	std::unique_ptr<eos::world::Scene> scene_ = std::make_unique<eos::world::Scene>();
 	eos::asset_runtime::Instance assetInstance_;
 	std::shared_ptr<eos::asset_runtime::AssetResources> resources_;
 	wgpu::Texture captureTexture_;
