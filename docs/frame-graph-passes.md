@@ -3,13 +3,19 @@
 ## Frame graph
 
 `eos::render::FrameGraph` (`engine/render/include/eos/render/frame_graph.h`)
-declares per-frame render passes and their transient/imported textures.
+declares per-frame render and compute passes and their transient or imported
+textures and buffers.
 
 ```cpp
 frameGraph.beginFrame();
-auto target = frameGraph.importTexture(7, {}, finalView, "final");
-auto hdr = frameGraph.createTexture(5, descriptor);
+auto target = frameGraph.importTexture({}, finalView, "final");
+auto hdr = frameGraph.createTexture(descriptor);
+auto counts = frameGraph.createBuffer({64, wgpu::BufferUsage::Storage, "counts"});
+frameGraph.addComputePass("build counts")
+    .write(counts)
+    .execute([&](PassContext& context) { /* record compute commands */ });
 frameGraph.addPass("forward")
+    .read(counts)
     .write(hdr)
     .execute([&](PassContext& context) { /* record commands */ });
 frameGraph.compile();
@@ -18,30 +24,41 @@ frameGraph.execute(encoder);
 
 Key rules:
 
-- `beginFrame()` clears passes and per-frame `preserve`/`imported` flags but
-  keeps persistent GPU textures by caller-scoped key. Same-shaped transients
-  with different keys are not aliased.
+- `beginFrame()` clears passes and per-frame resources and advances the frame
+  counter. Transient textures and buffers come from descriptor-keyed pools.
 - `compile()` computes the live pass set. A pass is live if it is `sideEffect`,
-  writes an imported/preserved texture, or produces a texture read by a live
-  pass. If the same texture is written more than once, a read depends on the
-  nearest preceding writer.
+  writes an imported/preserved resource, or produces a texture/buffer read by a
+  live pass. If the same resource is written more than once, a read depends on
+  the nearest preceding writer.
 - A pass that loads existing attachment contents (`loadOp = Load`) must declare
-  `.read(handle)` as well as `.write(handle)`. Reads are ordering edges.
-- `importTexture` is used for the final swapchain/headless target. `preserve`
-  keeps a resource visible for this frame and keeps its producer alive.
-- `prepareTexture(handle)` materializes a declared texture before `compile()` so
-  post-pass bind groups can be built from its view and captured in per-pass
-  input structs.
-- `dumpJson()` emits resources, pass liveness, reads and writes for debugging.
-- The renderer uses fixed per-frame caller-scoped keys; descriptor pooling,
-  aliasing and async compute are deferred to M3.
+  `.read(handle)` as well as `.write(handle)`. Reads are ordering edges. A
+  compute pass writing a buffer that a later render/compute pass reads uses the
+  same explicit write/read edge.
+- `importTexture`/`importBuffer` wrap persistent external resources (the final
+  target, CSM array, future cluster/history/deform resources). Imported
+  resources are never pooled and must declare explicit write and read edges.
+  The CSM array is written by each shadow cascade pass and read by forward.
+- `preserve` keeps a transient visible for this frame and keeps its producer
+  alive.
+- Transients with the same descriptor share one pooled resource when their pass
+  lifetimes do not overlap inside a frame; overlapping lifetimes receive
+  distinct resources. Pool entries unused for `kTransientIdleFrames = 3` frames
+  are evicted. There is no memory aliasing; pooling reuses whole resources.
+- `prepareTexture(handle)`/`prepareBuffer(handle)` materialize a declared
+  resource before `compile()` so post-pass bind groups can be built from its
+  view and captured in per-pass input structs.
+- `dumpJson()` emits resources, pooled slots, lifetimes, pass liveness/kind and
+  texture/buffer reads and writes. Both viewers accept `--dump-frame-graph`,
+  which prints the last rendered frame graph JSON.
+- Fixed caller-scoped keys (`createTexture(key, ...)`/`importTexture(key, ...)`)
+  are gone.
 
 ## Pass order and attachments
 
 `Renderer::render` declares passes in this order:
 
 1. **Shadow** — 4 cascades, `Depth32Float` array layer per cascade, clear/store
-   depth, side-effect pass.
+   depth, side-effect pass. The imported CSM array is an explicit write edge.
 2. **Prepass** — single-sample `Depth32Float` + `RGBA16Float` view normal +
    `R32Uint` edge group ID. It is only preserved when at least one edge group is
    enabled; with edges off the pass has no live consumer and is culled.
@@ -81,14 +98,34 @@ pixel-identical to the pre-bloom output.
   the forward render pass against its MSAA colour/depth-stencil attachments.
 
 Engine post passes (output, edges, bloom) are `FullscreenPass` instances
-(`engine/render/include/eos/render/fullscreen_pass.h`). Each owns its material
+(`engine/render/include/eos/render/fullscreen_pass.h`). `PostStack`
+(`post_stack.h`) owns the fullscreen pass set, post buffers, output/edge/bloom
+wiring, readiness and pipeline requests/reloading. Each pass owns its material
 pack, shader modules, bind-group/pipeline layouts, a source-view-keyed bind
-group cache and a `PipelineDesc` template; the renderer holds a small array of
-these and checks readiness per active pass. Their `PipelineDesc` entries use
+group cache and a `PipelineDesc` template. Their `PipelineDesc` entries use
 `PipelineOwner::Output` / `Edges` / `Bloom` and do not belong to a material
 definition. Frame-graph pass implementations take a small per-pass input struct
 captured by value and call back into material drawing through the narrow
 `DrawRecorder` interface rather than a shared resource grab bag.
+
+### Renderer systems
+
+`Renderer::render()` orchestrates view data, systems and the frame graph;
+`renderer.cpp` stays a thin owner of registries and public API (under 2,000
+lines). Systems are standalone classes, never friends of `Renderer`:
+
+- `ShadowSystem` (`shadow_system.h`) owns CSM resources, caster bounds/reach
+  input, cascade fitting, `ViewParams`/`shadowParams` and shadow pass parameter
+  packing, and shadow pass inputs.
+- `DrawListBuilder` (`draw_list.h`) runs extract, (future cull), resolve once,
+  sort and batch. Resolved entries cache world bounds, sort depth, feature masks,
+  per-pass pipelines/queues/priorities and stencil reference. Batch building
+  never recomputes them. Static non-deforming renderables own a persistent
+  segment of the instance-index map; dynamic items receive the per-frame segment
+  after it, so a sort change leaves static ranges in place.
+- `PostStack` (`post_stack.h`) owns the fullscreen post passes, buffers, edge
+  group packing, bloom parameter upload, output transform upload, bind groups
+  and post frame-graph pass wiring.
 
 ## Timestamps, CPU timings and counters
 

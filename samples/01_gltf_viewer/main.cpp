@@ -65,6 +65,7 @@ struct ViewerOptions {
 	std::string model = EOS_DEFAULT_MODEL;
 	float ev100 = 14.0f;
 	float animationTime = -1.0f;
+	bool dumpFrameGraph = false;
 };
 
 bool parseFloat(std::string_view text, float& out) {
@@ -85,8 +86,12 @@ bool parseArgs(int argc, char** argv, ViewerOptions& options) {
 		} else if (arg == "--animation-time" && i + 1 < argc) {
 			if (!parseFloat(argv[++i], options.animationTime))
 				return false;
+		} else if (arg == "--dump-frame-graph") {
+			options.dumpFrameGraph = true;
 		} else {
-			std::fprintf(stderr, "usage: eos_gltf_viewer [--model FILE] [--ev EV100] [--animation-time SECONDS]\n");
+			std::fprintf(
+				stderr,
+				"usage: eos_gltf_viewer [--model FILE] [--ev EV100] [--animation-time SECONDS] [--dump-frame-graph]\n");
 			return false;
 		}
 	}
@@ -243,6 +248,10 @@ public:
 		if (auto result = renderer_.render(*scene_, view_, frame->view, surface_->format(), width_, height_); !result) {
 			std::fprintf(stderr, "render failed: %s\n", result.error().message.c_str());
 			return SDL_APP_FAILURE;
+		}
+		if (options_.dumpFrameGraph) {
+			options_.dumpFrameGraph = false;
+			std::fputs(renderer_.frameGraphJson().c_str(), stdout);
 		}
 
 		if (auto result = surface_->present(); !result) {
@@ -477,6 +486,10 @@ private:
 			!result) {
 			std::fprintf(stderr, "capture render failed: %s\n", result.error().message.c_str());
 			return SDL_APP_FAILURE;
+		}
+		if (options_.dumpFrameGraph) {
+			options_.dumpFrameGraph = false;
+			std::fputs(renderer_.frameGraphJson().c_str(), stdout);
 		}
 		renderer_.stats().log(kLogger);
 

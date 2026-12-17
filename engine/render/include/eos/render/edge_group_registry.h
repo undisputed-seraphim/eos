@@ -37,6 +37,11 @@ public:
 	[[nodiscard]] EdgeGroupDesc& operator[](uint32_t slot) noexcept { return slots_.at(slot); }
 	[[nodiscard]] const EdgeGroupDesc& operator[](uint32_t slot) const noexcept { return slots_.at(slot); }
 	[[nodiscard]] bool occupied(uint32_t slot) const noexcept { return slots_.occupied(slot); }
+	[[nodiscard]] bool anyEnabled() const noexcept {
+		bool enabled = false;
+		slots_.forEach([&](Handle, const EdgeGroupDesc& group) { enabled = enabled || group.enabled; });
+		return enabled;
+	}
 
 	template <class Fn>
 	void forEach(Fn&& fn) {

@@ -32,6 +32,7 @@ struct Options {
 	int32_t expectForwardDraws = -1;
 	int32_t expectPrepassDraws = -1;
 	int32_t expectShadowInstances = -1;
+	bool dumpFrameGraph = false;
 };
 
 bool parseArgs(int argc, char** argv, Options& options) {
@@ -94,6 +95,8 @@ bool parseArgs(int argc, char** argv, Options& options) {
 		} else if (arg == "--expect-shadow-instances" && i + 1 < argc) {
 			if (!eos::samples::parseI32Arg(argv[++i], options.expectShadowInstances))
 				return false;
+		} else if (arg == "--dump-frame-graph") {
+			options.dumpFrameGraph = true;
 		} else {
 			std::fprintf(stderr, "unknown argument: %.*s\n", static_cast<int>(arg.size()), arg.data());
 			return false;
@@ -113,7 +116,7 @@ int main(int argc, char** argv) {
 			"[--width N] [--height N] [--ev EV100] [--illuminance F] "
 			"[--ambient-fraction F] [--light-yaw F] [--light-pitch F] [--camera-yaw F] [--tonemap N] "
 			"[--animation-time SECONDS] [--animation-index N] [--spring-steps N] [--no-outline] [--no-shadow] "
-			"[--edges]\n");
+			"[--edges] [--dump-frame-graph]\n");
 		return 2;
 	}
 	eos::log::initFromEnvironment();
@@ -154,6 +157,8 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
+	if (options.dumpFrameGraph)
+		std::fputs(harness.renderer().frameGraphJson().c_str(), stdout);
 	harness.logStats("eos.samples.vrm_viewer");
 	eos::samples::HeadlessStatsExpectation expected;
 	expected.prepassDraws = options.expectPrepassDraws;

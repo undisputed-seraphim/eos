@@ -24,6 +24,8 @@
 #include "eos/material/package.h"
 #include "eos/render/character_registry.h"
 #include "eos/render/deform_registry.h"
+#include "eos/render/draw_list.h"
+#include "eos/render/draw_submit.h"
 #include "eos/render/edge_group_registry.h"
 #include "eos/render/frame_data.h"
 #include "eos/render/frame_graph.h"
@@ -31,41 +33,18 @@
 #include "eos/render/material_registry.h"
 #include "eos/render/mesh_registry.h"
 #include "eos/render/pipeline_desc.h"
+#include "eos/render/post_stack.h"
 #include "eos/render/render_item.h"
+#include "eos/render/renderer_config.h"
 #include "eos/render/resource_handles.h"
 #include "eos/render/scene_extractor.h"
 #include "eos/render/shadow.h"
+#include "eos/render/shadow_system.h"
 #include "eos/render/texture_registry.h"
+#include "eos/render/view.h"
 #include "eos/world/scene.h"
 
 namespace eos::render {
-
-// Sort key for a draw inside the forward render pass. The render item supplies
-// per-container queue/priority overrides; otherwise the pass state supplies
-// them. Transparent draws sort back-to-front, then by item and pass order so an
-// object's outline follows its own surface.
-struct ForwardSortKey {
-	uint32_t queue = 0;
-	uint32_t priority = 0;
-	float depth = 0.0f;
-	uint32_t item = 0;
-	uint32_t passOrder = 0;
-	bool transparent = false;
-};
-
-[[nodiscard]] bool forwardSortLess(const ForwardSortKey& a, const ForwardSortKey& b) noexcept;
-
-// Applies a signed material queue offset while clamping into the sort-key
-// range. Pass offsets (for example outline +450) stay relative to the shifted
-// base.
-[[nodiscard]] constexpr uint32_t applyQueueOffset(uint32_t base, int32_t offset) noexcept {
-	const int64_t shifted = static_cast<int64_t>(base) + static_cast<int64_t>(offset);
-	if (shifted < 0)
-		return 0;
-	if (shifted > static_cast<int64_t>(UINT32_MAX))
-		return UINT32_MAX;
-	return static_cast<uint32_t>(shifted);
-}
 
 // Resolves required deformation bits and optional material specializations.
 // The caller rejects required bits the definition does not declare.
@@ -120,59 +99,6 @@ resolveShadowFlags(const eos::material::MaterialDesc& pack, const MaterialDesc& 
 [[nodiscard]] wgpu::CullMode
 resolvePassCull(bool doubleSided, eos::material::PassKind kind, wgpu::CullMode authored) noexcept;
 
-inline constexpr uint32_t kBloomMaxLevels = 8;
-
-// Dual-filter bloom settings. Disabled by default so existing views keep their
-// exact output; the renderer runs a down/up chain after screen-space edges and
-// composites it into the resolved HDR image before the output transform.
-// Intensity is normalised against the five-level 256px reference look so the
-// screen-space glow radius and energy stay consistent across target sizes.
-struct BloomSettings {
-	bool enabled = false;
-	float threshold = 1.0f;
-	float knee = 0.5f;
-	float intensity = 0.5f;
-};
-
-// Number of half-resolution bloom levels for a target size, derived from
-// log2(min(width, height)) minus a constant and capped at kBloomMaxLevels.
-// Zero means the target is too small to run the chain.
-[[nodiscard]] uint32_t bloomLevelCount(uint32_t width, uint32_t height) noexcept;
-
-// Per-view overrides only. The active camera, light and ambient environment
-// live on Scene so a view cannot drift from the scene it renders.
-struct View {
-	uint32_t outputTransform = 1;
-	// When false, shadow sampling returns fully lit and casters are skipped.
-	bool shadows = true;
-	BloomSettings bloom;
-};
-
-struct MaterialPackSource {
-	std::string name;
-	std::string_view json;
-};
-
-struct RendererConfig {
-	std::vector<MaterialPackSource> materialPacks;
-	std::string_view outputJson;
-	std::string_view prepassJson;
-	std::string_view shadowJson;
-	// Optional screen-space edge post passes. Empty disables the pass.
-	std::string_view edgeJson;
-	std::string_view edgeMaskJson;
-	// Dual-filter bloom post passes. Empty uses the built-in packs.
-	std::string_view bloomDownJson;
-	std::string_view bloomUpJson;
-	std::string_view outputName = "lit_output";
-	std::string_view prepassName = "lit_prepass";
-	std::string_view shadowName = "lit_shadow";
-	std::string_view edgeName = "lit_edges";
-	std::string_view edgeMaskName = "lit_edge_mask";
-	std::string_view bloomDownName = "lit_bloom_down";
-	std::string_view bloomUpName = "lit_bloom_up";
-};
-
 // Per-definition pipeline accounting for the pipeline-count contract: declared
 // entries are the compiler-emitted pass/variant combinations, cached entries
 // are the live registrations owned by the definition.
@@ -192,17 +118,6 @@ struct DefinitionPipelineSummary {
 // logged, not an error, because mixed double-sided/BLEND content multiplies
 // state legitimately.
 inline constexpr uint32_t kPipelineStatePermutationSoftBudget = 64;
-
-enum class FullscreenPassId : uint32_t {
-	Output,
-	EdgeMask,
-	Edges,
-	BloomDown,
-	BloomUp,
-	Count,
-};
-
-inline constexpr size_t kFullscreenPassCount = static_cast<size_t>(FullscreenPassId::Count);
 
 // Group-3 storage layout, one entry per render item. The four scalar words are
 // the prepass/edge/character words; the first is the entity id and the second
@@ -254,21 +169,6 @@ struct MaterialParameterAddress {
 // Engine renderer: instanced forward rendering with a material-definition
 // registry, mesh registry, depth/normal/ID prepass, 4x MSAA and an explicit
 // output transform.
-struct Batch {
-	uint32_t mesh = UINT32_MAX;
-	uint32_t material = UINT32_MAX;
-	uint32_t firstInstance = 0;
-	uint32_t instanceCount = 0;
-	uint32_t featureMask = 0;
-	uint32_t stencilReference = UINT32_MAX;
-};
-
-struct ForwardDraw {
-	Batch batch;
-	eos::material::PassKind kind = eos::material::PassKind::Forward;
-	ForwardSortKey key;
-};
-
 // Per-frame CPU phase timings for the renderer. Only populated when timing is
 // enabled through Renderer::setTimingsEnabled(true); fields are zero otherwise.
 struct RendererTimings {
@@ -289,52 +189,6 @@ struct RendererTimings {
 		submitMs = 0.0;
 		renderMs = 0.0;
 	}
-};
-
-// Per-render-pass redundant-state tracker. A stack value is constructed from
-// the pass encoder that owns the bindings, so pass state can never leak across
-// encoders or parallel pass encodings. Skip counters are merged into FrameStats
-// once after the pass finishes.
-struct DrawStateFilter {
-	explicit DrawStateFilter(wgpu::RenderPassEncoder& renderPass) noexcept
-		: pass(&renderPass) {}
-
-	[[nodiscard]] wgpu::RenderPassEncoder& encoder() const noexcept { return *pass; }
-
-	wgpu::RenderPassEncoder* pass = nullptr;
-	wgpu::RenderPipeline pipeline;
-	wgpu::BindGroup materialGroup;
-	uint32_t stencilReference = 0;
-	std::array<wgpu::Buffer, kVertexStreamCount> vertexBuffers{};
-	std::array<uint64_t, kVertexStreamCount> vertexBufferSizes{};
-	std::array<bool, kVertexStreamCount> vertexStreamSet{};
-	wgpu::Buffer indexBuffer;
-	bool hasPipeline = false;
-	bool hasMaterialGroup = false;
-	bool hasStencilReference = false;
-	bool hasIndexBuffer = false;
-	uint32_t skippedPipelineBinds = 0;
-	uint32_t skippedBindGroups = 0;
-	uint32_t skippedStencilReferences = 0;
-	uint32_t skippedVertexStreams = 0;
-	uint32_t skippedIndexBindings = 0;
-
-	void commit(eos::gpu::FrameStats& stats) noexcept {
-		stats.skippedPipelineBinds += skippedPipelineBinds;
-		stats.skippedBindGroups += skippedBindGroups;
-		stats.skippedStencilReferences += skippedStencilReferences;
-		stats.skippedVertexStreams += skippedVertexStreams;
-		stats.skippedIndexBindings += skippedIndexBindings;
-	}
-};
-
-// Narrow callback interface handed to frame-graph passes for drawing material
-// batches. Replaces the old void*/function-pointer trampoline back into
-// Renderer.
-class DrawRecorder {
-public:
-	virtual ~DrawRecorder() = default;
-	virtual void drawBatches(std::span<const Batch> batches, eos::material::PassKind kind, DrawStateFilter& filter) = 0;
 };
 
 class Renderer : private DrawRecorder {
@@ -450,11 +304,12 @@ public:
 	[[nodiscard]] std::vector<gpu::FrameTiming> takeGpuTimings() { return timestamps_.takeResults(); }
 	[[nodiscard]] uint64_t droppedTimestampFrames() const noexcept { return timestamps_.droppedFrames(); }
 	[[nodiscard]] PipelineRef preparedPostPipeline(FullscreenPassId id) const noexcept {
-		return preparedPostPipelines_[static_cast<size_t>(id)];
+		return post_.preparedPipeline(id);
 	}
 	[[nodiscard]] size_t postBindGroupCacheSize(FullscreenPassId id, uint32_t group) const noexcept {
-		return postPasses_[static_cast<size_t>(id)].cachedBindGroupCount(group);
+		return post_.bindGroupCacheSize(id, group);
 	}
+	[[nodiscard]] std::string frameGraphJson() const { return frameGraph_.dumpJson(); }
 	[[nodiscard]] std::vector<DefinitionPipelineSummary> pipelineSummaries() const;
 
 private:
@@ -473,8 +328,6 @@ private:
 		return !transparent(material) || material.renderState.depthWrite;
 	}
 
-	Result<void> requestPostPipeline(FullscreenPassId id, wgpu::TextureFormat format);
-	Result<void> requestPostPipelines(wgpu::TextureFormat format);
 	Result<void> reportPipelineBudgets();
 	Result<PipelineRef> requestPassPipeline(
 		MaterialInstance& material,
@@ -498,10 +351,15 @@ private:
 	requiredPasses(const MaterialDefinition& definition, const MaterialInstance& material) const;
 	[[nodiscard]] static std::string meshDiagnostic(const Mesh* mesh, uint32_t meshIndex);
 	[[nodiscard]] uint32_t resolvedStencilReference(const RenderItem& item) const noexcept;
-	[[nodiscard]] bool anyEdgeGroupEnabled() const noexcept;
 	[[nodiscard]] eos::math::AABB worldBoundsFor(const RenderItem& item) const noexcept;
 	Result<void> prepareScene(eos::world::Scene& scene, wgpu::TextureFormat format, bool failFast = true);
-	Result<void> resolvePreparedItems(bool failFast);
+	Result<void> updateFrameData(const View& view, uint32_t width, uint32_t height);
+	Result<bool> resolveDrawItem(
+		const RenderItem& source,
+		DrawListEntry& entry,
+		bool failFast,
+		FlatMap<uint32_t, FlatMap<PassVariantKey, PipelineRef>>& resolved,
+		FlatMap<uint32_t, std::vector<eos::material::PassKind>>& materialPasses);
 	Result<void> requestPreparedPipelines();
 	void eraseDefinitionPipelines(uint32_t definition);
 	void eraseOwnerPipelines(PipelineOwner owner);
@@ -534,27 +392,8 @@ private:
 	streamSlotsFor(const MaterialInstance& material, eos::material::PassKind kind, uint32_t featureMask) const noexcept;
 	[[nodiscard]] const PipelineRef*
 	pipelineFor(const MaterialInstance& material, eos::material::PassKind kind, uint32_t featureMask) const noexcept;
-	void buildBatches();
-	Result<void> updateFrameData(const View& view, uint32_t width, uint32_t height);
-	void sortRenderItems(std::span<const RenderItem> items, const eos::world::Camera& camera);
-	struct ResolvedItem {
-		RenderItem item;
-		eos::math::AABB bounds = eos::math::AABB::empty();
-		float depth = 0.0f;
-	};
-	struct SortScratch {
-		struct Sortable {
-			size_t index = 0;
-			SortKey key;
-		};
-		std::vector<Sortable> opaque;
-		std::vector<Sortable> transparentItems;
-		std::vector<uint32_t> sortedIndices;
-		std::vector<eos::math::AABB> casterBounds;
-	};
 	[[nodiscard]] const eos::material::RenderState&
 	stateFor(const MaterialInstance& material, eos::material::PassKind kind) const noexcept;
-	Result<void> ensureEdgeGroupBuffer(uint32_t count);
 
 	wgpu::Device device_;
 	wgpu::Queue queue_;
@@ -568,7 +407,6 @@ private:
 	const eos::material::MaterialDesc* shadow_ = nullptr;
 	const eos::material::PassDesc* prepassPass_ = nullptr;
 	const eos::material::PassDesc* shadowPass_ = nullptr;
-	std::array<FullscreenPass, kFullscreenPassCount> postPasses_{};
 	std::vector<wgpu::ShaderModule> prepassVertexModules_;
 	std::vector<wgpu::ShaderModule> prepassFragmentModules_;
 	std::vector<wgpu::ShaderModule> shadowVertexModules_;
@@ -595,7 +433,6 @@ private:
 	uint32_t rendersSincePostFrame_ = 0;
 	RendererTimings timings_;
 	bool timingsEnabled_ = false;
-	SortScratch sortScratch_;
 
 	wgpu::Buffer viewBuffer_;
 	wgpu::Buffer objectBuffer_;
@@ -603,13 +440,6 @@ private:
 	wgpu::Buffer instanceIndexBuffer_;
 	wgpu::Buffer morphWeightBuffer_;
 	wgpu::Buffer characterBuffer_;
-	wgpu::Buffer outputBuffer_;
-	wgpu::Buffer bloomParamsBuffer_;
-	uint32_t bloomParamsStride_ = 0;
-	wgpu::Buffer edgeParamsBuffer_;
-	wgpu::Buffer edgeGroupBuffer_;
-	uint32_t edgeGroupCapacity_ = 0;
-	std::vector<EdgeGroupParams> edgeGroupData_;
 	std::vector<CharacterData> characterData_;
 	uint32_t characterCapacity_ = 0;
 	uint32_t skinCapacity_ = 0;
@@ -628,22 +458,17 @@ private:
 	static constexpr uint32_t kPassParamsSlotCount = 8;
 	std::array<uint32_t, kPassParamsSlotCount> passParamsOffsets_{};
 
-	wgpu::Sampler hdrSampler_;
-	wgpu::Sampler shadowSampler_;
-	wgpu::Texture shadowTexture_;
-	wgpu::TextureView shadowArrayView_;
-	std::array<wgpu::TextureView, kShadowCascadeCount> shadowCascadeViews_{};
-	wgpu::Texture shadowPlaceholderTexture_;
-	wgpu::TextureView shadowPlaceholderView_;
-	wgpu::BindGroup shadowCastingBindGroup_;
-
 	wgpu::BindGroup viewBindGroup_;
 	wgpu::BindGroup objectBindGroup_;
 
+	wgpu::TextureFormat preparedFormat_ = wgpu::TextureFormat::Undefined;
 	wgpu::TextureFormat depthStencilFormat_ = wgpu::TextureFormat::Depth32Float;
 	eos::gpu::Capabilities capabilities_;
 
 	eos::render::FrameGraph frameGraph_;
+	PostStack post_;
+	ShadowSystem shadowSystem_;
+	DrawListBuilder drawList_;
 	std::vector<wgpu::TextureFormat> requestedOutputFormats_;
 
 	struct PreparedRequirement {
@@ -657,8 +482,6 @@ private:
 	CharacterRegistry characters_;
 	EdgeGroupRegistry edgeGroups_;
 	TextureRegistry textureRegistry_;
-	SceneExtractor sceneExtractor_;
-	std::vector<eos::render::RenderItem> preparedItems_;
 	std::vector<PreparedRequirement> preparedRequirements_;
 	FlatSet<uint64_t> reportedInvalidPairs_;
 	FlatSet<uint32_t> reportedStaleRenderables_;
@@ -667,12 +490,6 @@ private:
 	int32_t debugInstanceSkins_ = 0;
 	int32_t debugInstanceCharacters_ = 0;
 	int32_t debugInstanceEdgeGroups_ = 0;
-	wgpu::TextureFormat preparedFormat_ = wgpu::TextureFormat::Undefined;
-	std::array<PipelineRef, kFullscreenPassCount> preparedPostPipelines_{};
-	std::vector<Batch> prepassBatches_;
-	std::vector<ForwardDraw> forwardDraws_;
-	std::vector<Batch> shadowBatches_;
-	std::vector<ResolvedItem> resolvedItems_;
 	std::vector<ObjectData> objectData_;
 	uint32_t objectCapacity_ = 0;
 	std::vector<std::pair<std::string, double>> overrideValues_;

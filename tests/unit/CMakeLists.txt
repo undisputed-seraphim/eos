@@ -18,6 +18,7 @@ add_executable(eos_unit_tests
   log_test.cpp
   jobs_test.cpp
   frame_graph_test.cpp
+  draw_list_test.cpp
   timestamp_test.cpp
   material_test.cpp
   assets_test.cpp

@@ -7,14 +7,17 @@
 
 #include "eos/gpu/stats.h"
 #include "eos/material/package.h"
+#include "eos/render/draw_list.h"
+#include "eos/render/draw_submit.h"
 #include "eos/render/frame_graph.h"
-#include "eos/render/renderer.h"
+#include "eos/render/shadow.h"
 
 namespace eos::render {
 
 // Each frame-graph pass receives only the small input struct it records
 // against, built by the renderer when the pass is added and captured by value.
 struct ShadowPassInputs {
+	FrameTextureHandle csm;
 	std::span<const wgpu::TextureView> cascadeViews;
 	uint32_t cascade = 0;
 	wgpu::BindGroup shadowCastingBindGroup;
@@ -43,6 +46,7 @@ struct ForwardPassInputs {
 	FrameTextureHandle color;
 	FrameTextureHandle resolved;
 	FrameTextureHandle depth;
+	FrameTextureHandle csm;
 	wgpu::BindGroup viewBindGroup;
 	wgpu::BindGroup passParamsBindGroup;
 	std::span<const uint32_t> passParamsOffsets;

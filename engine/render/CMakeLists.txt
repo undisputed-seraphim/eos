@@ -1,17 +1,21 @@
 add_library(eos_render STATIC
   src/deform_registry.cpp
+  src/draw_list.cpp
   src/draw_submit.cpp
-  src/frame_data.cpp
   src/mesh_registry.cpp
   src/frame_graph.cpp
   src/fullscreen_pass.cpp
   src/material_registry.cpp
   src/pipeline_desc.cpp
+  src/post_stack.cpp
+  src/render_frame.cpp
   src/render_passes.cpp
   src/render_prepare.cpp
   src/renderer.cpp
+  src/renderer_pipelines.cpp
+  src/renderer_reload.cpp
   src/scene_extractor.cpp
-  src/shadow.cpp
+  src/shadow_system.cpp
   src/texture_registry.cpp)
 
 eos_target_defaults(eos_render)

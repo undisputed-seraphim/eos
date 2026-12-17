@@ -8,8 +8,7 @@ namespace eos::render {
 
 void Renderer::beginFrame() noexcept {
 	EOS_TRACY_FRAME();
-	for (FullscreenPass& pass : postPasses_)
-		pass.beginFrame();
+	post_.beginFrame();
 	rendersSincePostFrame_ = 0;
 }
 
@@ -59,7 +58,9 @@ void Renderer::drawBatches(std::span<const Batch> batches, eos::material::PassKi
 		const Mesh& mesh = meshes_[batch.mesh];
 		if (!mesh.indexCount)
 			continue;
-		const PipelineRef* runtime = pipelineFor(material, kind, batch.featureMask);
+		const PipelineRef* runtime = &batch.pipeline;
+		if (!*runtime)
+			runtime = pipelineFor(material, kind, batch.featureMask);
 		if (runtime == nullptr)
 			continue;
 		const wgpu::RenderPipeline pipeline = pipelines_.get(runtime->pipelineId);

@@ -111,6 +111,97 @@ bool testRedundantStateFilter(eos::samples::HeadlessHarness& harness) {
 	return checkDeviceErrors(harness, "state filter");
 }
 
+bool testFrameGraphCsmEdges(eos::samples::HeadlessHarness& harness) {
+	eos::render::Renderer& renderer = harness.renderer();
+	const eos::samples::MeshData cube = eos::samples::makeCubeMesh();
+	auto mesh = eos::samples::addSampleMesh(renderer, cube);
+	if (!mesh) {
+		std::fprintf(stderr, "csm mesh failed: %s\n", mesh.error().message.c_str());
+		return false;
+	}
+	const uint8_t flat[4] = {255, 255, 255, 255};
+	const eos::render::TextureLevelView level{flat, 1, 1};
+	const eos::render::MaterialTexture texture{
+		"albedoTex", std::span<const eos::render::TextureLevelView>(&level, 1), true};
+	eos::render::MaterialDesc desc;
+	desc.definition = "lit_pbcel";
+	desc.baseColor = {1.0f, 0.6f, 0.45f, 1.0f};
+	desc.textures = std::span<const eos::render::MaterialTexture>(&texture, 1);
+	auto material = renderer.addMaterial(desc);
+	if (!material) {
+		std::fprintf(stderr, "csm material failed: %s\n", material.error().message.c_str());
+		return false;
+	}
+	eos::world::Scene scene;
+	scene.camera.position = {0.0f, 0.0f, 5.0f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.lights.keyLight().illuminance = 100000.0f;
+	const eos::world::Entity entity = scene.create();
+	scene.renderables().add(entity, {.mesh = *mesh, .material = *material});
+	eos::render::View view;
+	view.shadows = true;
+	view.outputTransform = 0;
+	if (auto result = harness.prepare(scene); !result) {
+		std::fprintf(stderr, "csm prepare failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (!waitReady(harness, view, "csm"))
+		return false;
+	if (auto result = harness.render(scene, view); !result) {
+		std::fprintf(stderr, "csm render failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	const boost::json::value document = boost::json::parse(renderer.frameGraphJson());
+	const boost::json::object& object = document.as_object();
+	int32_t csmIndex = -1;
+	for (const boost::json::value& value : object.at("resources").as_array()) {
+		const boost::json::object& resource = value.as_object();
+		if (resource.at("type") == "texture" && resource.at("label") == "shadow cascades") {
+			if (!resource.at("imported").as_bool()) {
+				std::fprintf(stderr, "csm resource was not imported\n");
+				return false;
+			}
+			csmIndex = static_cast<int32_t>(resource.at("index").as_int64());
+		}
+	}
+	if (csmIndex < 0) {
+		std::fprintf(stderr, "csm resource missing from frame graph dump\n");
+		return false;
+	}
+	bool shadowWrites = false;
+	bool forwardReads = false;
+	for (const boost::json::value& value : object.at("passes").as_array()) {
+		const boost::json::object& pass = value.as_object();
+		const std::string_view name = pass.at("name").as_string();
+		const auto hasIndex = [&](std::string_view field) {
+			for (const boost::json::value& entry : pass.at(field).as_array())
+				if (entry.as_int64() == csmIndex)
+					return true;
+			return false;
+		};
+		if (name == "shadow 0" || name == "shadow 1" || name == "shadow 2" || name == "shadow 3") {
+			if (!hasIndex("writes")) {
+				std::fprintf(
+					stderr, "%.*s did not write the CSM resource\n", static_cast<int>(name.size()), name.data());
+				return false;
+			}
+			shadowWrites = true;
+		}
+		if (name == "forward") {
+			if (!hasIndex("reads")) {
+				std::fprintf(stderr, "forward pass did not read the CSM resource\n");
+				return false;
+			}
+			forwardReads = true;
+		}
+	}
+	if (!shadowWrites || !forwardReads) {
+		std::fprintf(stderr, "CSM edge coverage missing: shadow=%d forward=%d\n", shadowWrites, forwardReads);
+		return false;
+	}
+	return checkDeviceErrors(harness, "csm frame graph");
+}
+
 bool testTwoViewFullscreenCache(eos::samples::HeadlessHarness& harness) {
 	eos::render::Renderer& renderer = harness.renderer();
 	const eos::samples::MeshData cube = eos::samples::makeCubeMesh();
@@ -590,6 +681,8 @@ int main() {
 	if (!testEdgeReadinessKeyedOnGroups(harness))
 		return 1;
 	if (!testSampleSceneMoveAssignment(harness))
+		return 1;
+	if (!testFrameGraphCsmEdges(harness))
 		return 1;
 	if (!testBindGroupCacheBounded(harness))
 		return 1;

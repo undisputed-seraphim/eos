@@ -1,0 +1,387 @@
+#include "eos/render/renderer.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <utility>
+
+#include "eos/core/log.h"
+#include "eos/core/profile.h"
+#include "eos/core/timing.h"
+#include "eos/render/render_passes.h"
+
+namespace eos::render {
+namespace {
+constexpr uint32_t kAutoPostFrameCap = 8;
+}
+
+Result<void> Renderer::updateFrameData(const View& view, uint32_t width, uint32_t height) {
+	const world::Camera& camera = drawList_.camera();
+	const float aspect = static_cast<float>(width) / static_cast<float>(height);
+	const world::DirectionalLight& light = drawList_.lights().keyLight();
+
+	shadowSystem_.beginFrame();
+	shadowSystem_.collectCasters(drawList_.entries(), view.shadows);
+	if (auto result = shadowSystem_.update(
+			upload_,
+			viewBuffer_,
+			passParamsBuffer_,
+			passParamsOffsets_,
+			camera,
+			light,
+			drawList_.lights().ambientFraction(),
+			aspect,
+			width,
+			height,
+			view.shadows);
+		!result) {
+		return result;
+	}
+
+	characterData_.clear();
+	characterData_.reserve(characters_.size());
+	characters_.forEach([&](CharacterHandle, const CharacterResource& character) {
+		const CharacterDesc& source = character.desc;
+		CharacterData data;
+		if (source.overrideKeyLight) {
+			data.lightDirIntensity = {source.lightDirection, source.illuminance};
+			data.lightColor = {source.lightColor, 1.0f};
+		} else {
+			data.lightDirIntensity = {eos::math::normalize(light.direction), light.illuminance};
+			data.lightColor = {light.color, 0.0f};
+		}
+		data.settings = {
+			source.keyLightNormalization,
+			source.eyebrowDepthPush,
+			source.outlineWidthScale,
+			source.overrideKeyLight ? 1.0f : 0.0f};
+		characterData_.push_back(data);
+	});
+	if (auto result = ensureCharacterBuffer(static_cast<uint32_t>(characterData_.size())); !result)
+		return result;
+	if (!characterData_.empty()) {
+		if (auto result = upload_.write(
+				characterBuffer_, 0, characterData_.data(), characterData_.size() * sizeof(CharacterData));
+			!result) {
+			return result;
+		}
+	}
+
+	++objectFrame_;
+	instanceIndices_.assign(drawList_.instanceCount(), 0);
+	deform_.beginFrame();
+	FlatMap<uint32_t, uint32_t> skinOffsets;
+	for (const DrawListEntry& entry : drawList_.entries()) {
+		const RenderItem& item = entry.item;
+		uint32_t slot = 0;
+		const auto found = objectSlots_.find(item.objectId);
+		if (found == objectSlots_.end()) {
+			if (!freeObjectSlots_.empty()) {
+				slot = freeObjectSlots_.back();
+				freeObjectSlots_.pop_back();
+			} else {
+				slot = static_cast<uint32_t>(objectSlotKeys_.size());
+				objectSlotKeys_.push_back(0);
+				objectSlotLastFrame_.push_back(0);
+			}
+			objectSlots_.emplace(item.objectId, slot);
+			if (objectData_.size() <= slot)
+				objectData_.resize(slot + 1);
+		} else {
+			slot = found->second;
+		}
+		objectSlotKeys_[slot] = item.objectId;
+		objectSlotLastFrame_[slot] = objectFrame_;
+		if (entry.instanceIndex >= instanceIndices_.size())
+			instanceIndices_.resize(entry.instanceIndex + 1);
+		instanceIndices_[entry.instanceIndex] = slot;
+
+		ObjectData& object = objectData_[slot];
+		const uint32_t skin = deform_.resolve(item.skin);
+		const SkinResource* skinResource = deform_.get(item.skin);
+		const Mesh* itemMesh = findMesh(item.mesh);
+		const bool meshSkinned =
+			itemMesh != nullptr &&
+			(itemMesh->featureMask & eos::material::featureBit(eos::material::Feature::Skinning)) != 0;
+		const bool paletteUsable = skin != 0 && skinResource != nullptr && !skinResource->palette.empty() &&
+								   itemMesh != nullptr && itemMesh->maxJointIndex < skinResource->palette.size();
+		const bool skinned = meshSkinned && paletteUsable;
+		object.model = skinned ? eos::math::Mat4f::identity() : item.transform;
+		object.normalMatrix = skinned ? eos::math::Mat4f::identity() : eos::math::normalMatrix4(item.transform);
+		object.id = item.objectId;
+		object.edgeGroup = edgeGroups_.resolve(item.edgeGroup);
+		object.characterIndex = characters_.resolve(item.character);
+		if (skinned) {
+			const auto existing = skinOffsets.find(skin);
+			if (existing != skinOffsets.end()) {
+				object.skinOffset = existing->second;
+			} else {
+				const uint32_t offset = deform_.appendSkinPalette(skinResource->palette);
+				skinOffsets.emplace(skin, offset);
+				object.skinOffset = offset;
+			}
+		} else {
+			object.skinOffset = 0;
+		}
+
+		object.morphOffset = 0;
+		object.morphWeightOffset = 0;
+		object.morphVertexCount = 0;
+		object.morphTargetCount = 0;
+		if (itemMesh != nullptr) {
+			const Mesh& mesh = *itemMesh;
+			if (mesh.morphTargetCount != 0) {
+				const std::span<const float> weights =
+					item.morphWeights.empty() ? std::span<const float>(mesh.morphWeights) : item.morphWeights;
+				const uint32_t targetCount = std::min(mesh.morphTargetCount, static_cast<uint32_t>(weights.size()));
+				object.morphOffset = mesh.morphOffset;
+				object.morphVertexCount = mesh.morphVertexCount;
+				object.morphTargetCount = targetCount;
+				object.morphWeightOffset =
+					deform_.appendMorphWeights(std::span<const float>(weights.data(), targetCount));
+			}
+		}
+	}
+	for (size_t slot = 0; slot < objectSlotKeys_.size(); ++slot) {
+		if (objectSlotKeys_[slot] == 0 || objectSlotLastFrame_[slot] == objectFrame_)
+			continue;
+		objectSlots_.erase(objectSlotKeys_[slot]);
+		objectSlotKeys_[slot] = 0;
+		objectData_[slot] = {};
+		freeObjectSlots_.push_back(static_cast<uint32_t>(slot));
+	}
+	if (objectData_.empty())
+		objectData_.emplace_back();
+	if (auto result = ensureObjectBuffer(static_cast<uint32_t>(objectData_.size())); !result)
+		return result;
+	const std::span<const eos::math::Mat4f> skinData = deform_.skinData();
+	const std::span<const float> morphWeightData = deform_.morphWeightData();
+	if (auto result = ensureSkinBuffer(static_cast<uint32_t>(skinData.size())); !result)
+		return result;
+	if (auto result = ensureMorphWeightBuffer(static_cast<uint32_t>(morphWeightData.size())); !result)
+		return result;
+	if (auto result = ensureInstanceIndexBuffer(static_cast<uint32_t>(instanceIndices_.size())); !result)
+		return result;
+	if (!skinData.empty()) {
+		if (auto result = upload_.write(skinBuffer_, 0, skinData.data(), skinData.size() * sizeof(eos::math::Mat4f));
+			!result)
+			return result;
+	}
+	if (!morphWeightData.empty()) {
+		if (auto result =
+				upload_.write(morphWeightBuffer_, 0, morphWeightData.data(), morphWeightData.size() * sizeof(float));
+			!result) {
+			return result;
+		}
+	}
+	if (!instanceIndices_.empty()) {
+		if (auto result = upload_.write(
+				instanceIndexBuffer_, 0, instanceIndices_.data(), instanceIndices_.size() * sizeof(uint32_t));
+			!result)
+			return result;
+	}
+	if (!objectData_.empty()) {
+		if (auto result = upload_.write(objectBuffer_, 0, objectData_.data(), objectData_.size() * sizeof(ObjectData));
+			!result)
+			return result;
+	}
+
+	if (auto result = post_.updateFrameData(view, width, height, edgeGroups_, upload_); !result)
+		return result;
+	return {};
+}
+
+Result<void> Renderer::render(
+	world::Scene& scene,
+	const View& view,
+	const wgpu::TextureView& target,
+	wgpu::TextureFormat targetFormat,
+	uint32_t width,
+	uint32_t height) {
+	if (!device_)
+		return makeError("renderer is not initialized", "eos.render");
+	if (!target)
+		return makeError("render target is null", "eos.render");
+	if (width == 0 || height == 0)
+		return makeError("render target has zero size", "eos.render");
+	stats_.reset();
+	timings_.reset();
+	skinBoundsCache_.advanceFrame();
+	const auto phaseTimer = [&](double* slot) { return eos::core::ScopedTimer(timingsEnabled_ ? slot : nullptr); };
+	const eos::core::ScopedTimer renderTimer = phaseTimer(&timings_.renderMs);
+	const uint64_t frameNumber = ++renderFrame_;
+	if (rendersSincePostFrame_ >= kAutoPostFrameCap) {
+		post_.beginFrame();
+		rendersSincePostFrame_ = 0;
+	}
+	++rendersSincePostFrame_;
+	{
+		EOS_TRACY_ZONE("render.prepare");
+		const eos::core::ScopedTimer timer = phaseTimer(&timings_.prepareMs);
+		if (auto result = prepareScene(scene, targetFormat, false); !result)
+			return result;
+	}
+	{
+		EOS_TRACY_ZONE("render.sort");
+		const eos::core::ScopedTimer timer = phaseTimer(&timings_.sortMs);
+		drawList_.sort();
+	}
+	{
+		EOS_TRACY_ZONE("render.batch");
+		const eos::core::ScopedTimer timer = phaseTimer(&timings_.batchMs);
+		drawList_.batch();
+	}
+	{
+		EOS_TRACY_ZONE("render.upload");
+		const eos::core::ScopedTimer timer = phaseTimer(&timings_.uploadMs);
+		if (auto result = updateFrameData(view, width, height); !result)
+			return result;
+	}
+	if (!objectBindGroup_)
+		return makeError("object bind group is not ready", "eos.render");
+
+	wgpu::CommandBuffer commands;
+	{
+		EOS_TRACY_ZONE("render.encode");
+		const eos::core::ScopedTimer timer = phaseTimer(&timings_.encodeMs);
+		frameGraph_.beginFrame();
+
+		const auto createTexture = [&](wgpu::TextureFormat format,
+									   uint32_t textureWidth,
+									   uint32_t textureHeight,
+									   uint32_t samples,
+									   wgpu::TextureUsage usage,
+									   const char* label) {
+			TextureDesc descriptor{};
+			descriptor.label = label;
+			descriptor.format = format;
+			descriptor.width = textureWidth;
+			descriptor.height = textureHeight;
+			descriptor.sampleCount = samples;
+			descriptor.usage = usage;
+			return frameGraph_.createTexture(descriptor);
+		};
+
+		const auto prepassDepth = createTexture(
+			wgpu::TextureFormat::Depth32Float,
+			width,
+			height,
+			1,
+			wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
+			"prepass depth");
+		const auto prepassNormal = createTexture(
+			wgpu::TextureFormat::RGBA16Float,
+			width,
+			height,
+			1,
+			wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
+			"prepass normal");
+		const auto prepassId = createTexture(
+			wgpu::TextureFormat::R32Uint,
+			width,
+			height,
+			1,
+			wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
+			"prepass id");
+		const auto hdrMsaa = createTexture(
+			wgpu::TextureFormat::RGBA16Float, width, height, 4, wgpu::TextureUsage::RenderAttachment, "hdr msaa");
+		const auto hdrResolved = createTexture(
+			wgpu::TextureFormat::RGBA16Float,
+			width,
+			height,
+			1,
+			wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
+			"hdr resolved");
+		const auto depthMsaa =
+			createTexture(depthStencilFormat_, width, height, 4, wgpu::TextureUsage::RenderAttachment, "depth msaa");
+		const auto finalTarget = frameGraph_.importTexture({}, target, "final");
+		const auto csm =
+			frameGraph_.importTexture(shadowSystem_.arrayTexture(), shadowSystem_.arrayView(), "shadow cascades");
+
+		const bool edgesActive = post_.edgesActive(edgeGroups_);
+		if (edgesActive) {
+			// The prepass exists for the screen-space edge mask. When no edge group
+			// is enabled its producers are dead and the frame graph culls the pass.
+			frameGraph_.preserve(prepassNormal);
+			frameGraph_.preserve(prepassId);
+			frameGraph_.preserve(prepassDepth);
+		}
+
+		DrawRecorder* const drawRecorder = this;
+		const std::span<const uint32_t> passOffsets(passParamsOffsets_.data(), passParamsOffsets_.size());
+		if (view.shadows) {
+			if (auto result = shadowSystem_.addPasses(
+					frameGraph_,
+					csm,
+					passParamsBindGroup_,
+					passOffsets,
+					objectBindGroup_,
+					drawList_.shadowBatches(),
+					drawRecorder,
+					&stats_);
+				!result) {
+				return result;
+			}
+		}
+		{
+			PrepassPassInputs inputs;
+			inputs.depth = prepassDepth;
+			inputs.normal = prepassNormal;
+			inputs.id = prepassId;
+			inputs.viewBindGroup = viewBindGroup_;
+			inputs.passParamsBindGroup = passParamsBindGroup_;
+			inputs.passParamsOffsets = passOffsets;
+			inputs.objectBindGroup = objectBindGroup_;
+			inputs.batches = drawList_.prepassBatches();
+			inputs.stats = &stats_;
+			inputs.drawRecorder = drawRecorder;
+			PrepassPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
+		}
+		{
+			ForwardPassInputs inputs;
+			inputs.color = hdrMsaa;
+			inputs.resolved = hdrResolved;
+			inputs.depth = depthMsaa;
+			inputs.csm = csm;
+			inputs.viewBindGroup = viewBindGroup_;
+			inputs.passParamsBindGroup = passParamsBindGroup_;
+			inputs.passParamsOffsets = passOffsets;
+			inputs.objectBindGroup = objectBindGroup_;
+			inputs.forwardDraws = drawList_.forwardDraws();
+			inputs.stats = &stats_;
+			inputs.drawRecorder = drawRecorder;
+			ForwardPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
+		}
+		PostFrameInputs postInputs;
+		postInputs.width = width;
+		postInputs.height = height;
+		postInputs.view = &view;
+		postInputs.hdrResolved = hdrResolved;
+		postInputs.finalTarget = finalTarget;
+		postInputs.prepassDepth = prepassDepth;
+		postInputs.prepassNormal = prepassNormal;
+		postInputs.prepassId = prepassId;
+		postInputs.edgeGroups = &edgeGroups_;
+		postInputs.stats = &stats_;
+		if (auto result = post_.addPasses(frameGraph_, postInputs, pipelines_); !result)
+			return result;
+
+		++stats_.wgpuCalls;
+		wgpu::CommandEncoder encoder = device_.CreateCommandEncoder();
+		frameGraph_.compile();
+		(void)timestamps_.beginFrame(frameNumber);
+		frameGraph_.execute(encoder);
+		++stats_.wgpuCalls;
+		commands = encoder.Finish();
+	}
+	{
+		EOS_TRACY_ZONE("render.submit");
+		const eos::core::ScopedTimer timer = phaseTimer(&timings_.submitMs);
+		queue_.Submit(1, &commands);
+		++stats_.wgpuCalls;
+		timestamps_.afterSubmit(queue_);
+	}
+	return {};
+}
+
+} // namespace eos::render

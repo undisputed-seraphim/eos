@@ -12,6 +12,7 @@ void ShadowPass::addToFrameGraph(FrameGraph& graph, ShadowPassInputs inputs) {
 		ShadowPassInputs single = inputs;
 		single.cascade = cascade;
 		graph.addPass("shadow " + std::to_string(cascade))
+			.write(inputs.csm)
 			.sideEffect()
 			.execute([single = std::move(single)](PassContext& context) { ShadowPass{}.record(single, context); });
 	}
@@ -27,6 +28,7 @@ void PrepassPass::addToFrameGraph(FrameGraph& graph, PrepassPassInputs inputs) {
 
 void ForwardPass::addToFrameGraph(FrameGraph& graph, ForwardPassInputs inputs) {
 	graph.addPass("forward")
+		.read(inputs.csm)
 		.write(inputs.color)
 		.write(inputs.resolved)
 		.write(inputs.depth)

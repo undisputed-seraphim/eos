@@ -77,6 +77,7 @@ constexpr uint32_t kCaptureHeight = 512;
 struct AppOptions {
 	std::string model = EOS_DEFAULT_VRM;
 	eos::samples::VrmViewerOptions viewer;
+	bool dumpFrameGraph = false;
 };
 
 bool parseFloat(std::string_view text, float& out) {
@@ -145,13 +146,15 @@ bool parseArgs(int argc, char** argv, AppOptions& options) {
 			options.viewer.shadows = false;
 		} else if (arg == "--edges") {
 			options.viewer.edges = true;
+		} else if (arg == "--dump-frame-graph") {
+			options.dumpFrameGraph = true;
 		} else {
 			std::fprintf(
 				stderr,
 				"usage: eos_vrm_viewer [--model FILE] [--ev EV100] [--illuminance F] "
 				"[--ambient-fraction F] [--light-yaw F] [--light-pitch F] [--camera-yaw F] [--tonemap N] "
 				"[--animation-time SECONDS] [--animation-index N] [--spring-steps N] [--no-outline] [--no-shadow] "
-				"[--edges]\n");
+				"[--edges] [--dump-frame-graph]\n");
 			return false;
 		}
 	}
@@ -318,6 +321,10 @@ public:
 			!result) {
 			std::fprintf(stderr, "render failed: %s\n", result.error().message.c_str());
 			return SDL_APP_FAILURE;
+		}
+		if (options_.dumpFrameGraph) {
+			options_.dumpFrameGraph = false;
+			std::fputs(renderer_.frameGraphJson().c_str(), stdout);
 		}
 		if (auto result = surface_->present(); !result) {
 			surface_->unconfigure();
@@ -552,6 +559,10 @@ private:
 			!result) {
 			std::fprintf(stderr, "capture render failed: %s\n", result.error().message.c_str());
 			return SDL_APP_FAILURE;
+		}
+		if (options_.dumpFrameGraph) {
+			options_.dumpFrameGraph = false;
+			std::fputs(renderer_.frameGraphJson().c_str(), stdout);
 		}
 		renderer_.stats().log(kLogger);
 		eos::samples::captureToPng(
