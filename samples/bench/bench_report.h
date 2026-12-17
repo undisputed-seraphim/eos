@@ -18,6 +18,7 @@ struct TimingSummary {
 	double medianMs = 0.0;
 	double p95Ms = 0.0;
 	double maxMs = 0.0;
+	uint32_t samples = 0;
 };
 
 struct BenchReport {
@@ -30,7 +31,9 @@ struct BenchReport {
 	bool timestampsObserved = false;
 	std::optional<std::map<std::string, TimingSummary>> gpuMsPerPass;
 	std::map<std::string, TimingSummary> cpuMs;
+	std::optional<TimingSummary> renderMs;
 	std::optional<TimingSummary> frameTimeMs;
+	uint32_t droppedFrames = 0;
 	eos::gpu::FrameStats stats;
 	std::string adapterVendor;
 	std::string adapterDevice;
@@ -75,7 +78,9 @@ private:
 	uint32_t measuredRecorded_ = 0;
 	std::array<std::vector<double>, 6> cpuSamples_;
 	std::map<std::string, std::vector<double>> gpuSamples_;
+	std::vector<double> renderSamples_;
 	std::vector<double> frameTimeSamples_;
+	uint32_t observedGpuFrames_ = 0;
 };
 
 [[nodiscard]] std::string benchReportJson(const BenchReport& report);

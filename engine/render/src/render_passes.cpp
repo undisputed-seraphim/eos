@@ -1,5 +1,6 @@
 #include "eos/render/render_passes.h"
 
+#include <string>
 #include <utility>
 
 #include "eos/core/profile.h"
@@ -7,8 +8,13 @@
 namespace eos::render {
 
 void ShadowPass::addToFrameGraph(FrameGraph& graph, ShadowPassInputs inputs) {
-	graph.addPass("shadow").sideEffect().execute(
-		[inputs = std::move(inputs)](PassContext& context) { ShadowPass{}.record(inputs, context); });
+	for (uint32_t cascade = 0; cascade < kShadowCascadeCount; ++cascade) {
+		ShadowPassInputs single = inputs;
+		single.cascade = cascade;
+		graph.addPass("shadow " + std::to_string(cascade))
+			.sideEffect()
+			.execute([single = std::move(single)](PassContext& context) { ShadowPass{}.record(single, context); });
+	}
 }
 
 void PrepassPass::addToFrameGraph(FrameGraph& graph, PrepassPassInputs inputs) {
@@ -68,42 +74,39 @@ void OutputPass::addToFrameGraph(FrameGraph& graph, OutputPassInputs inputs) {
 
 void ShadowPass::record(const ShadowPassInputs& inputs, PassContext& context) {
 	EOS_TRACY_ZONE("pass.shadow");
-	for (uint32_t cascade = 0; cascade < kShadowCascadeCount; ++cascade) {
-		wgpu::RenderPassDepthStencilAttachment depthAttachment{};
-		depthAttachment.view = inputs.cascadeViews[cascade];
-		depthAttachment.depthLoadOp = wgpu::LoadOp::Clear;
-		depthAttachment.depthStoreOp = wgpu::StoreOp::Store;
-		depthAttachment.depthClearValue = 0.0f;
+	const uint32_t cascade = inputs.cascade;
+	wgpu::RenderPassDepthStencilAttachment depthAttachment{};
+	depthAttachment.view = inputs.cascadeViews[cascade];
+	depthAttachment.depthLoadOp = wgpu::LoadOp::Clear;
+	depthAttachment.depthStoreOp = wgpu::StoreOp::Store;
+	depthAttachment.depthClearValue = 0.0f;
 
-		const wgpu::PassTimestampWrites timestamp =
-			context.timestampWrites(cascade == 0, cascade + 1 == kShadowCascadeCount);
-		wgpu::RenderPassDescriptor descriptor{};
-		descriptor.label = "shadow";
-		descriptor.colorAttachmentCount = 0;
-		descriptor.colorAttachments = nullptr;
-		descriptor.depthStencilAttachment = &depthAttachment;
-		if (timestamp.querySet && (timestamp.beginningOfPassWriteIndex != wgpu::kQuerySetIndexUndefined ||
-								   timestamp.endOfPassWriteIndex != wgpu::kQuerySetIndexUndefined)) {
-			descriptor.timestampWrites = &timestamp;
-		}
+	const wgpu::PassTimestampWrites timestamp = context.timestampWrites();
+	wgpu::RenderPassDescriptor descriptor{};
+	descriptor.label = "shadow";
+	descriptor.colorAttachmentCount = 0;
+	descriptor.colorAttachments = nullptr;
+	descriptor.depthStencilAttachment = &depthAttachment;
+	if (timestamp.querySet)
+		descriptor.timestampWrites = &timestamp;
 
-		wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
-		if (inputs.stats != nullptr)
-			++inputs.stats->wgpuCalls;
-		pass.SetBindGroup(0, inputs.shadowCastingBindGroup);
-		pass.SetBindGroup(1, inputs.passParamsBindGroup, 1, &inputs.passParamsOffsets[4 + cascade]);
-		pass.SetBindGroup(3, inputs.objectBindGroup);
-		if (inputs.stats != nullptr) {
-			inputs.stats->wgpuCalls += 3;
-			inputs.stats->bindGroups += 3;
-		}
-		if (inputs.drawRecorder != nullptr)
-			inputs.drawRecorder->beginPass();
-		if (inputs.drawRecorder != nullptr)
-			inputs.drawRecorder->drawBatches(pass, inputs.batches, eos::material::PassKind::Shadow);
-		pass.End();
-		if (inputs.stats != nullptr)
-			++inputs.stats->wgpuCalls;
+	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
+	DrawStateFilter filter(pass);
+	if (inputs.stats != nullptr)
+		++inputs.stats->wgpuCalls;
+	pass.SetBindGroup(0, inputs.shadowCastingBindGroup);
+	pass.SetBindGroup(1, inputs.passParamsBindGroup, 1, &inputs.passParamsOffsets[4 + cascade]);
+	pass.SetBindGroup(3, inputs.objectBindGroup);
+	if (inputs.stats != nullptr) {
+		inputs.stats->wgpuCalls += 3;
+		inputs.stats->bindGroups += 3;
+	}
+	if (inputs.drawRecorder != nullptr)
+		inputs.drawRecorder->drawBatches(inputs.batches, eos::material::PassKind::Shadow, filter);
+	pass.End();
+	if (inputs.stats != nullptr) {
+		++inputs.stats->wgpuCalls;
+		filter.commit(*inputs.stats);
 	}
 }
 
@@ -135,6 +138,7 @@ void PrepassPass::record(const PrepassPassInputs& inputs, PassContext& context) 
 		descriptor.timestampWrites = &timestamp;
 
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
+	DrawStateFilter filter(pass);
 	if (inputs.stats != nullptr) {
 		++inputs.stats->passes;
 		++inputs.stats->wgpuCalls;
@@ -147,12 +151,12 @@ void PrepassPass::record(const PrepassPassInputs& inputs, PassContext& context) 
 		inputs.stats->bindGroups += 3;
 	}
 	if (inputs.drawRecorder != nullptr)
-		inputs.drawRecorder->beginPass();
-	if (inputs.drawRecorder != nullptr)
-		inputs.drawRecorder->drawBatches(pass, inputs.batches, eos::material::PassKind::Prepass);
+		inputs.drawRecorder->drawBatches(inputs.batches, eos::material::PassKind::Prepass, filter);
 	pass.End();
-	if (inputs.stats != nullptr)
+	if (inputs.stats != nullptr) {
 		++inputs.stats->wgpuCalls;
+		filter.commit(*inputs.stats);
+	}
 }
 
 void ForwardPass::record(const ForwardPassInputs& inputs, PassContext& context) {
@@ -186,6 +190,7 @@ void ForwardPass::record(const ForwardPassInputs& inputs, PassContext& context) 
 		descriptor.timestampWrites = &timestamp;
 
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
+	DrawStateFilter filter(pass);
 	if (inputs.stats != nullptr) {
 		++inputs.stats->passes;
 		++inputs.stats->wgpuCalls;
@@ -197,16 +202,16 @@ void ForwardPass::record(const ForwardPassInputs& inputs, PassContext& context) 
 		inputs.stats->wgpuCalls += 3;
 		inputs.stats->bindGroups += 3;
 	}
-	if (inputs.drawRecorder != nullptr)
-		inputs.drawRecorder->beginPass();
 	for (const ForwardDraw& draw : inputs.forwardDraws) {
 		const std::span<const Batch> batch(&draw.batch, 1);
 		if (inputs.drawRecorder != nullptr)
-			inputs.drawRecorder->drawBatches(pass, batch, draw.kind);
+			inputs.drawRecorder->drawBatches(batch, draw.kind, filter);
 	}
 	pass.End();
-	if (inputs.stats != nullptr)
+	if (inputs.stats != nullptr) {
 		++inputs.stats->wgpuCalls;
+		filter.commit(*inputs.stats);
+	}
 }
 
 void EdgeMaskPass::record(const EdgeMaskPassInputs& inputs, PassContext& context) {
@@ -217,19 +222,19 @@ void EdgeMaskPass::record(const EdgeMaskPassInputs& inputs, PassContext& context
 	colorAttachment.storeOp = wgpu::StoreOp::Store;
 	colorAttachment.clearValue = {0.0, 0.0, 0.0, 0.0};
 
-	const wgpu::PassTimestampWrites timestamp = context.timestampWrites();
 	wgpu::RenderPassDescriptor descriptor{};
 	descriptor.label = "edge mask";
 	descriptor.colorAttachmentCount = 1;
 	descriptor.colorAttachments = &colorAttachment;
-	if (timestamp.querySet)
-		descriptor.timestampWrites = &timestamp;
 
 	if (!inputs.pipeline || !inputs.bindGroup) {
 		if (inputs.stats != nullptr)
 			++inputs.stats->passes;
 		return;
 	}
+	const wgpu::PassTimestampWrites timestamp = context.timestampWrites();
+	if (timestamp.querySet)
+		descriptor.timestampWrites = &timestamp;
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
 	pass.SetPipeline(inputs.pipeline);
 	pass.SetBindGroup(0, inputs.bindGroup);
@@ -252,19 +257,19 @@ void EdgePass::record(const EdgePassInputs& inputs, PassContext& context) {
 	colorAttachment.loadOp = wgpu::LoadOp::Load;
 	colorAttachment.storeOp = wgpu::StoreOp::Store;
 
-	const wgpu::PassTimestampWrites timestamp = context.timestampWrites();
 	wgpu::RenderPassDescriptor descriptor{};
 	descriptor.label = "edges";
 	descriptor.colorAttachmentCount = 1;
 	descriptor.colorAttachments = &colorAttachment;
-	if (timestamp.querySet)
-		descriptor.timestampWrites = &timestamp;
 
 	if (!inputs.pipeline || !inputs.bindGroup) {
 		if (inputs.stats != nullptr)
 			++inputs.stats->passes;
 		return;
 	}
+	const wgpu::PassTimestampWrites timestamp = context.timestampWrites();
+	if (timestamp.querySet)
+		descriptor.timestampWrites = &timestamp;
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
 	pass.SetPipeline(inputs.pipeline);
 	pass.SetBindGroup(0, inputs.bindGroup);
@@ -288,19 +293,19 @@ void BloomDownPass::record(const BloomDownPassInputs& inputs, PassContext& conte
 	colorAttachment.storeOp = wgpu::StoreOp::Store;
 	colorAttachment.clearValue = {0.0, 0.0, 0.0, 0.0};
 
-	const wgpu::PassTimestampWrites timestamp = context.timestampWrites();
 	wgpu::RenderPassDescriptor descriptor{};
 	descriptor.label = "bloom down";
 	descriptor.colorAttachmentCount = 1;
 	descriptor.colorAttachments = &colorAttachment;
-	if (timestamp.querySet)
-		descriptor.timestampWrites = &timestamp;
 
 	if (!inputs.pipeline || !inputs.bindGroup) {
 		if (inputs.stats != nullptr)
 			++inputs.stats->passes;
 		return;
 	}
+	const wgpu::PassTimestampWrites timestamp = context.timestampWrites();
+	if (timestamp.querySet)
+		descriptor.timestampWrites = &timestamp;
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
 	pass.SetPipeline(inputs.pipeline);
 	pass.SetBindGroup(0, inputs.bindGroup);
@@ -323,19 +328,19 @@ void BloomUpPass::record(const BloomUpPassInputs& inputs, PassContext& context) 
 	colorAttachment.loadOp = wgpu::LoadOp::Load;
 	colorAttachment.storeOp = wgpu::StoreOp::Store;
 
-	const wgpu::PassTimestampWrites timestamp = context.timestampWrites();
 	wgpu::RenderPassDescriptor descriptor{};
 	descriptor.label = "bloom up";
 	descriptor.colorAttachmentCount = 1;
 	descriptor.colorAttachments = &colorAttachment;
-	if (timestamp.querySet)
-		descriptor.timestampWrites = &timestamp;
 
 	if (!inputs.pipeline || !inputs.bindGroup) {
 		if (inputs.stats != nullptr)
 			++inputs.stats->passes;
 		return;
 	}
+	const wgpu::PassTimestampWrites timestamp = context.timestampWrites();
+	if (timestamp.querySet)
+		descriptor.timestampWrites = &timestamp;
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
 	pass.SetPipeline(inputs.pipeline);
 	pass.SetBindGroup(0, inputs.bindGroup);

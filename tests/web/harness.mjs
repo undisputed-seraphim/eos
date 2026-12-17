@@ -16,11 +16,18 @@ export const chromeArgs = [
   '--enable-unsafe-swiftshader',
 ];
 
-export function launchChrome(chromium, executablePath) {
+export const benchChromeArgs = [
+  ...chromeArgs,
+  '--enable-webgpu-developer-features',
+  '--disable-gpu-vsync',
+  '--disable-frame-rate-limit',
+];
+
+export function launchChrome(chromium, executablePath, args = chromeArgs) {
   return chromium.launch({
     executablePath,
     headless: true,
-    args: chromeArgs,
+    args,
   });
 }
 

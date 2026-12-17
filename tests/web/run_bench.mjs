@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  benchChromeArgs,
   findChrome,
   launchChrome,
   missingPrerequisite,
@@ -19,6 +20,8 @@ function parseArgs() {
     warmup: '1',
     width: '64',
     height: '64',
+    allowSwiftShader: false,
+    requireFrameTime: false,
   };
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; ++i) {
@@ -30,6 +33,8 @@ function parseArgs() {
     else if (argv[i] === '--warmup') args.warmup = argv[++i];
     else if (argv[i] === '--width') args.width = argv[++i];
     else if (argv[i] === '--height') args.height = argv[++i];
+    else if (argv[i] === '--allow-swiftshader') args.allowSwiftShader = true;
+    else if (argv[i] === '--require-frame-time') args.requireFrameTime = true;
     else throw new Error(`unknown argument: ${argv[i]}`);
   }
   if (!args.app || !args.root) {
@@ -60,7 +65,7 @@ async function main() {
   const { child, port } = await startServer(args.root);
   let browser;
   try {
-    browser = await launchChrome(chromium, chrome);
+    browser = await launchChrome(chromium, chrome, benchChromeArgs);
     const page = await browser.newPage();
     const errors = watchErrors(page, 'bench');
     const relative = path.relative(args.root, args.app).split(path.sep).join('/');
@@ -70,7 +75,8 @@ async function main() {
       width: args.width,
       height: args.height,
     });
-    if (args.scene === 'characters') query.set('scene_characters', '1');
+    query.set('scene', args.scene);
+    if (args.allowSwiftShader) query.set('allow_swiftshader', '1');
     await page.goto(`http://127.0.0.1:${port}/${relative}?${query.toString()}`);
     await page.waitForFunction(() => window.eosBenchDone === true, null, { timeout: 300000 });
     const error = await page.evaluate(() => window.eosBenchError ?? null);
@@ -81,6 +87,39 @@ async function main() {
     const result = await page.evaluate(() => window.eosBenchResult ?? null);
     if (!result) {
       console.error('bench produced no result');
+      return 1;
+    }
+    const requiredKeys = [
+      'scene',
+      'width',
+      'height',
+      'warmupFrames',
+      'measuredFrames',
+      'timestampQuery',
+      'gpuMsPerPass',
+      'cpuMs',
+      'renderMs',
+      'frameTimeMs',
+      'stats',
+      'adapter',
+      'droppedFrames',
+    ];
+    for (const key of requiredKeys) {
+      if (!(key in result)) {
+        console.error(`bench result is missing required key: ${key}`);
+        return 1;
+      }
+    }
+    if (!result.stats || typeof result.stats.instances !== 'number' || result.stats.wgpuCalls <= 0) {
+      console.error('bench result has invalid stats');
+      return 1;
+    }
+    if (!result.cpuMs || !result.cpuMs.prepare || result.cpuMs.prepare.samples !== Number(args.frames)) {
+      console.error('bench result has invalid CPU summary');
+      return 1;
+    }
+    if (args.requireFrameTime && (!result.frameTimeMs || result.frameTimeMs.samples !== Number(args.frames))) {
+      console.error('bench result is missing frameTimeMs');
       return 1;
     }
     const json = JSON.stringify(result, null, 2) + '\n';

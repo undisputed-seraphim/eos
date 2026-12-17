@@ -47,19 +47,16 @@ struct PassContext {
 	[[nodiscard]] wgpu::TextureView view(FrameTextureHandle handle) const;
 	[[nodiscard]] wgpu::Texture texture(FrameTextureHandle handle) const;
 	[[nodiscard]] bool hasTimestamps() const noexcept { return static_cast<bool>(timestampQuerySet_); }
-	// Descriptor-ready timestamp writes for this pass. Multi-subpass passes
-	// (such as the four shadow cascades) write the begin and end slot on the
-	// first and last subpass respectively so each query is written once.
-	[[nodiscard]] wgpu::PassTimestampWrites
-	timestampWrites(bool writeBegin = true, bool writeEnd = true) const noexcept;
+	// Descriptor-ready timestamp writes for this pass. Calling this marks the
+	// pass's timing pair as consumed so unconsumed pairs are dropped.
+	[[nodiscard]] wgpu::PassTimestampWrites timestampWrites(bool writeBegin = true, bool writeEnd = true) noexcept;
 
 private:
 	friend class FrameGraph;
 	wgpu::QuerySet timestampQuerySet_;
 	uint32_t timestampBegin_ = wgpu::kQuerySetIndexUndefined;
 	uint32_t timestampEnd_ = wgpu::kQuerySetIndexUndefined;
-	uint32_t timestampSpare0_ = wgpu::kQuerySetIndexUndefined;
-	uint32_t timestampSpare1_ = wgpu::kQuerySetIndexUndefined;
+	bool timestampConsumed_ = false;
 };
 
 class PassBuilder {

@@ -62,6 +62,8 @@ struct FullscreenPassBindings {
 // bind-group cache. Renderer post passes are thin instances of this helper.
 class FullscreenPass {
 public:
+	static constexpr size_t kMaxCachedBindGroupsPerGroup = 16;
+
 	FullscreenPass() = default;
 	~FullscreenPass() = default;
 	FullscreenPass(const FullscreenPass&) = delete;

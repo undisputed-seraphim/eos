@@ -62,12 +62,13 @@ wgpu::TextureView PassContext::view(FrameTextureHandle handle) const { return gr
 
 wgpu::Texture PassContext::texture(FrameTextureHandle handle) const { return graph.texture(handle); }
 
-wgpu::PassTimestampWrites PassContext::timestampWrites(bool writeBegin, bool writeEnd) const noexcept {
+wgpu::PassTimestampWrites PassContext::timestampWrites(bool writeBegin, bool writeEnd) noexcept {
 	wgpu::PassTimestampWrites writes{};
 	if (timestampQuerySet_ && (writeBegin || writeEnd)) {
 		writes.querySet = timestampQuerySet_;
-		writes.beginningOfPassWriteIndex = writeBegin ? timestampBegin_ : timestampSpare0_;
-		writes.endOfPassWriteIndex = writeEnd ? timestampEnd_ : timestampSpare1_;
+		writes.beginningOfPassWriteIndex = writeBegin ? timestampBegin_ : wgpu::kQuerySetIndexUndefined;
+		writes.endOfPassWriteIndex = writeEnd ? timestampEnd_ : wgpu::kQuerySetIndexUndefined;
+		timestampConsumed_ = true;
 	}
 	return writes;
 }
@@ -240,19 +241,19 @@ void FrameGraph::execute(wgpu::CommandEncoder& encoder) {
 		context.timestampQuerySet_ = {};
 		context.timestampBegin_ = wgpu::kQuerySetIndexUndefined;
 		context.timestampEnd_ = wgpu::kQuerySetIndexUndefined;
-		context.timestampSpare0_ = wgpu::kQuerySetIndexUndefined;
-		context.timestampSpare1_ = wgpu::kQuerySetIndexUndefined;
+		context.timestampConsumed_ = false;
+		uint32_t begin = UINT32_MAX;
 		if (timestamps_ != nullptr) {
-			const uint32_t begin = timestamps_->beginPass(passes_[index].name);
+			begin = timestamps_->beginPass(passes_[index].name);
 			if (begin != UINT32_MAX) {
 				context.timestampQuerySet_ = timestamps_->querySet();
 				context.timestampBegin_ = begin;
 				context.timestampEnd_ = begin + 1;
-				context.timestampSpare0_ = timestamps_->spareQueryIndex(0);
-				context.timestampSpare1_ = timestamps_->spareQueryIndex(1);
 			}
 		}
 		passes_[index].execute(context);
+		if (timestamps_ != nullptr && begin != UINT32_MAX && !context.timestampConsumed_)
+			timestamps_->dropLastPass();
 	}
 	if (timestamps_ != nullptr)
 		timestamps_->recordResolve(encoder);

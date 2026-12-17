@@ -1122,5 +1122,24 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
       TIMEOUT 240
       ENVIRONMENT "${_eos_web_test_env}"
       SKIP_RETURN_CODE 77)
+
+    add_test(NAME bench_scale_web_smoke
+      COMMAND ${EOS_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/web/run_bench.mjs"
+        --app "${EOS_WASM_BUILD_DIR}/samples/03_bench/eos_bench_web.html"
+        --root "${EOS_WASM_BUILD_DIR}/samples/03_bench"
+        --scene scale
+        --frames 10
+        --warmup 1
+        --width 64
+        --height 64
+        --allow-swiftshader
+        --require-frame-time
+        --out "${CMAKE_BINARY_DIR}/tests/bench_scale_web_smoke.json")
+    set_tests_properties(bench_scale_web_smoke PROPERTIES
+      LABELS "web"
+      TIMEOUT 240
+      ENVIRONMENT "${_eos_web_test_env}"
+      SKIP_RETURN_CODE 77)
   endif()
 endif()

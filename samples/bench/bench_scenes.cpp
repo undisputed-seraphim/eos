@@ -143,8 +143,8 @@ eos::Result<BenchScene> buildCharactersScene(eos::render::Renderer& renderer, st
 		if (!instance)
 			return eos::makeError(instance.error().message, instance.error().code);
 		eos::world::Entity root = instance->root;
-		if (!root)
-			root = *instance->entities.begin();
+		if (!root && !instance->entities.empty())
+			root = instance->entities.front();
 		if (root) {
 			const eos::math::Mat4f local = result.scene->transforms().local(root);
 			result.scene->transforms().setLocal(

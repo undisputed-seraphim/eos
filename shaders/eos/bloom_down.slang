@@ -61,25 +61,6 @@ float4 fsMain(VSOut input) : SV_Target {
     const float2 uv = input.uv;
     const float2 t = bloomParams.texel.xy;
 
-    if (bloomParams.settings.w >= 0.5) {
-        // Level 0: group the source into four 2x2 boxes (linear filtering
-        // averages each 2x2 texel block in one sample) and Karis-average the
-        // boxes so tiny very bright specular/emissive texels cannot dominate
-        // the first downsample.
-        const float2 halfTexel = t * 0.5;
-        const float3 box0 = sampleSource(uv + float2(-halfTexel.x, -halfTexel.y));
-        const float3 box1 = sampleSource(uv + float2(halfTexel.x, -halfTexel.y));
-        const float3 box2 = sampleSource(uv + float2(-halfTexel.x, halfTexel.y));
-        const float3 box3 = sampleSource(uv + float2(halfTexel.x, halfTexel.y));
-        const float w0 = karisWeight(box0);
-        const float w1 = karisWeight(box1);
-        const float w2 = karisWeight(box2);
-        const float w3 = karisWeight(box3);
-        const float total = max(w0 + w1 + w2 + w3, 1.0e-5);
-        const float3 color = (box0 * w0 + box1 * w1 + box2 * w2 + box3 * w3) / total;
-        return float4(color, 0.0);
-    }
-
     const float3 a = sampleSource(uv + t * float2(-2.0, -2.0));
     const float3 b = sampleSource(uv + t * float2(0.0, -2.0));
     const float3 c = sampleSource(uv + t * float2(2.0, -2.0));
@@ -93,6 +74,25 @@ float4 fsMain(VSOut input) : SV_Target {
     const float3 k = sampleSource(uv + t * float2(1.0, -1.0));
     const float3 l = sampleSource(uv + t * float2(-1.0, 1.0));
     const float3 m = sampleSource(uv + t * float2(1.0, 1.0));
+
+    if (bloomParams.settings.w >= 0.5) {
+        // Level 0: Jimenez 13-tap downsample with Karis-weighted overlapping
+        // 2x2 box groups so tiny very bright specular/emissive texels cannot
+        // dominate the first downsample.
+        const float3 center = (j + k + l + m) * 0.25;
+        const float3 boxA = (a + b + d + e) * 0.25;
+        const float3 boxB = (b + c + e + f) * 0.25;
+        const float3 boxC = (d + e + g + h) * 0.25;
+        const float3 boxD = (e + f + h + i) * 0.25;
+        const float wCenter = 0.5 * karisWeight(center);
+        const float wA = 0.125 * karisWeight(boxA);
+        const float wB = 0.125 * karisWeight(boxB);
+        const float wC = 0.125 * karisWeight(boxC);
+        const float wD = 0.125 * karisWeight(boxD);
+        const float total = max(wCenter + wA + wB + wC + wD, 1.0e-5);
+        const float3 color = (center * wCenter + boxA * wA + boxB * wB + boxC * wC + boxD * wD) / total;
+        return float4(color, 0.0);
+    }
 
     float3 color = e * 0.125;
     color += (a + c + g + i) * 0.03125;

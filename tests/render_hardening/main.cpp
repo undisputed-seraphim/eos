@@ -1,11 +1,18 @@
+#include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include <boost/json.hpp>
 
 #include "eos/assets/gltf.h"
 #include "eos/builtin_materials/materials.h"
 #include "eos/core/log.h"
+#include "eos/gpu/callback.h"
+#include "eos/render/frame_data.h"
+#include "eos/render/fullscreen_pass.h"
 #include "eos/render/renderer.h"
 #include "eos/world/scene.h"
 #include "gltf_scene.h"
@@ -86,7 +93,7 @@ bool testRedundantStateFilter(eos::samples::HeadlessHarness& harness) {
 	const eos::gpu::FrameStats& stats = renderer.stats();
 	if (stats.forwardDraws != 2 || stats.pipelineBinds != 2 || stats.skippedPipelineBinds < 1 ||
 		stats.skippedBindGroups < 1 || stats.skippedStencilReferences < 1 || stats.skippedVertexStreams < 1 ||
-		stats.skippedIndexBindings < 1 || stats.bindGroups != 18) {
+		stats.skippedIndexBindings < 1 || stats.bindGroups != 6) {
 		std::fprintf(
 			stderr,
 			"state filter counters mismatch: forwardDraws=%u pipelineBinds=%u bindGroups=%u "
@@ -181,12 +188,18 @@ bool testEdgeReadinessKeyedOnGroups(eos::samples::HeadlessHarness& harness) {
 	eos::render::Renderer& renderer = harness.renderer();
 	eos::world::Scene scene;
 	eos::render::View view;
+	view.outputTransform = 0;
+	eos::render::View bloomView = view;
+	bloomView.bloom.enabled = true;
 	if (auto result = harness.prepare(scene); !result) {
 		std::fprintf(stderr, "edge readiness prepare failed: %s\n", result.error().message.c_str());
 		return false;
 	}
-	if (!waitReady(harness, view, "edge readiness base"))
+	if (!waitReady(harness, bloomView, "edge readiness base"))
 		return false;
+	const eos::render::PipelineRef edgeMaskBefore = renderer.preparedPostPipeline(FullscreenPassId::EdgeMask);
+	const eos::render::PipelineRef bloomDownBefore = renderer.preparedPostPipeline(FullscreenPassId::BloomDown);
+	const eos::render::PipelineRef bloomUpBefore = renderer.preparedPostPipeline(FullscreenPassId::BloomUp);
 
 	// Reload the edge pack to invalidate only edge pipelines; with no enabled
 	// edge group the renderer must not require them for readiness.
@@ -220,6 +233,12 @@ bool testEdgeReadinessKeyedOnGroups(eos::samples::HeadlessHarness& harness) {
 	}
 	if (!waitReady(harness, view, "edge reload"))
 		return false;
+	if (renderer.preparedPostPipeline(FullscreenPassId::EdgeMask) != edgeMaskBefore ||
+		renderer.preparedPostPipeline(FullscreenPassId::BloomDown) != bloomDownBefore ||
+		renderer.preparedPostPipeline(FullscreenPassId::BloomUp) != bloomUpBefore) {
+		std::fprintf(stderr, "edge reload invalidated sibling post pipelines\n");
+		return false;
+	}
 	if (auto result = renderer.destroyEdgeGroup(*group); !result) {
 		std::fprintf(stderr, "edge group destroy failed: %s\n", result.error().message.c_str());
 		return false;
@@ -294,6 +313,259 @@ bool testSampleSceneMoveAssignment(eos::samples::HeadlessHarness& harness) {
 	return checkDeviceErrors(harness, "scene move");
 }
 
+bool testBindGroupCacheBounded(eos::samples::HeadlessHarness& harness) {
+	eos::render::Renderer& renderer = harness.renderer();
+	const eos::samples::MeshData cube = eos::samples::makeCubeMesh();
+	auto mesh = eos::samples::addSampleMesh(renderer, cube);
+	if (!mesh) {
+		std::fprintf(stderr, "bounded cache mesh failed: %s\n", mesh.error().message.c_str());
+		return false;
+	}
+	const uint8_t flat[4] = {255, 255, 255, 255};
+	const eos::render::TextureLevelView level{flat, 1, 1};
+	const eos::render::MaterialTexture texture{
+		"albedoTex", std::span<const eos::render::TextureLevelView>(&level, 1), true};
+	eos::render::MaterialDesc desc;
+	desc.definition = "lit_pbcel";
+	desc.baseColor = {1.0f, 0.6f, 0.45f, 1.0f};
+	desc.textures = std::span<const eos::render::MaterialTexture>(&texture, 1);
+	auto material = renderer.addMaterial(desc);
+	if (!material) {
+		std::fprintf(stderr, "bounded cache material failed: %s\n", material.error().message.c_str());
+		return false;
+	}
+	eos::world::Scene scene;
+	scene.camera.position = {0.0f, 0.0f, 5.0f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.lights.keyLight().illuminance = 100000.0f;
+	const eos::world::Entity entity = scene.create();
+	scene.renderables().add(entity, {.mesh = *mesh, .material = *material});
+	eos::render::View view;
+	view.outputTransform = 0;
+	view.shadows = false;
+	view.bloom.enabled = true;
+	view.bloom.threshold = 0.0f;
+	if (auto result = harness.prepare(scene); !result) {
+		std::fprintf(stderr, "bounded cache prepare failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (!waitReady(harness, view, "bounded cache"))
+		return false;
+	for (uint32_t iteration = 0; iteration < 50; ++iteration) {
+		const uint32_t width = 64 + (iteration % 7) * 8;
+		const uint32_t height = 64 + (iteration % 5) * 8;
+		if (auto result =
+				renderer.render(scene, view, harness.targetView(), wgpu::TextureFormat::RGBA8Unorm, width, height);
+			!result) {
+			std::fprintf(stderr, "bounded cache render failed: %s\n", result.error().message.c_str());
+			return false;
+		}
+		const size_t cap = eos::render::FullscreenPass::kMaxCachedBindGroupsPerGroup;
+		if (renderer.postBindGroupCacheSize(FullscreenPassId::BloomDown, 0) > cap ||
+			renderer.postBindGroupCacheSize(FullscreenPassId::BloomUp, 0) > cap ||
+			renderer.postBindGroupCacheSize(FullscreenPassId::Output, 0) > cap ||
+			renderer.postBindGroupCacheSize(FullscreenPassId::Output, 1) > cap) {
+			std::fprintf(stderr, "post bind-group cache exceeded cap at iteration %u\n", iteration);
+			return false;
+		}
+	}
+	return checkDeviceErrors(harness, "bounded cache");
+}
+
+bool testBloomLevel0Support(eos::samples::HeadlessHarness& harness) {
+	const wgpu::Device& device = harness.context().device();
+	const wgpu::Queue& queue = harness.context().queue();
+	constexpr uint32_t kSourceSize = 16;
+	constexpr uint32_t kTargetSize = 8;
+
+	std::vector<uint8_t> sourcePixels(static_cast<size_t>(kSourceSize) * kSourceSize * 4, 0);
+	const size_t hot = (static_cast<size_t>(8) * kSourceSize + 8) * 4;
+	sourcePixels[hot + 0] = 255;
+	sourcePixels[hot + 1] = 255;
+	sourcePixels[hot + 2] = 255;
+	sourcePixels[hot + 3] = 255;
+
+	wgpu::TextureDescriptor sourceDescriptor{};
+	sourceDescriptor.label = "bloom support source";
+	sourceDescriptor.size = {kSourceSize, kSourceSize, 1};
+	sourceDescriptor.format = wgpu::TextureFormat::RGBA8Unorm;
+	sourceDescriptor.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst;
+	wgpu::Texture source = device.CreateTexture(&sourceDescriptor);
+	if (!source) {
+		std::fprintf(stderr, "bloom support: source texture creation failed\n");
+		return false;
+	}
+	wgpu::TexelCopyTextureInfo sourceDst{};
+	sourceDst.texture = source;
+	sourceDst.mipLevel = 0;
+	sourceDst.origin = {0, 0, 0};
+	sourceDst.aspect = wgpu::TextureAspect::All;
+	wgpu::TexelCopyBufferLayout sourceLayout{};
+	sourceLayout.offset = 0;
+	sourceLayout.bytesPerRow = kSourceSize * 4;
+	sourceLayout.rowsPerImage = kSourceSize;
+	wgpu::Extent3D sourceExtent{kSourceSize, kSourceSize, 1};
+	queue.WriteTexture(&sourceDst, sourcePixels.data(), sourcePixels.size(), &sourceLayout, &sourceExtent);
+
+	wgpu::TextureDescriptor targetDescriptor{};
+	targetDescriptor.label = "bloom support target";
+	targetDescriptor.size = {kTargetSize, kTargetSize, 1};
+	targetDescriptor.format = wgpu::TextureFormat::RGBA16Float;
+	targetDescriptor.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc;
+	wgpu::Texture target = device.CreateTexture(&targetDescriptor);
+	if (!target) {
+		std::fprintf(stderr, "bloom support: target texture creation failed\n");
+		return false;
+	}
+	wgpu::TextureView sourceView = source.CreateView();
+	wgpu::TextureView targetView = target.CreateView();
+
+	eos::render::BloomParams params{};
+	params.settings = {0.0f, 0.0f, 1.0f, 1.0f};
+	params.texel = {1.0f / kSourceSize, 1.0f / kSourceSize, 0.0f, 0.0f};
+	wgpu::BufferDescriptor paramsDescriptor{};
+	paramsDescriptor.label = "bloom support params";
+	paramsDescriptor.size = sizeof(params);
+	paramsDescriptor.usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst;
+	wgpu::Buffer paramsBuffer = device.CreateBuffer(&paramsDescriptor);
+	queue.WriteBuffer(paramsBuffer, 0, &params, sizeof(params));
+
+	wgpu::SamplerDescriptor samplerDescriptor{};
+	samplerDescriptor.label = "bloom support sampler";
+	samplerDescriptor.addressModeU = wgpu::AddressMode::ClampToEdge;
+	samplerDescriptor.addressModeV = wgpu::AddressMode::ClampToEdge;
+	samplerDescriptor.addressModeW = wgpu::AddressMode::ClampToEdge;
+	samplerDescriptor.magFilter = wgpu::FilterMode::Linear;
+	samplerDescriptor.minFilter = wgpu::FilterMode::Linear;
+	wgpu::Sampler sampler = device.CreateSampler(&samplerDescriptor);
+
+	eos::render::FullscreenPass pass;
+	eos::render::FullscreenPassConfig config;
+	config.label = "bloom support";
+	config.owner = eos::render::PipelineOwner::BloomDown;
+	config.renderPass = eos::render::RenderPassType::Bloom;
+	config.materialName = "lit_bloom_down";
+	config.groupCount = 1;
+	config.groups[0].bindingCount = 3;
+	config.groups[0].bindings[0] = {
+		0, eos::render::FullscreenBindingKind::UniformBuffer, 0, sizeof(eos::render::BloomParams)};
+	config.groups[0].bindings[1] = {1, eos::render::FullscreenBindingKind::Texture, 0, 0};
+	config.groups[0].bindings[2] = {2, eos::render::FullscreenBindingKind::Sampler, 0, 0};
+	if (auto result = pass.initialize(device, eos::builtin::materialAssets().bloomDownJson, std::move(config));
+		!result) {
+		std::fprintf(stderr, "bloom support pass init failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	eos::render::PipelineRegistry registry;
+	eos::gpu::PipelineCache pipelines;
+	auto ref = pass.requestPipeline(device, registry, pipelines, wgpu::TextureFormat::RGBA16Float);
+	if (!ref) {
+		std::fprintf(stderr, "bloom support pipeline request failed: %s\n", ref.error().message.c_str());
+		return false;
+	}
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (!pipelines.get(ref->pipelineId) && !pipelines.failed(ref->pipelineId) &&
+		   std::chrono::steady_clock::now() < deadline) {
+		harness.context().poll();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	wgpu::RenderPipeline pipeline = pipelines.get(ref->pipelineId);
+	if (!pipeline) {
+		std::fprintf(stderr, "bloom support pipeline did not become ready\n");
+		return false;
+	}
+
+	eos::render::FullscreenPassBindings bindings;
+	bindings.buffers[0] = paramsBuffer;
+	bindings.views[0] = sourceView;
+	bindings.sampler = sampler;
+	auto group = pass.ensureBindGroup(device, 0, bindings);
+	if (!group) {
+		std::fprintf(stderr, "bloom support bind group failed: %s\n", group.error().message.c_str());
+		return false;
+	}
+
+	wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+	wgpu::RenderPassColorAttachment attachment{};
+	attachment.view = targetView;
+	attachment.loadOp = wgpu::LoadOp::Clear;
+	attachment.storeOp = wgpu::StoreOp::Store;
+	attachment.clearValue = {0.0, 0.0, 0.0, 0.0};
+	wgpu::RenderPassDescriptor renderPass{};
+	renderPass.label = "bloom support pass";
+	renderPass.colorAttachmentCount = 1;
+	renderPass.colorAttachments = &attachment;
+	{
+		wgpu::RenderPassEncoder encoderPass = encoder.BeginRenderPass(&renderPass);
+		encoderPass.SetPipeline(pipeline);
+		encoderPass.SetBindGroup(0, *group);
+		encoderPass.Draw(3);
+		encoderPass.End();
+	}
+
+	constexpr uint32_t kRowBytes = 256;
+	wgpu::BufferDescriptor readDescriptor{};
+	readDescriptor.label = "bloom support readback";
+	readDescriptor.size = static_cast<uint64_t>(kRowBytes) * kTargetSize;
+	readDescriptor.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead;
+	wgpu::Buffer readback = device.CreateBuffer(&readDescriptor);
+	wgpu::TexelCopyTextureInfo copySource{};
+	copySource.texture = target;
+	copySource.mipLevel = 0;
+	copySource.origin = {0, 0, 0};
+	copySource.aspect = wgpu::TextureAspect::All;
+	wgpu::TexelCopyBufferInfo copyDst{};
+	copyDst.buffer = readback;
+	copyDst.layout.offset = 0;
+	copyDst.layout.bytesPerRow = kRowBytes;
+	copyDst.layout.rowsPerImage = kTargetSize;
+	wgpu::Extent3D copyExtent{kTargetSize, kTargetSize, 1};
+	encoder.CopyTextureToBuffer(&copySource, &copyDst, &copyExtent);
+	wgpu::CommandBuffer commands = encoder.Finish();
+	queue.Submit(1, &commands);
+
+	bool mapped = false;
+	readback.MapAsync(
+		wgpu::MapMode::Read,
+		0,
+		readDescriptor.size,
+		eos::gpu::callbackMode(),
+		[&mapped](wgpu::MapAsyncStatus status, wgpu::StringView) { mapped = status == wgpu::MapAsyncStatus::Success; });
+	const auto mapDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (!mapped && std::chrono::steady_clock::now() < mapDeadline) {
+		harness.context().poll();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	if (!mapped) {
+		std::fprintf(stderr, "bloom support readback map failed\n");
+		return false;
+	}
+	const auto* mappedBytes = static_cast<const uint8_t*>(readback.GetConstMappedRange(0, readDescriptor.size));
+	uint32_t nonzeroPixels = 0;
+	if (mappedBytes != nullptr) {
+		for (uint32_t y = 0; y < kTargetSize; ++y) {
+			for (uint32_t x = 0; x < kTargetSize; ++x) {
+				const size_t offset = static_cast<size_t>(y) * kRowBytes + static_cast<size_t>(x) * 8;
+				uint16_t red = 0;
+				uint16_t green = 0;
+				uint16_t blue = 0;
+				std::memcpy(&red, mappedBytes + offset, sizeof(red));
+				std::memcpy(&green, mappedBytes + offset + 2, sizeof(green));
+				std::memcpy(&blue, mappedBytes + offset + 4, sizeof(blue));
+				if (red != 0 || green != 0 || blue != 0)
+					++nonzeroPixels;
+			}
+		}
+		readback.Unmap();
+	}
+	if (nonzeroPixels <= 4) {
+		std::fprintf(
+			stderr, "bloom level-0 support collapsed to %u destination pixels (expected more than 4)\n", nonzeroPixels);
+		return false;
+	}
+	return checkDeviceErrors(harness, "bloom support");
+}
+
 } // namespace
 
 int main() {
@@ -307,6 +579,10 @@ int main() {
 		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
+	if (harness.renderer().gpuTimingsEnabled()) {
+		std::fprintf(stderr, "GPU timings were enabled by default\n");
+		return 1;
+	}
 	if (!testRedundantStateFilter(harness))
 		return 1;
 	if (!testTwoViewFullscreenCache(harness))
@@ -314,6 +590,10 @@ int main() {
 	if (!testEdgeReadinessKeyedOnGroups(harness))
 		return 1;
 	if (!testSampleSceneMoveAssignment(harness))
+		return 1;
+	if (!testBindGroupCacheBounded(harness))
+		return 1;
+	if (!testBloomLevel0Support(harness))
 		return 1;
 	std::printf("render hardening checks passed\n");
 	return 0;

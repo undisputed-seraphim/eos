@@ -34,7 +34,9 @@ public:
 	static constexpr uint32_t kInvalidSlot = UINT32_MAX;
 
 	void configure(uint32_t maxPasses, bool enabled) noexcept;
+	void setEnabled(bool enabled) noexcept { enabled_ = enabled; }
 	[[nodiscard]] bool enabled() const noexcept { return enabled_; }
+	[[nodiscard]] uint64_t droppedFrames() const noexcept { return droppedFrames_; }
 	[[nodiscard]] uint32_t maxPasses() const noexcept { return maxPasses_; }
 
 	// Reserves a free slot for `frame`. Returns false when disabled or all
@@ -44,6 +46,9 @@ public:
 	// returns the begin query index, or UINT32_MAX when timestamps are
 	// unavailable or the pass cap is reached.
 	[[nodiscard]] uint32_t beginPass(std::string_view name);
+	// Removes the most recently allocated pass when its pass did not consume
+	// timestamps (for example a pass that returned before BeginRenderPass).
+	void dropLastPass() noexcept;
 	// Finishes the active frame and returns its slot index, or kInvalidSlot if
 	// no frame is active or it recorded no passes.
 	[[nodiscard]] uint32_t finishFrame() noexcept;
@@ -55,7 +60,8 @@ public:
 
 	[[nodiscard]] uint32_t activeSlot() const noexcept { return activeSlot_; }
 	[[nodiscard]] bool slotInUse(uint32_t slot) const noexcept;
-	[[nodiscard]] const std::optional<FrameTiming>& results() const noexcept { return latest_; }
+	// Drains completed frames in ascending frame order.
+	[[nodiscard]] std::vector<FrameTiming> takeResults();
 
 	void reset() noexcept;
 
@@ -73,8 +79,9 @@ private:
 	uint32_t activeSlot_ = kInvalidSlot;
 	uint64_t activeFrame_ = 0;
 	uint32_t activePasses_ = 0;
+	uint64_t droppedFrames_ = 0;
 	std::vector<std::string> activeNames_;
-	std::optional<FrameTiming> latest_;
+	std::vector<FrameTiming> completed_;
 };
 
 // WebGPU timestamp queries with a three-frame readback ring. Timestamps are
@@ -102,17 +109,16 @@ public:
 	// Starts timing one frame-graph pass. Returns the begin query index or
 	// UINT32_MAX when this frame is not being timed or the pass cap is hit.
 	[[nodiscard]] uint32_t beginPass(std::string_view name);
+	void dropLastPass() noexcept;
 	[[nodiscard]] const wgpu::QuerySet& querySet() const noexcept;
-	// Two extra query indices used to give a multi-subpass pass valid
-	// beginning/end pairs when only one side of the span is on a descriptor.
-	[[nodiscard]] uint32_t spareQueryIndex(uint32_t index) const noexcept;
+	[[nodiscard]] uint64_t droppedFrames() const noexcept;
 
 	// Records ResolveQuerySet and the copy into the active slot's readback
 	// buffer. Call after all pass callbacks and before encoder.Finish().
 	void recordResolve(wgpu::CommandEncoder& encoder);
 	// Issues MapAsync for the frame just submitted.
 	void afterSubmit(const wgpu::Queue& queue);
-	[[nodiscard]] const std::optional<FrameTiming>& results() const noexcept;
+	[[nodiscard]] std::vector<FrameTiming> takeResults();
 
 	void release() noexcept;
 

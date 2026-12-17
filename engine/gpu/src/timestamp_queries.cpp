@@ -1,5 +1,6 @@
 #include "eos/gpu/timestamp_queries.h"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <utility>
@@ -19,8 +20,9 @@ void TimestampRing::reset() noexcept {
 	activeSlot_ = kInvalidSlot;
 	activeFrame_ = 0;
 	activePasses_ = 0;
+	droppedFrames_ = 0;
 	activeNames_.clear();
-	latest_.reset();
+	completed_.clear();
 }
 
 bool TimestampRing::beginFrame(uint64_t frame) noexcept {
@@ -35,8 +37,10 @@ bool TimestampRing::beginFrame(uint64_t frame) noexcept {
 			break;
 		}
 	}
-	if (slot == kInvalidSlot)
+	if (slot == kInvalidSlot) {
+		++droppedFrames_;
 		return false;
+	}
 	Slot& entry = slots_[slot];
 	entry.frame = frame;
 	entry.inUse = true;
@@ -56,6 +60,13 @@ uint32_t TimestampRing::beginPass(std::string_view name) {
 	const uint32_t queryIndex = activePasses_ * 2;
 	++activePasses_;
 	return queryIndex;
+}
+
+void TimestampRing::dropLastPass() noexcept {
+	if (activeSlot_ == kInvalidSlot || activePasses_ == 0)
+		return;
+	--activePasses_;
+	activeNames_.pop_back();
 }
 
 uint32_t TimestampRing::finishFrame() noexcept {
@@ -91,19 +102,40 @@ void TimestampRing::completeFrame(uint32_t slot, uint64_t frame, std::span<const
 	}
 	FrameTiming timing;
 	timing.frame = frame;
-	timing.passes.reserve(entry.passCount);
+	timing.passes.reserve(entry.passCount + 1);
 	for (uint32_t index = 0; index < entry.passCount; ++index) {
 		const uint64_t begin = timestamps[static_cast<size_t>(index) * 2];
 		const uint64_t end = timestamps[static_cast<size_t>(index) * 2 + 1];
 		const double milliseconds = end >= begin ? static_cast<double>(end - begin) * 1.0e-6 : 0.0;
-		timing.passes.push_back({entry.passNames[index], milliseconds});
+		const std::string& name = entry.passNames[index];
+		const auto existing = std::find_if(
+			timing.passes.begin(), timing.passes.end(), [&](const PassTiming& pass) { return pass.name == name; });
+		if (existing != timing.passes.end())
+			existing->milliseconds += milliseconds;
+		else
+			timing.passes.push_back({name, milliseconds});
 	}
-	if (!latest_ || timing.frame > latest_->frame)
-		latest_ = std::move(timing);
+	// Whole-frame span from the first pass begin to the last pass end.
+	const uint64_t frameBegin = timestamps[0];
+	const uint64_t frameEnd = timestamps[static_cast<size_t>(entry.passCount) * 2 - 1];
+	const double frameMs = frameEnd >= frameBegin ? static_cast<double>(frameEnd - frameBegin) * 1.0e-6 : 0.0;
+	timing.passes.push_back({"frame", frameMs});
+	const auto insertAt =
+		std::lower_bound(completed_.begin(), completed_.end(), frame, [](const FrameTiming& value, uint64_t key) {
+			return value.frame < key;
+		});
+	if (insertAt == completed_.end() || insertAt->frame != frame)
+		completed_.insert(insertAt, std::move(timing));
 	entry.inUse = false;
 	entry.frame = 0;
 	entry.passCount = 0;
 	entry.passNames.clear();
+}
+
+std::vector<FrameTiming> TimestampRing::takeResults() {
+	std::vector<FrameTiming> results = std::move(completed_);
+	completed_.clear();
+	return results;
 }
 
 void TimestampRing::abortFrame(uint32_t slot, uint64_t frame) noexcept {
@@ -150,7 +182,7 @@ Result<void> TimestampQueries::initialize(wgpu::Device device, bool supported, u
 	wgpu::QuerySetDescriptor querySetDescriptor{};
 	querySetDescriptor.label = "frame timestamps";
 	querySetDescriptor.type = wgpu::QueryType::Timestamp;
-	querySetDescriptor.count = impl->maxPasses * 2 + 2;
+	querySetDescriptor.count = impl->maxPasses * 2;
 	impl->querySet = device.CreateQuerySet(&querySetDescriptor);
 	if (!impl->querySet)
 		return makeError("failed to create timestamp query set", "eos.gpu.timestamp");
@@ -196,10 +228,10 @@ void TimestampQueries::release() noexcept {
 void TimestampQueries::setEnabled(bool enabled) noexcept {
 	if (!impl_ || !impl_->querySet) {
 		if (impl_)
-			impl_->ring.configure(impl_->maxPasses, false);
+			impl_->ring.setEnabled(false);
 		return;
 	}
-	impl_->ring.configure(impl_->maxPasses, enabled);
+	impl_->ring.setEnabled(enabled);
 }
 
 bool TimestampQueries::enabled() const noexcept { return impl_ && impl_->ring.enabled(); }
@@ -230,16 +262,19 @@ uint32_t TimestampQueries::beginPass(std::string_view name) {
 	return index;
 }
 
+void TimestampQueries::dropLastPass() noexcept {
+	if (!impl_ || !impl_->frameActive || impl_->passCount == 0)
+		return;
+	impl_->ring.dropLastPass();
+	--impl_->passCount;
+}
+
 const wgpu::QuerySet& TimestampQueries::querySet() const noexcept {
 	static wgpu::QuerySet empty;
 	return impl_ ? impl_->querySet : empty;
 }
 
-uint32_t TimestampQueries::spareQueryIndex(uint32_t index) const noexcept {
-	if (!impl_)
-		return wgpu::kQuerySetIndexUndefined;
-	return impl_->maxPasses * 2 + (index % 2);
-}
+uint64_t TimestampQueries::droppedFrames() const noexcept { return impl_ ? impl_->ring.droppedFrames() : 0; }
 
 void TimestampQueries::recordResolve(wgpu::CommandEncoder& encoder) {
 	if (!impl_ || !impl_->frameActive)
@@ -296,9 +331,8 @@ void TimestampQueries::afterSubmit(const wgpu::Queue& queue) {
 		});
 }
 
-const std::optional<FrameTiming>& TimestampQueries::results() const noexcept {
-	static const std::optional<FrameTiming> empty;
-	return impl_ ? impl_->ring.results() : empty;
+std::vector<FrameTiming> TimestampQueries::takeResults() {
+	return impl_ ? impl_->ring.takeResults() : std::vector<FrameTiming>{};
 }
 
 } // namespace eos::gpu

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
@@ -9,6 +10,7 @@
 #include "bench_report.h"
 #include "bench_scenes.h"
 #include "eos/core/log.h"
+#include "eos/gpu/callback.h"
 #include "eos/gpu/context.h"
 #include "eos/render/renderer.h"
 
@@ -20,6 +22,14 @@ EM_JS(int, eos_param_int, (const char* name, int fallback), {
   if (value === null) return fallback;
   const parsed = parseInt(value, 10);
   return Number.isFinite(parsed) ? parsed : fallback;
+});
+
+EM_JS(int, eos_scene_is_characters, (), {
+  return new URLSearchParams(location.search).get('scene') === 'characters' ? 1 : 0;
+});
+
+EM_JS(int, eos_param_flag, (const char* name), {
+  return new URLSearchParams(location.search).get(UTF8ToString(name)) === '1' ? 1 : 0;
 });
 
 EM_JS(void, eos_publish_bench, (const char* data), {
@@ -56,10 +66,8 @@ public:
 	}
 
 	void start() {
-		options_.scene = "characters";
-		const bool characters = eos_param_int("scene_characters", 0) != 0;
-		if (!characters)
-			options_.scene = "scale";
+		options_.scene = eos_scene_is_characters() != 0 ? "characters" : "scale";
+		options_.allowSwiftShader = eos_param_flag("allow_swiftshader") != 0;
 		options_.width = static_cast<uint32_t>(std::max(1, eos_param_int("width", 1920)));
 		options_.height = static_cast<uint32_t>(std::max(1, eos_param_int("height", 1080)));
 		options_.warmup = static_cast<uint32_t>(std::max(0, eos_param_int("warmup", 120)));
@@ -68,6 +76,7 @@ public:
 		eos::log::initFromEnvironment();
 		instance_ = eos::gpu::Context::createInstance("eos-bench-web");
 		context_.begin(instance_);
+		emscripten_set_main_loop_timing(EM_TIMING_SETTIMEOUT, 0);
 		emscripten_set_main_loop_arg(
 			[](void* userdata) { static_cast<BenchWebApp*>(userdata)->iterate(); }, this, 0, true);
 	}
@@ -79,7 +88,16 @@ private:
 		uint32_t height = 1080;
 		uint32_t warmup = 120;
 		uint32_t frames = 600;
+		bool allowSwiftShader = false;
 	};
+
+	static bool isSwiftShader(const std::string& text) {
+		std::string lower = text;
+		std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
+			return static_cast<char>(std::tolower(c));
+		});
+		return lower.find("swiftshader") != std::string::npos;
+	}
 
 	void fail(const std::string& message) {
 		if (finished_)
@@ -143,39 +161,52 @@ private:
 				options_.warmup,
 				options_.frames,
 				context_.capabilities().timestampQuery);
+			std::string adapterDevice;
+			std::string adapterDescription;
 			{
 				wgpu::AdapterInfo info{};
 				if (context_.adapter().GetInfo(&info) == wgpu::Status::Success) {
+					adapterDevice = stringViewToString(info.device);
+					adapterDescription = stringViewToString(info.description);
 					accumulator_->setAdapter(
 						stringViewToString(info.vendor),
-						stringViewToString(info.device),
-						stringViewToString(info.description),
+						adapterDevice,
+						adapterDescription,
 						stringViewToString(info.architecture),
 						info.vendorID,
 						info.deviceID,
 						static_cast<uint32_t>(info.backendType));
 				}
 			}
-			lastNow_ = eos_now_ms();
+			if (!options_.allowSwiftShader && (isSwiftShader(adapterDevice) || isSwiftShader(adapterDescription))) {
+				fail("SwiftShader adapter is not a performance baseline target; pass allow_swiftshader=1 to override");
+				return;
+			}
+			renderer_.setGpuTimingsEnabled(context_.capabilities().timestampQuery);
 		}
+
+		const auto drainGpu = [&]() {
+			for (const eos::gpu::FrameTiming& timing : renderer_.takeGpuTimings()) {
+				if (timing.frame > lastGpuFrame_)
+					lastGpuFrame_ = timing.frame;
+				accumulator_->recordGpu(timing);
+			}
+		};
+		drainGpu();
 
 		if (!finishing_) {
 			if (frame_ >= options_.warmup + options_.frames) {
 				finishing_ = true;
 				return;
 			}
-			if (frame_ > 0 && frame_ >= options_.warmup) {
-				const double now = eos_now_ms();
-				accumulator_->recordFrameTime(now - lastNow_);
-				lastNow_ = now;
-			} else {
-				lastNow_ = eos_now_ms();
-			}
+			if (framesInFlight_ >= 2)
+				return;
 			if (auto result = scene_->update(static_cast<double>(frame_) / 60.0); !result) {
 				fail("bench scene update failed: " + result.error().message);
 				return;
 			}
 			renderer_.beginFrame();
+			const double submitStart = eos_now_ms();
 			if (auto result = renderer_.render(
 					*scene_->scene,
 					scene_->view,
@@ -187,34 +218,36 @@ private:
 				fail("render failed: " + result.error().message);
 				return;
 			}
-			if (frame_ >= options_.warmup)
-				accumulator_->recordFrame(frame_, renderer_.timings());
+			const uint32_t renderedFrame = frame_;
 			++frame_;
-		}
-
-		context_.poll();
-		const auto& timing = renderer_.gpuTimings();
-		if (timing && timing->frame > lastGpuFrame_) {
-			lastGpuFrame_ = timing->frame;
-			accumulator_->recordGpu(*timing);
-		}
-
-		if (context_.errorCount() != 0) {
-			fail("WebGPU reported validation/device errors");
+			++framesInFlight_;
+			context_.queue().OnSubmittedWorkDone(
+				eos::gpu::callbackMode(),
+				[this, submitStart, renderedFrame](wgpu::QueueWorkDoneStatus status, wgpu::StringView) {
+					--framesInFlight_;
+					if (status != wgpu::QueueWorkDoneStatus::Success)
+						return;
+					const double milliseconds = eos_now_ms() - submitStart;
+					if (renderedFrame >= options_.warmup)
+						accumulator_->recordFrameTime(milliseconds);
+				});
+			if (renderedFrame >= options_.warmup)
+				accumulator_->recordFrame(renderedFrame, renderer_.timings());
+			if (context_.errorCount() != 0) {
+				fail("WebGPU reported validation/device errors");
+				return;
+			}
 			return;
 		}
 
-		if (finishing_) {
-			++finishWait_;
-			const bool lastGpuArrived =
-				!context_.capabilities().timestampQuery || lastGpuFrame_ >= frame_ || finishWait_ > 60;
-			if (lastGpuArrived) {
-				accumulator_->setStats(renderer_.stats());
-				const std::string json = accumulator_->toJson();
-				finished_ = true;
-				emscripten_cancel_main_loop();
-				eos_publish_bench(json.c_str());
-			}
+		++finishWait_;
+		const bool gpuDone = !renderer_.gpuTimingsEnabled() || lastGpuFrame_ >= frame_;
+		if (framesInFlight_ == 0 && (gpuDone || finishWait_ > 120)) {
+			accumulator_->setStats(renderer_.stats());
+			const std::string json = accumulator_->toJson();
+			finished_ = true;
+			emscripten_cancel_main_loop();
+			eos_publish_bench(json.c_str());
 		}
 	}
 
@@ -228,8 +261,8 @@ private:
 	std::optional<eos::bench::BenchAccumulator> accumulator_;
 	uint32_t frame_ = 0;
 	uint64_t lastGpuFrame_ = 0;
-	double lastNow_ = 0.0;
 	uint32_t finishWait_ = 0;
+	uint32_t framesInFlight_ = 0;
 	bool rendererInitialized_ = false;
 	bool ready_ = false;
 	bool finishing_ = false;

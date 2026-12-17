@@ -155,9 +155,8 @@ if(EOS_TRACY AND NOT EMSCRIPTEN)
       target_link_libraries(eos_tracy INTERFACE tracy)
     endif()
   else()
-    find_path(EOS_TRACY_INCLUDE_DIR Tracy.hpp
-      HINTS "${EOS_DEPS_PREFIX}/include" /usr/include /usr/local/include
-      PATH_SUFFIXES tracy)
+    find_path(EOS_TRACY_INCLUDE_DIR tracy/Tracy.hpp
+      HINTS "${EOS_DEPS_PREFIX}/include" /usr/include /usr/local/include)
     find_library(EOS_TRACY_LIBRARY NAMES TracyClient tracy
       HINTS "${EOS_DEPS_PREFIX}/lib" /usr/lib /usr/local/lib)
     if(NOT EOS_TRACY_INCLUDE_DIR OR NOT EOS_TRACY_LIBRARY)
@@ -168,6 +167,6 @@ if(EOS_TRACY AND NOT EMSCRIPTEN)
     target_include_directories(eos_tracy SYSTEM INTERFACE "${EOS_TRACY_INCLUDE_DIR}")
     target_link_libraries(eos_tracy INTERFACE "${EOS_TRACY_LIBRARY}")
   endif()
-  target_compile_definitions(eos_tracy INTERFACE EOS_TRACY=1)
+  target_compile_definitions(eos_tracy INTERFACE EOS_TRACY=1 TRACY_ENABLE=1)
   target_link_libraries(eos_tracy INTERFACE Threads::Threads)
 endif()

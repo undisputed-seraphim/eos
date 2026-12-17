@@ -24,6 +24,7 @@ double percentile(std::vector<double> values, double fraction) {
 
 TimingSummary summarize(const std::vector<double>& values) {
 	TimingSummary summary;
+	summary.samples = static_cast<uint32_t>(values.size());
 	if (values.empty())
 		return summary;
 	summary.medianMs = percentile(values, 0.5);
@@ -72,7 +73,7 @@ void writeJsonString(std::ostream& out, std::string_view text) {
 
 void writeTiming(std::ostream& out, const TimingSummary& timing, int precision = 4) {
 	out << std::fixed << std::setprecision(precision) << "{\"median\": " << timing.medianMs
-		<< ", \"p95\": " << timing.p95Ms << ", \"max\": " << timing.maxMs << "}";
+		<< ", \"p95\": " << timing.p95Ms << ", \"max\": " << timing.maxMs << ", \"samples\": " << timing.samples << "}";
 }
 
 } // namespace
@@ -100,12 +101,14 @@ void BenchAccumulator::recordFrame(uint32_t frameIndex, const eos::render::Rende
 		timings.prepareMs, timings.sortMs, timings.batchMs, timings.uploadMs, timings.encodeMs, timings.submitMs};
 	for (size_t index = 0; index < values.size(); ++index)
 		cpuSamples_[index].push_back(values[index]);
+	renderSamples_.push_back(timings.renderMs);
 }
 
 void BenchAccumulator::recordGpu(const eos::gpu::FrameTiming& timing) {
 	if (timing.frame <= report_.warmupFrames || timing.frame > report_.warmupFrames + report_.measuredFrames)
 		return;
 	report_.timestampsObserved = true;
+	++observedGpuFrames_;
 	for (const eos::gpu::PassTiming& pass : timing.passes)
 		gpuSamples_[pass.name].push_back(pass.milliseconds);
 }
@@ -153,8 +156,12 @@ std::string BenchAccumulator::toJson() const {
 			gpu.emplace(name, summarize(values));
 		finalReport.gpuMsPerPass = std::move(gpu);
 	}
+	if (!renderSamples_.empty())
+		finalReport.renderMs = summarize(renderSamples_);
 	if (!frameTimeSamples_.empty())
 		finalReport.frameTimeMs = summarize(frameTimeSamples_);
+	if (report_.timestampSupported && observedGpuFrames_ < report_.measuredFrames)
+		finalReport.droppedFrames = report_.measuredFrames - observedGpuFrames_;
 	return benchReportJson(finalReport);
 }
 
@@ -192,6 +199,11 @@ std::string benchReportJson(const BenchReport& report) {
 		writeTiming(out, timing);
 	}
 	out << "}";
+	out << ",\n  \"renderMs\": ";
+	if (report.renderMs.has_value())
+		writeTiming(out, *report.renderMs);
+	else
+		out << "null";
 	out << ",\n  \"frameTimeMs\": ";
 	if (report.frameTimeMs.has_value())
 		writeTiming(out, *report.frameTimeMs, 3);
@@ -212,6 +224,7 @@ std::string benchReportJson(const BenchReport& report) {
 		<< ", \"skippedIndexBindings\": " << stats.skippedIndexBindings << ", \"bufferWrites\": " << stats.bufferWrites
 		<< ", \"bytesUploaded\": " << stats.bytesUploaded << ", \"preparedItems\": " << stats.preparedItems
 		<< ", \"preparedRequirements\": " << stats.preparedRequirements << "}";
+	out << ",\n  \"droppedFrames\": " << report.droppedFrames;
 	out << ",\n  \"adapter\": {\"vendor\": ";
 	writeJsonString(out, report.adapterVendor);
 	out << ", \"device\": ";

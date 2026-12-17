@@ -21,7 +21,7 @@ BOOST_AUTO_TEST_CASE(disabled_path_is_a_noop) {
 	BOOST_CHECK(!ring.beginFrame(1));
 	BOOST_CHECK_EQUAL(ring.beginPass("forward"), UINT32_MAX);
 	BOOST_CHECK_EQUAL(ring.finishFrame(), TimestampRing::kInvalidSlot);
-	BOOST_CHECK(!ring.results().has_value());
+	BOOST_CHECK(ring.takeResults().empty());
 }
 
 BOOST_AUTO_TEST_CASE(results_are_delivered_one_frame_late) {
@@ -32,7 +32,7 @@ BOOST_AUTO_TEST_CASE(results_are_delivered_one_frame_late) {
 	BOOST_CHECK_EQUAL(ring.beginPass("forward"), 2u);
 	const uint32_t slot = ring.finishFrame();
 	BOOST_REQUIRE(slot != TimestampRing::kInvalidSlot);
-	BOOST_CHECK(!ring.results().has_value());
+	BOOST_CHECK(ring.takeResults().empty());
 
 	BOOST_REQUIRE(ring.beginFrame(2));
 	BOOST_CHECK_EQUAL(ring.beginPass("forward"), 0u);
@@ -42,18 +42,23 @@ BOOST_AUTO_TEST_CASE(results_are_delivered_one_frame_late) {
 
 	const std::array<uint64_t, 4> values{1'000'000, 3'500'000, 4'000'000, 6'000'000};
 	ring.completeFrame(slot, 1, values);
-	BOOST_REQUIRE(ring.results().has_value());
-	const FrameTiming& timing = *ring.results();
+	std::vector<FrameTiming> results = ring.takeResults();
+	BOOST_REQUIRE_EQUAL(results.size(), 1u);
+	const FrameTiming& timing = results[0];
 	BOOST_CHECK_EQUAL(timing.frame, 1u);
-	BOOST_REQUIRE_EQUAL(timing.passes.size(), 2u);
+	BOOST_REQUIRE_EQUAL(timing.passes.size(), 3u);
 	BOOST_CHECK_EQUAL(timing.passes[0].name, "shadow");
 	BOOST_CHECK_CLOSE(timing.passes[0].milliseconds, 2.5, 0.001);
 	BOOST_CHECK_EQUAL(timing.passes[1].name, "forward");
 	BOOST_CHECK_CLOSE(timing.passes[1].milliseconds, 2.0, 0.001);
+	BOOST_CHECK_EQUAL(timing.passes[2].name, "frame");
+	BOOST_CHECK_CLOSE(timing.passes[2].milliseconds, 5.0, 0.001);
 
 	// A stale callback for the previous slot generation is ignored.
 	ring.completeFrame(secondSlot, 2, std::array<uint64_t, 2>{0, 1'000'000});
-	BOOST_CHECK_EQUAL(ring.results()->frame, 2u);
+	results = ring.takeResults();
+	BOOST_REQUIRE_EQUAL(results.size(), 1u);
+	BOOST_CHECK_EQUAL(results[0].frame, 2u);
 }
 
 BOOST_AUTO_TEST_CASE(ring_wraps_and_drops_when_all_slots_are_busy) {
@@ -72,6 +77,7 @@ BOOST_AUTO_TEST_CASE(ring_wraps_and_drops_when_all_slots_are_busy) {
 
 	// Completing the oldest slot makes it available again.
 	ring.completeFrame(slots[0], 1, std::array<uint64_t, 2>{0, 1'000'000});
+	(void)ring.takeResults();
 	BOOST_CHECK(ring.slotInUse(slots[1]));
 	BOOST_CHECK(ring.slotInUse(slots[2]));
 	BOOST_CHECK(!ring.slotInUse(slots[0]));
@@ -84,7 +90,9 @@ BOOST_AUTO_TEST_CASE(ring_wraps_and_drops_when_all_slots_are_busy) {
 	for (uint64_t frame = 2; frame <= 6; ++frame) {
 		const uint32_t slot = slots[static_cast<size_t>((frame - 1) % TimestampRing::kSlotCount)];
 		ring.completeFrame(slot, frame, std::array<uint64_t, 2>{0, frame * 1'000'000});
-		BOOST_CHECK_EQUAL(ring.results()->frame, frame);
+		const std::vector<FrameTiming> delivered = ring.takeResults();
+		BOOST_REQUIRE(!delivered.empty());
+		BOOST_CHECK_EQUAL(delivered.back().frame, frame);
 		const uint64_t next = frame + TimestampRing::kSlotCount;
 		// Drain the next frame only once its slot is free.
 		if (ring.slotInUse(slot))
@@ -96,8 +104,7 @@ BOOST_AUTO_TEST_CASE(ring_wraps_and_drops_when_all_slots_are_busy) {
 			slots[static_cast<size_t>((next - 1) % TimestampRing::kSlotCount)] = nextSlot;
 		}
 	}
-	BOOST_CHECK(ring.results().has_value());
-	BOOST_CHECK_GE(ring.results()->frame, 5u);
+	BOOST_CHECK(ring.droppedFrames() > 0);
 }
 
 BOOST_AUTO_TEST_CASE(pass_cap_is_enforced) {
@@ -109,9 +116,65 @@ BOOST_AUTO_TEST_CASE(pass_cap_is_enforced) {
 	const uint32_t slot = ring.finishFrame();
 	BOOST_REQUIRE(slot != TimestampRing::kInvalidSlot);
 	ring.completeFrame(slot, 1, std::array<uint64_t, 2>{0, 2'000'000});
-	BOOST_REQUIRE(ring.results().has_value());
-	BOOST_REQUIRE_EQUAL(ring.results()->passes.size(), 1u);
-	BOOST_CHECK_EQUAL(ring.results()->passes[0].name, "first");
+	const std::vector<FrameTiming> results = ring.takeResults();
+	BOOST_REQUIRE_EQUAL(results.size(), 1u);
+	BOOST_REQUIRE_EQUAL(results[0].passes.size(), 2u);
+	BOOST_CHECK_EQUAL(results[0].passes[0].name, "first");
+	BOOST_CHECK_EQUAL(results[0].passes[1].name, "frame");
+}
+
+BOOST_AUTO_TEST_CASE(duplicate_names_sum_and_unconsumed_passes_are_dropped) {
+	TimestampRing ring;
+	ring.configure(4, true);
+	BOOST_REQUIRE(ring.beginFrame(1));
+	BOOST_CHECK_EQUAL(ring.beginPass("bloom down"), 0u);
+	BOOST_CHECK_EQUAL(ring.beginPass("bloom down"), 2u);
+	BOOST_CHECK_EQUAL(ring.beginPass("unused"), 4u);
+	ring.dropLastPass();
+	const uint32_t slot = ring.finishFrame();
+	BOOST_REQUIRE(slot != TimestampRing::kInvalidSlot);
+	const std::array<uint64_t, 4> values{0, 1'000'000, 2'000'000, 4'000'000};
+	ring.completeFrame(slot, 1, values);
+	const std::vector<FrameTiming> results = ring.takeResults();
+	BOOST_REQUIRE_EQUAL(results.size(), 1u);
+	BOOST_REQUIRE_EQUAL(results[0].passes.size(), 2u);
+	BOOST_CHECK_EQUAL(results[0].passes[0].name, "bloom down");
+	BOOST_CHECK_CLOSE(results[0].passes[0].milliseconds, 3.0, 0.001);
+	BOOST_CHECK_EQUAL(results[0].passes[1].name, "frame");
+	BOOST_CHECK_CLOSE(results[0].passes[1].milliseconds, 4.0, 0.001);
+}
+
+BOOST_AUTO_TEST_CASE(toggle_enabled_preserves_in_flight_slots) {
+	TimestampRing ring;
+	ring.configure(4, true);
+	BOOST_REQUIRE(ring.beginFrame(1));
+	BOOST_CHECK_EQUAL(ring.beginPass("forward"), 0u);
+	const uint32_t slot = ring.finishFrame();
+	BOOST_REQUIRE(slot != TimestampRing::kInvalidSlot);
+	ring.setEnabled(false);
+	ring.setEnabled(true);
+	BOOST_CHECK(ring.slotInUse(slot));
+	BOOST_CHECK(ring.beginFrame(2));
+	ring.completeFrame(slot, 1, std::array<uint64_t, 2>{0, 1'000'000});
+	BOOST_CHECK(!ring.takeResults().empty());
+}
+
+BOOST_AUTO_TEST_CASE(drains_multiple_completed_frames_in_order) {
+	TimestampRing ring;
+	ring.configure(4, true);
+	BOOST_REQUIRE(ring.beginFrame(1));
+	BOOST_CHECK_EQUAL(ring.beginPass("forward"), 0u);
+	const uint32_t first = ring.finishFrame();
+	BOOST_REQUIRE(ring.beginFrame(2));
+	BOOST_CHECK_EQUAL(ring.beginPass("forward"), 0u);
+	const uint32_t second = ring.finishFrame();
+	ring.completeFrame(second, 2, std::array<uint64_t, 2>{0, 2'000'000});
+	ring.completeFrame(first, 1, std::array<uint64_t, 2>{0, 1'000'000});
+	const std::vector<FrameTiming> results = ring.takeResults();
+	BOOST_REQUIRE_EQUAL(results.size(), 2u);
+	BOOST_CHECK_EQUAL(results[0].frame, 1u);
+	BOOST_CHECK_EQUAL(results[1].frame, 2u);
+	BOOST_CHECK(ring.takeResults().empty());
 }
 
 BOOST_AUTO_TEST_CASE(scoped_timer_handles_disabled_and_enabled_paths) {

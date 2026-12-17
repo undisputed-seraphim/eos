@@ -64,12 +64,12 @@ void Renderer::sortRenderItems(std::span<const RenderItem> items, const world::C
 		transparentItems.end(),
 		[](const SortScratch::Sortable& a, const SortScratch::Sortable& b) { return transparentLess(a.key, b.key); });
 
-	renderItems_.clear();
-	renderItems_.reserve(opaque.size() + transparentItems.size());
+	sortScratch_.sortedIndices.clear();
+	sortScratch_.sortedIndices.reserve(opaque.size() + transparentItems.size());
 	for (const SortScratch::Sortable& entry : opaque)
-		renderItems_.push_back(resolvedItems_[entry.index]);
+		sortScratch_.sortedIndices.push_back(static_cast<uint32_t>(entry.index));
 	for (const SortScratch::Sortable& entry : transparentItems)
-		renderItems_.push_back(resolvedItems_[entry.index]);
+		sortScratch_.sortedIndices.push_back(static_cast<uint32_t>(entry.index));
 }
 
 } // namespace eos::render

@@ -29,6 +29,7 @@ constexpr const char* kLogger = "eos.render";
 // Intensity is calibrated at the five-level 256px bloom look; effective
 // intensity scales inversely with the resolution-derived level count.
 constexpr float kBloomIntensityReferenceLevels = 5.0f;
+constexpr uint32_t kAutoPostFrameCap = 8;
 
 struct OutputParams {
 	float exposure = 0.0f;
@@ -622,8 +623,6 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 	if (auto result = timestamps_.initialize(device_, capabilities_.timestampQuery); !result) {
 		EOS_LOG_WARN(kLogger, "timestamp queries unavailable: {}", result.error().message);
 		timestamps_.release();
-	} else if (capabilities_.timestampQuery) {
-		timestamps_.setEnabled(true);
 	}
 	frameGraph_.setTimestampQueries(&timestamps_);
 
@@ -2444,8 +2443,7 @@ uint32_t Renderer::resolvedStencilReference(const RenderItem& item) const noexce
 	return UINT32_MAX;
 }
 
-void Renderer::buildBatches(const world::Camera& camera) {
-	(void)camera;
+void Renderer::buildBatches() {
 	prepassBatches_.clear();
 	forwardDraws_.clear();
 	shadowBatches_.clear();
@@ -2456,8 +2454,8 @@ void Renderer::buildBatches(const world::Camera& camera) {
 		uint32_t lastMaterial = UINT32_MAX;
 		uint32_t lastMask = 0;
 		uint32_t lastStencil = UINT32_MAX;
-		for (size_t index = 0; index < renderItems_.size(); ++index) {
-			const ResolvedItem& resolvedEntry = renderItems_[index];
+		for (size_t index = 0; index < sortScratch_.sortedIndices.size(); ++index) {
+			const ResolvedItem& resolvedEntry = resolvedItems_[sortScratch_.sortedIndices[index]];
 			const RenderItem& item = resolvedEntry.item;
 			const Mesh* mesh = findMesh(item.mesh);
 			const MaterialInstance* material = findMaterial(item.material);
@@ -2538,8 +2536,8 @@ void Renderer::buildBatches(const world::Camera& camera) {
 		uint32_t lastPriority = 0;
 		uint32_t lastMask = 0;
 		uint32_t lastStencil = UINT32_MAX;
-		for (size_t index = 0; index < renderItems_.size(); ++index) {
-			const ResolvedItem& resolvedEntry = renderItems_[index];
+		for (size_t index = 0; index < sortScratch_.sortedIndices.size(); ++index) {
+			const ResolvedItem& resolvedEntry = resolvedItems_[sortScratch_.sortedIndices[index]];
 			const RenderItem& item = resolvedEntry.item;
 			const Mesh* mesh = findMesh(item.mesh);
 			const MaterialInstance* material = findMaterial(item.material);
@@ -2626,9 +2624,10 @@ Result<void> Renderer::updateFrameData(const View& view, uint32_t width, uint32_
 	if (!view.shadows)
 		shadowBatches_.clear();
 
-	std::vector<eos::math::AABB> casterBounds;
-	casterBounds.reserve(renderItems_.size());
-	for (const ResolvedItem& resolved : renderItems_) {
+	auto& casterBounds = sortScratch_.casterBounds;
+	casterBounds.clear();
+	casterBounds.reserve(resolvedItems_.size());
+	for (const ResolvedItem& resolved : resolvedItems_) {
 		if (!view.shadows)
 			break;
 		const RenderItem& item = resolved.item;
@@ -2708,13 +2707,13 @@ Result<void> Renderer::updateFrameData(const View& view, uint32_t width, uint32_
 	// instance-index table instead of using their list position as the storage
 	// index.
 	++objectFrame_;
-	instanceIndices_.resize(renderItems_.size());
+	instanceIndices_.resize(sortScratch_.sortedIndices.size());
 	// Palette 0 is always the identity matrix. A missing or stale skin handle
 	// points here, so a skinned draw can never read an unrelated character.
 	deform_.beginFrame();
 	FlatMap<uint32_t, uint32_t> skinOffsets;
-	for (size_t index = 0; index < renderItems_.size(); ++index) {
-		const RenderItem& item = renderItems_[index].item;
+	for (size_t index = 0; index < sortScratch_.sortedIndices.size(); ++index) {
+		const RenderItem& item = resolvedItems_[sortScratch_.sortedIndices[index]].item;
 		uint32_t slot = 0;
 		const auto found = objectSlots_.find(item.objectId);
 		if (found == objectSlots_.end()) {
@@ -2872,6 +2871,58 @@ Result<void> Renderer::updateFrameData(const View& view, uint32_t width, uint32_
 			!result)
 			return result;
 	}
+
+	if (view.bloom.enabled && bloomParamsBuffer_ && bloomParamsStride_ != 0) {
+		const uint32_t levels = bloomLevelCount(width, height);
+		if (levels > 0) {
+			const auto nonNegative = [](float value, float fallback) {
+				return std::isfinite(value) ? std::max(value, 0.0f) : fallback;
+			};
+			const float threshold = nonNegative(view.bloom.threshold, 1.0f);
+			const float knee = nonNegative(view.bloom.knee, 0.5f);
+			const float intensity = nonNegative(view.bloom.intensity, 0.5f);
+			const float finalIntensity = intensity * (kBloomIntensityReferenceLevels / static_cast<float>(levels));
+			std::array<uint32_t, kBloomMaxLevels> bloomWidths{};
+			std::array<uint32_t, kBloomMaxLevels> bloomHeights{};
+			uint32_t bloomWidth = width / 2;
+			uint32_t bloomHeight = height / 2;
+			for (uint32_t level = 0; level < levels; ++level) {
+				bloomWidths[level] = std::max(1u, bloomWidth);
+				bloomHeights[level] = std::max(1u, bloomHeight);
+				bloomWidth = std::max(1u, bloomWidth / 2);
+				bloomHeight = std::max(1u, bloomHeight / 2);
+			}
+			for (uint32_t level = 0; level < levels; ++level) {
+				const uint32_t sourceWidth = level == 0 ? width : bloomWidths[level - 1];
+				const uint32_t sourceHeight = level == 0 ? height : bloomHeights[level - 1];
+				BloomParams params{};
+				params.settings = {threshold, knee, 1.0f, level == 0 ? 1.0f : 0.0f};
+				params.texel = {
+					1.0f / static_cast<float>(sourceWidth), 1.0f / static_cast<float>(sourceHeight), 0.0f, 0.0f};
+				if (auto result = upload_.write(
+						bloomParamsBuffer_, static_cast<uint64_t>(level) * bloomParamsStride_, &params, sizeof(params));
+					!result) {
+					return result;
+				}
+			}
+			for (uint32_t index = 0; index < levels; ++index) {
+				const uint32_t sourceIndex = levels - 1 - index;
+				const uint32_t slot = kBloomMaxLevels + index;
+				BloomParams params{};
+				params.settings = {0.0f, 0.0f, index == levels - 1 ? finalIntensity : 1.0f, 0.0f};
+				params.texel = {
+					1.0f / static_cast<float>(bloomWidths[sourceIndex]),
+					1.0f / static_cast<float>(bloomHeights[sourceIndex]),
+					0.0f,
+					0.0f};
+				if (auto result = upload_.write(
+						bloomParamsBuffer_, static_cast<uint64_t>(slot) * bloomParamsStride_, &params, sizeof(params));
+					!result) {
+					return result;
+				}
+			}
+		}
+	}
 	return {};
 }
 
@@ -2892,6 +2943,14 @@ Result<void> Renderer::render(
 	timings_.reset();
 	skinBoundsCache_.advanceFrame();
 	const auto phaseTimer = [&](double* slot) { return eos::core::ScopedTimer(timingsEnabled_ ? slot : nullptr); };
+	const eos::core::ScopedTimer renderTimer = phaseTimer(&timings_.renderMs);
+	const uint64_t frameNumber = ++renderFrame_;
+	if (rendersSincePostFrame_ >= kAutoPostFrameCap) {
+		for (FullscreenPass& pass : postPasses_)
+			pass.beginFrame();
+		rendersSincePostFrame_ = 0;
+	}
+	++rendersSincePostFrame_;
 	{
 		EOS_TRACY_ZONE("render.prepare");
 		const eos::core::ScopedTimer timer = phaseTimer(&timings_.prepareMs);
@@ -2959,7 +3018,7 @@ Result<void> Renderer::render(
 	{
 		EOS_TRACY_ZONE("render.batch");
 		const eos::core::ScopedTimer timer = phaseTimer(&timings_.batchMs);
-		buildBatches(sceneExtractor_.camera());
+		buildBatches();
 	}
 	{
 		EOS_TRACY_ZONE("render.upload");
@@ -3149,25 +3208,7 @@ Result<void> Renderer::render(
 		std::array<wgpu::BindGroup, kBloomMaxLevels> bloomDownGroups{};
 		std::array<wgpu::BindGroup, kBloomMaxLevels> bloomUpGroups{};
 		if (bloomActive) {
-			const auto nonNegative = [](float value, float fallback) {
-				return std::isfinite(value) ? std::max(value, 0.0f) : fallback;
-			};
-			const float threshold = nonNegative(view.bloom.threshold, 1.0f);
-			const float knee = nonNegative(view.bloom.knee, 0.5f);
-			const float intensity = nonNegative(view.bloom.intensity, 0.5f);
-			const float finalIntensity = intensity * (kBloomIntensityReferenceLevels / static_cast<float>(bloomLevels));
 			for (uint32_t level = 0; level < bloomLevels; ++level) {
-				const uint32_t sourceWidth = level == 0 ? width : bloomWidths[level - 1];
-				const uint32_t sourceHeight = level == 0 ? height : bloomHeights[level - 1];
-				BloomParams params{};
-				params.settings = {threshold, knee, 1.0f, level == 0 ? 1.0f : 0.0f};
-				params.texel = {
-					1.0f / static_cast<float>(sourceWidth), 1.0f / static_cast<float>(sourceHeight), 0.0f, 0.0f};
-				if (auto result = upload_.write(
-						bloomParamsBuffer_, static_cast<uint64_t>(level) * bloomParamsStride_, &params, sizeof(params));
-					!result) {
-					return result;
-				}
 				const FrameTextureHandle sourceHandle = level == 0 ? hdrResolved : bloomHandles[level - 1];
 				FullscreenPassBindings bindings;
 				bindings.views[0] = frameGraph_.textureView(sourceHandle);
@@ -3188,18 +3229,6 @@ Result<void> Renderer::render(
 			for (uint32_t index = 0; index < bloomLevels; ++index) {
 				const uint32_t sourceIndex = bloomLevels - 1 - index;
 				const uint32_t slot = kBloomMaxLevels + index;
-				BloomParams params{};
-				params.settings = {0.0f, 0.0f, index == bloomLevels - 1 ? finalIntensity : 1.0f, 0.0f};
-				params.texel = {
-					1.0f / static_cast<float>(bloomWidths[sourceIndex]),
-					1.0f / static_cast<float>(bloomHeights[sourceIndex]),
-					0.0f,
-					0.0f};
-				if (auto result = upload_.write(
-						bloomParamsBuffer_, static_cast<uint64_t>(slot) * bloomParamsStride_, &params, sizeof(params));
-					!result) {
-					return result;
-				}
 				frameGraph_.prepareTexture(bloomHandles[sourceIndex]);
 				FullscreenPassBindings bindings;
 				bindings.views[0] = frameGraph_.textureView(bloomHandles[sourceIndex]);
@@ -3221,7 +3250,7 @@ Result<void> Renderer::render(
 
 		DrawRecorder* const drawRecorder = this;
 		const std::span<const uint32_t> passOffsets(passParamsOffsets_.data(), passParamsOffsets_.size());
-		{
+		if (view.shadows) {
 			ShadowPassInputs inputs;
 			inputs.cascadeViews =
 				std::span<const wgpu::TextureView>(shadowCascadeViews_.data(), shadowCascadeViews_.size());
@@ -3321,8 +3350,7 @@ Result<void> Renderer::render(
 		++stats_.wgpuCalls;
 		wgpu::CommandEncoder encoder = device_.CreateCommandEncoder();
 		frameGraph_.compile();
-		if (timestamps_.beginFrame(timestampFrame_ + 1))
-			++timestampFrame_;
+		(void)timestamps_.beginFrame(frameNumber);
 		frameGraph_.execute(encoder);
 		++stats_.wgpuCalls;
 		commands = encoder.Finish();
@@ -3718,7 +3746,6 @@ void Renderer::shutdown() {
 	textureRegistry_.clear();
 	prepassBatches_.clear();
 	forwardDraws_.clear();
-	renderItems_.clear();
 	objectData_.clear();
 	objectCapacity_ = 0;
 	overrideValues_.clear();
@@ -3731,11 +3758,11 @@ void Renderer::shutdown() {
 	debugInstanceEdgeGroups_ = 0;
 	stats_.reset();
 	timestamps_.release();
-	drawState_ = {};
 	resolvedItems_.clear();
-	renderItems_.clear();
 	sortScratch_.opaque.clear();
 	sortScratch_.transparentItems.clear();
+	sortScratch_.sortedIndices.clear();
+	sortScratch_.casterBounds.clear();
 	upload_ = {};
 	queue_ = nullptr;
 	device_ = nullptr;

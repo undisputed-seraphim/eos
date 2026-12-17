@@ -16,6 +16,7 @@ namespace eos::render {
 // against, built by the renderer when the pass is added and captured by value.
 struct ShadowPassInputs {
 	std::span<const wgpu::TextureView> cascadeViews;
+	uint32_t cascade = 0;
 	wgpu::BindGroup shadowCastingBindGroup;
 	wgpu::BindGroup passParamsBindGroup;
 	std::span<const uint32_t> passParamsOffsets;

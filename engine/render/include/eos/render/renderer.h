@@ -278,6 +278,7 @@ struct RendererTimings {
 	double uploadMs = 0.0;
 	double encodeMs = 0.0;
 	double submitMs = 0.0;
+	double renderMs = 0.0;
 
 	void reset() noexcept {
 		prepareMs = 0.0;
@@ -286,6 +287,44 @@ struct RendererTimings {
 		uploadMs = 0.0;
 		encodeMs = 0.0;
 		submitMs = 0.0;
+		renderMs = 0.0;
+	}
+};
+
+// Per-render-pass redundant-state tracker. A stack value is constructed from
+// the pass encoder that owns the bindings, so pass state can never leak across
+// encoders or parallel pass encodings. Skip counters are merged into FrameStats
+// once after the pass finishes.
+struct DrawStateFilter {
+	explicit DrawStateFilter(wgpu::RenderPassEncoder& renderPass) noexcept
+		: pass(&renderPass) {}
+
+	[[nodiscard]] wgpu::RenderPassEncoder& encoder() const noexcept { return *pass; }
+
+	wgpu::RenderPassEncoder* pass = nullptr;
+	wgpu::RenderPipeline pipeline;
+	wgpu::BindGroup materialGroup;
+	uint32_t stencilReference = 0;
+	std::array<wgpu::Buffer, kVertexStreamCount> vertexBuffers{};
+	std::array<uint64_t, kVertexStreamCount> vertexBufferSizes{};
+	std::array<bool, kVertexStreamCount> vertexStreamSet{};
+	wgpu::Buffer indexBuffer;
+	bool hasPipeline = false;
+	bool hasMaterialGroup = false;
+	bool hasStencilReference = false;
+	bool hasIndexBuffer = false;
+	uint32_t skippedPipelineBinds = 0;
+	uint32_t skippedBindGroups = 0;
+	uint32_t skippedStencilReferences = 0;
+	uint32_t skippedVertexStreams = 0;
+	uint32_t skippedIndexBindings = 0;
+
+	void commit(eos::gpu::FrameStats& stats) noexcept {
+		stats.skippedPipelineBinds += skippedPipelineBinds;
+		stats.skippedBindGroups += skippedBindGroups;
+		stats.skippedStencilReferences += skippedStencilReferences;
+		stats.skippedVertexStreams += skippedVertexStreams;
+		stats.skippedIndexBindings += skippedIndexBindings;
 	}
 };
 
@@ -295,11 +334,7 @@ struct RendererTimings {
 class DrawRecorder {
 public:
 	virtual ~DrawRecorder() = default;
-	// Called immediately after each render pass begins so the redundant-state
-	// filter does not carry bindings across pass encoders.
-	virtual void beginPass() = 0;
-	virtual void
-	drawBatches(wgpu::RenderPassEncoder& pass, std::span<const Batch> batches, eos::material::PassKind kind) = 0;
+	virtual void drawBatches(std::span<const Batch> batches, eos::material::PassKind kind, DrawStateFilter& filter) = 0;
 };
 
 class Renderer : private DrawRecorder {
@@ -409,7 +444,14 @@ public:
 	[[nodiscard]] const RendererTimings& timings() const noexcept { return timings_; }
 	void setTimingsEnabled(bool enabled) noexcept { timingsEnabled_ = enabled; }
 	[[nodiscard]] bool timingsEnabled() const noexcept { return timingsEnabled_; }
-	[[nodiscard]] const std::optional<gpu::FrameTiming>& gpuTimings() const noexcept { return timestamps_.results(); }
+	// GPU timestamp collection is opt-in and off by default.
+	void setGpuTimingsEnabled(bool enabled) noexcept { timestamps_.setEnabled(enabled); }
+	[[nodiscard]] bool gpuTimingsEnabled() const noexcept { return timestamps_.enabled(); }
+	[[nodiscard]] std::vector<gpu::FrameTiming> takeGpuTimings() { return timestamps_.takeResults(); }
+	[[nodiscard]] uint64_t droppedTimestampFrames() const noexcept { return timestamps_.droppedFrames(); }
+	[[nodiscard]] PipelineRef preparedPostPipeline(FullscreenPassId id) const noexcept {
+		return preparedPostPipelines_[static_cast<size_t>(id)];
+	}
 	[[nodiscard]] size_t postBindGroupCacheSize(FullscreenPassId id, uint32_t group) const noexcept {
 		return postPasses_[static_cast<size_t>(id)].cachedBindGroupCount(group);
 	}
@@ -481,33 +523,18 @@ private:
 	Result<void> ensureCharacterBuffer(uint32_t count);
 	void rebuildObjectBindGroup();
 	Result<void> ensureDefaultVertexBuffer(uint32_t vertexCount);
-	struct DrawBindState {
-		wgpu::RenderPipeline pipeline;
-		wgpu::BindGroup materialGroup;
-		uint32_t stencilReference = 0;
-		std::array<wgpu::Buffer, kVertexStreamCount> vertexBuffers{};
-		std::array<uint64_t, kVertexStreamCount> vertexBufferSizes{};
-		std::array<bool, kVertexStreamCount> vertexStreamSet{};
-		wgpu::Buffer indexBuffer;
-		bool hasPipeline = false;
-		bool hasMaterialGroup = false;
-		bool hasStencilReference = false;
-		bool hasIndexBuffer = false;
-	};
-	void beginPass() override;
-	void
-	drawBatches(wgpu::RenderPassEncoder& pass, std::span<const Batch> batches, eos::material::PassKind kind) override;
+	void drawBatches(std::span<const Batch> batches, eos::material::PassKind kind, DrawStateFilter& filter) override;
 	void bindVertexStreams(
-		wgpu::RenderPassEncoder& pass,
+		DrawStateFilter& filter,
 		const Mesh& mesh,
 		const std::array<int8_t, kVertexStreamCount>& streamSlots);
 	[[nodiscard]] bool
-	bindVertexBuffer(wgpu::RenderPassEncoder& pass, uint32_t slot, const wgpu::Buffer& buffer, uint64_t size);
+	bindVertexBuffer(DrawStateFilter& filter, uint32_t slot, const wgpu::Buffer& buffer, uint64_t size);
 	[[nodiscard]] const std::array<int8_t, kVertexStreamCount>*
 	streamSlotsFor(const MaterialInstance& material, eos::material::PassKind kind, uint32_t featureMask) const noexcept;
 	[[nodiscard]] const PipelineRef*
 	pipelineFor(const MaterialInstance& material, eos::material::PassKind kind, uint32_t featureMask) const noexcept;
-	void buildBatches(const eos::world::Camera& camera);
+	void buildBatches();
 	Result<void> updateFrameData(const View& view, uint32_t width, uint32_t height);
 	void sortRenderItems(std::span<const RenderItem> items, const eos::world::Camera& camera);
 	struct ResolvedItem {
@@ -522,6 +549,8 @@ private:
 		};
 		std::vector<Sortable> opaque;
 		std::vector<Sortable> transparentItems;
+		std::vector<uint32_t> sortedIndices;
+		std::vector<eos::math::AABB> casterBounds;
 	};
 	[[nodiscard]] const eos::material::RenderState&
 	stateFor(const MaterialInstance& material, eos::material::PassKind kind) const noexcept;
@@ -562,10 +591,10 @@ private:
 	eos::gpu::UploadRing upload_;
 	eos::gpu::FrameStats stats_;
 	eos::gpu::TimestampQueries timestamps_;
-	uint64_t timestampFrame_ = 0;
+	uint64_t renderFrame_ = 0;
+	uint32_t rendersSincePostFrame_ = 0;
 	RendererTimings timings_;
 	bool timingsEnabled_ = false;
-	DrawBindState drawState_;
 	SortScratch sortScratch_;
 
 	wgpu::Buffer viewBuffer_;
@@ -643,7 +672,6 @@ private:
 	std::vector<Batch> prepassBatches_;
 	std::vector<ForwardDraw> forwardDraws_;
 	std::vector<Batch> shadowBatches_;
-	std::vector<ResolvedItem> renderItems_;
 	std::vector<ResolvedItem> resolvedItems_;
 	std::vector<ObjectData> objectData_;
 	uint32_t objectCapacity_ = 0;

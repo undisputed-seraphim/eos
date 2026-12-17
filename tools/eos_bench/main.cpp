@@ -10,6 +10,7 @@
 #include "bench_report.h"
 #include "bench_scenes.h"
 #include "eos/core/log.h"
+#include "eos/gpu/callback.h"
 #include "eos/gpu/context.h"
 #include "headless.h"
 
@@ -129,6 +130,7 @@ int main(int argc, char** argv) {
 	eos::bench::BenchAccumulator accumulator(
 		options.scene, options.width, options.height, options.warmup, options.frames, capabilities.timestampQuery);
 	renderer.setTimingsEnabled(true);
+	renderer.setGpuTimingsEnabled(capabilities.timestampQuery);
 
 	{
 		wgpu::AdapterInfo info{};
@@ -146,26 +148,51 @@ int main(int argc, char** argv) {
 	accumulator.setMetadata(options.machine, options.driver, options.browser);
 
 	uint64_t lastGpuFrame = 0;
-	const auto pumpGpu = [&]() {
-		harness.context().poll();
-		const auto& timing = renderer.gpuTimings();
-		if (timing && timing->frame > lastGpuFrame) {
-			lastGpuFrame = timing->frame;
-			accumulator.recordGpu(*timing);
+	const auto drainGpu = [&]() {
+		for (const eos::gpu::FrameTiming& timing : renderer.takeGpuTimings()) {
+			if (timing.frame > lastGpuFrame)
+				lastGpuFrame = timing.frame;
+			accumulator.recordGpu(timing);
 		}
+	};
+	const auto pump = [&]() {
+		harness.context().poll();
+		drainGpu();
 	};
 
 	const uint32_t totalFrames = options.warmup + options.frames;
+	uint32_t framesInFlight = 0;
+	const auto waitForFlightSlot = [&]() {
+		while (framesInFlight >= 2) {
+			pump();
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	};
 	for (uint32_t frame = 0; frame < totalFrames; ++frame) {
+		waitForFlightSlot();
 		if (auto result = scene->update(static_cast<double>(frame) / 60.0); !result) {
 			std::fprintf(stderr, "bench scene update failed: %s\n", result.error().message.c_str());
 			return 1;
 		}
+		const auto submitStart = std::chrono::steady_clock::now();
 		if (auto result = harness.render(*scene->scene, scene->view); !result) {
 			std::fprintf(stderr, "%s\n", result.error().message.c_str());
 			return 1;
 		}
-		pumpGpu();
+		++framesInFlight;
+		harness.context().queue().OnSubmittedWorkDone(
+			eos::gpu::callbackMode(),
+			[&accumulator, &framesInFlight, submitStart, frame, warmup = options.warmup](
+				wgpu::QueueWorkDoneStatus status, wgpu::StringView) {
+				--framesInFlight;
+				if (status != wgpu::QueueWorkDoneStatus::Success)
+					return;
+				const double milliseconds =
+					std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submitStart).count();
+				if (frame >= warmup)
+					accumulator.recordFrameTime(milliseconds);
+			});
+		pump();
 		if (frame >= options.warmup)
 			accumulator.recordFrame(frame, renderer.timings());
 		if (harness.context().errorCount() != 0) {
@@ -173,14 +200,26 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 	}
-	// Let the last timestamp readback complete without blocking the render
-	// loop; this happens after measurement.
-	for (uint32_t attempts = 0; attempts < 250 && capabilities.timestampQuery; ++attempts) {
+	const auto drainDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (framesInFlight != 0 && std::chrono::steady_clock::now() < drainDeadline) {
+		pump();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	// Let the last timestamp readbacks complete after measurement without
+	// blocking the measured loop.
+	uint32_t idlePolls = 0;
+	for (uint32_t attempts = 0; attempts < 500 && capabilities.timestampQuery; ++attempts) {
 		const uint64_t before = lastGpuFrame;
-		pumpGpu();
-		if (lastGpuFrame >= totalFrames || (lastGpuFrame != before && lastGpuFrame + 1 >= totalFrames))
+		pump();
+		if (lastGpuFrame >= totalFrames)
 			break;
-		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		if (lastGpuFrame == before) {
+			if (++idlePolls > 40)
+				break;
+		} else {
+			idlePolls = 0;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
 	accumulator.setStats(renderer.stats());
 	const std::string json = accumulator.toJson();
