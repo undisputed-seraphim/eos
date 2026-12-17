@@ -31,6 +31,7 @@ node --check tests/web/run_triangle.mjs
 node --check tests/web/run_lit_cube.mjs
 node --check tests/web/run_gltf_viewer.mjs
 node --check tests/web/run_vrm_viewer.mjs
+node --check tests/web/run_bench.mjs
 node --check tests/vrm_reference/capture.mjs
 node --check tests/web/run_slang_gate.mjs
 node --check tests/web/harness.mjs

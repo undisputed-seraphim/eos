@@ -679,6 +679,17 @@ if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
   add_subdirectory(scale_scene)
 endif()
 
+# Benchmark smoke test: asserts counters and the timestamp availability path.
+if(TARGET eos_bench)
+  add_subdirectory(bench)
+endif()
+
+# Renderer hardening checks: redundant-state filter, multi-view post cache,
+# edge readiness, and sample scene move assignment.
+if(TARGET eos_bench_scenes)
+  add_subdirectory(render_hardening)
+endif()
+
 # Native-only feature-variant integration test: per-draw skinning selection,
 # unsupported-material diagnostics and transactional reload rejection.
 if(TARGET eos_lit_cube_content)

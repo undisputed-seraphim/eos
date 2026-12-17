@@ -1,0 +1,124 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <webgpu/webgpu_cpp.h>
+
+#include "eos/core/error.h"
+
+namespace eos::gpu {
+
+struct PassTiming {
+	std::string name;
+	double milliseconds = 0.0;
+};
+
+struct FrameTiming {
+	uint64_t frame = 0;
+	std::vector<PassTiming> passes;
+};
+
+// Pure state machine for a frame-late timestamp readback ring. The WebGPU
+// resource layer uses it to pace three mapped readback buffers; tests drive it
+// directly with a fake query source.
+class TimestampRing {
+public:
+	static constexpr uint32_t kSlotCount = 3;
+	static constexpr uint32_t kDefaultMaxPasses = 64;
+	static constexpr uint32_t kInvalidSlot = UINT32_MAX;
+
+	void configure(uint32_t maxPasses, bool enabled) noexcept;
+	[[nodiscard]] bool enabled() const noexcept { return enabled_; }
+	[[nodiscard]] uint32_t maxPasses() const noexcept { return maxPasses_; }
+
+	// Reserves a free slot for `frame`. Returns false when disabled or all
+	// slots are still in flight.
+	[[nodiscard]] bool beginFrame(uint64_t frame) noexcept;
+	// Allocates the next pass's (begin, end) query pair in the active frame and
+	// returns the begin query index, or UINT32_MAX when timestamps are
+	// unavailable or the pass cap is reached.
+	[[nodiscard]] uint32_t beginPass(std::string_view name);
+	// Finishes the active frame and returns its slot index, or kInvalidSlot if
+	// no frame is active or it recorded no passes.
+	[[nodiscard]] uint32_t finishFrame() noexcept;
+	// Called by the fake source or the map callback when a slot's values are
+	// available. Values are in nanoseconds, two entries per pass.
+	void completeFrame(uint32_t slot, uint64_t frame, std::span<const uint64_t> timestamps);
+	// Releases a slot whose map failed without publishing a result.
+	void abortFrame(uint32_t slot, uint64_t frame) noexcept;
+
+	[[nodiscard]] uint32_t activeSlot() const noexcept { return activeSlot_; }
+	[[nodiscard]] bool slotInUse(uint32_t slot) const noexcept;
+	[[nodiscard]] const std::optional<FrameTiming>& results() const noexcept { return latest_; }
+
+	void reset() noexcept;
+
+private:
+	struct Slot {
+		uint64_t frame = 0;
+		bool inUse = false;
+		uint32_t passCount = 0;
+		std::vector<std::string> passNames;
+	};
+
+	bool enabled_ = false;
+	uint32_t maxPasses_ = kDefaultMaxPasses;
+	std::vector<Slot> slots_;
+	uint32_t activeSlot_ = kInvalidSlot;
+	uint64_t activeFrame_ = 0;
+	uint32_t activePasses_ = 0;
+	std::vector<std::string> activeNames_;
+	std::optional<FrameTiming> latest_;
+};
+
+// WebGPU timestamp queries with a three-frame readback ring. Timestamps are
+// recorded through render-pass descriptors supplied to frame-graph passes.
+class TimestampQueries {
+public:
+	static constexpr uint32_t kDefaultMaxPasses = TimestampRing::kDefaultMaxPasses;
+
+	TimestampQueries();
+	~TimestampQueries();
+	TimestampQueries(const TimestampQueries&) = delete;
+	TimestampQueries& operator=(const TimestampQueries&) = delete;
+	TimestampQueries(TimestampQueries&&) = delete;
+	TimestampQueries& operator=(TimestampQueries&&) = delete;
+
+	[[nodiscard]] Result<void> initialize(wgpu::Device device, bool supported, uint32_t maxPasses = kDefaultMaxPasses);
+	void setEnabled(bool enabled) noexcept;
+	[[nodiscard]] bool enabled() const noexcept;
+	[[nodiscard]] bool supported() const noexcept;
+
+	// Starts timestamp collection for this frame. Returns true when this frame
+	// records timestamps. A false result is a normal no-op (disabled, no free
+	// ring slot, or unsupported).
+	[[nodiscard]] bool beginFrame(uint64_t frame) noexcept;
+	// Starts timing one frame-graph pass. Returns the begin query index or
+	// UINT32_MAX when this frame is not being timed or the pass cap is hit.
+	[[nodiscard]] uint32_t beginPass(std::string_view name);
+	[[nodiscard]] const wgpu::QuerySet& querySet() const noexcept;
+	// Two extra query indices used to give a multi-subpass pass valid
+	// beginning/end pairs when only one side of the span is on a descriptor.
+	[[nodiscard]] uint32_t spareQueryIndex(uint32_t index) const noexcept;
+
+	// Records ResolveQuerySet and the copy into the active slot's readback
+	// buffer. Call after all pass callbacks and before encoder.Finish().
+	void recordResolve(wgpu::CommandEncoder& encoder);
+	// Issues MapAsync for the frame just submitted.
+	void afterSubmit(const wgpu::Queue& queue);
+	[[nodiscard]] const std::optional<FrameTiming>& results() const noexcept;
+
+	void release() noexcept;
+
+private:
+	struct Impl;
+	std::shared_ptr<Impl> impl_;
+};
+
+} // namespace eos::gpu

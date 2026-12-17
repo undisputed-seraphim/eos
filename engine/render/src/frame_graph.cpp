@@ -62,6 +62,16 @@ wgpu::TextureView PassContext::view(FrameTextureHandle handle) const { return gr
 
 wgpu::Texture PassContext::texture(FrameTextureHandle handle) const { return graph.texture(handle); }
 
+wgpu::PassTimestampWrites PassContext::timestampWrites(bool writeBegin, bool writeEnd) const noexcept {
+	wgpu::PassTimestampWrites writes{};
+	if (timestampQuerySet_ && (writeBegin || writeEnd)) {
+		writes.querySet = timestampQuerySet_;
+		writes.beginningOfPassWriteIndex = writeBegin ? timestampBegin_ : timestampSpare0_;
+		writes.endOfPassWriteIndex = writeEnd ? timestampEnd_ : timestampSpare1_;
+	}
+	return writes;
+}
+
 PassBuilder& PassBuilder::read(FrameTextureHandle handle) {
 	graph_.passes_[index_].reads.push_back(handle);
 	graph_.compiled_ = false;
@@ -225,9 +235,27 @@ void FrameGraph::execute(wgpu::CommandEncoder& encoder) {
 
 	PassContext context{*this, encoder};
 	for (size_t index = 0; index < passes_.size(); ++index) {
-		if (live_[index] && passes_[index].execute)
-			passes_[index].execute(context);
+		if (!live_[index] || !passes_[index].execute)
+			continue;
+		context.timestampQuerySet_ = {};
+		context.timestampBegin_ = wgpu::kQuerySetIndexUndefined;
+		context.timestampEnd_ = wgpu::kQuerySetIndexUndefined;
+		context.timestampSpare0_ = wgpu::kQuerySetIndexUndefined;
+		context.timestampSpare1_ = wgpu::kQuerySetIndexUndefined;
+		if (timestamps_ != nullptr) {
+			const uint32_t begin = timestamps_->beginPass(passes_[index].name);
+			if (begin != UINT32_MAX) {
+				context.timestampQuerySet_ = timestamps_->querySet();
+				context.timestampBegin_ = begin;
+				context.timestampEnd_ = begin + 1;
+				context.timestampSpare0_ = timestamps_->spareQueryIndex(0);
+				context.timestampSpare1_ = timestamps_->spareQueryIndex(1);
+			}
+		}
+		passes_[index].execute(context);
 	}
+	if (timestamps_ != nullptr)
+		timestamps_->recordResolve(encoder);
 }
 
 wgpu::TextureView FrameGraph::textureView(FrameTextureHandle handle) const {
@@ -307,7 +335,11 @@ void FrameGraph::ensureTexture(TextureEntry& entry) {
 	descriptor.dimension = entry.descriptor.dimension;
 	descriptor.mipLevelCount = entry.descriptor.mipLevelCount;
 	descriptor.sampleCount = entry.descriptor.sampleCount;
+	if (stats_ != nullptr)
+		++stats_->wgpuCalls;
 	entry.texture = device_.CreateTexture(&descriptor);
+	if (stats_ != nullptr)
+		++stats_->wgpuCalls;
 	entry.view = entry.texture.CreateView();
 }
 

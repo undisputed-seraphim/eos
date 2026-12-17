@@ -19,6 +19,7 @@
 #include "eos/gpu/context.h"
 #include "eos/gpu/pipeline_cache.h"
 #include "eos/gpu/stats.h"
+#include "eos/gpu/timestamp_queries.h"
 #include "eos/gpu/upload_ring.h"
 #include "eos/material/package.h"
 #include "eos/render/character_registry.h"
@@ -268,12 +269,35 @@ struct ForwardDraw {
 	ForwardSortKey key;
 };
 
+// Per-frame CPU phase timings for the renderer. Only populated when timing is
+// enabled through Renderer::setTimingsEnabled(true); fields are zero otherwise.
+struct RendererTimings {
+	double prepareMs = 0.0;
+	double sortMs = 0.0;
+	double batchMs = 0.0;
+	double uploadMs = 0.0;
+	double encodeMs = 0.0;
+	double submitMs = 0.0;
+
+	void reset() noexcept {
+		prepareMs = 0.0;
+		sortMs = 0.0;
+		batchMs = 0.0;
+		uploadMs = 0.0;
+		encodeMs = 0.0;
+		submitMs = 0.0;
+	}
+};
+
 // Narrow callback interface handed to frame-graph passes for drawing material
 // batches. Replaces the old void*/function-pointer trampoline back into
 // Renderer.
 class DrawRecorder {
 public:
 	virtual ~DrawRecorder() = default;
+	// Called immediately after each render pass begins so the redundant-state
+	// filter does not carry bindings across pass encoders.
+	virtual void beginPass() = 0;
 	virtual void
 	drawBatches(wgpu::RenderPassEncoder& pass, std::span<const Batch> batches, eos::material::PassKind kind) = 0;
 };
@@ -361,6 +385,10 @@ public:
 	Result<void> reloadMaterialPack(std::string_view json);
 	Result<void> reloadMaterialPackFromFile(const std::string& path);
 
+	// Advances per-frame caches (fullscreen bind-group epochs). Call once per
+	// application frame before one or more view renders.
+	void beginFrame() noexcept;
+
 	Result<void> render(
 		eos::world::Scene& scene,
 		const View& view,
@@ -378,6 +406,13 @@ public:
 	void shutdown();
 
 	[[nodiscard]] const gpu::FrameStats& stats() const noexcept { return stats_; }
+	[[nodiscard]] const RendererTimings& timings() const noexcept { return timings_; }
+	void setTimingsEnabled(bool enabled) noexcept { timingsEnabled_ = enabled; }
+	[[nodiscard]] bool timingsEnabled() const noexcept { return timingsEnabled_; }
+	[[nodiscard]] const std::optional<gpu::FrameTiming>& gpuTimings() const noexcept { return timestamps_.results(); }
+	[[nodiscard]] size_t postBindGroupCacheSize(FullscreenPassId id, uint32_t group) const noexcept {
+		return postPasses_[static_cast<size_t>(id)].cachedBindGroupCount(group);
+	}
 	[[nodiscard]] std::vector<DefinitionPipelineSummary> pipelineSummaries() const;
 
 private:
@@ -421,6 +456,7 @@ private:
 	requiredPasses(const MaterialDefinition& definition, const MaterialInstance& material) const;
 	[[nodiscard]] static std::string meshDiagnostic(const Mesh* mesh, uint32_t meshIndex);
 	[[nodiscard]] uint32_t resolvedStencilReference(const RenderItem& item) const noexcept;
+	[[nodiscard]] bool anyEdgeGroupEnabled() const noexcept;
 	[[nodiscard]] eos::math::AABB worldBoundsFor(const RenderItem& item) const noexcept;
 	Result<void> prepareScene(eos::world::Scene& scene, wgpu::TextureFormat format, bool failFast = true);
 	Result<void> resolvePreparedItems(bool failFast);
@@ -445,10 +481,28 @@ private:
 	Result<void> ensureCharacterBuffer(uint32_t count);
 	void rebuildObjectBindGroup();
 	Result<void> ensureDefaultVertexBuffer(uint32_t vertexCount);
+	struct DrawBindState {
+		wgpu::RenderPipeline pipeline;
+		wgpu::BindGroup materialGroup;
+		uint32_t stencilReference = 0;
+		std::array<wgpu::Buffer, kVertexStreamCount> vertexBuffers{};
+		std::array<uint64_t, kVertexStreamCount> vertexBufferSizes{};
+		std::array<bool, kVertexStreamCount> vertexStreamSet{};
+		wgpu::Buffer indexBuffer;
+		bool hasPipeline = false;
+		bool hasMaterialGroup = false;
+		bool hasStencilReference = false;
+		bool hasIndexBuffer = false;
+	};
+	void beginPass() override;
+	void
+	drawBatches(wgpu::RenderPassEncoder& pass, std::span<const Batch> batches, eos::material::PassKind kind) override;
 	void bindVertexStreams(
 		wgpu::RenderPassEncoder& pass,
 		const Mesh& mesh,
-		const std::array<int8_t, kVertexStreamCount>& streamSlots) const;
+		const std::array<int8_t, kVertexStreamCount>& streamSlots);
+	[[nodiscard]] bool
+	bindVertexBuffer(wgpu::RenderPassEncoder& pass, uint32_t slot, const wgpu::Buffer& buffer, uint64_t size);
 	[[nodiscard]] const std::array<int8_t, kVertexStreamCount>*
 	streamSlotsFor(const MaterialInstance& material, eos::material::PassKind kind, uint32_t featureMask) const noexcept;
 	[[nodiscard]] const PipelineRef*
@@ -456,8 +510,19 @@ private:
 	void buildBatches(const eos::world::Camera& camera);
 	Result<void> updateFrameData(const View& view, uint32_t width, uint32_t height);
 	void sortRenderItems(std::span<const RenderItem> items, const eos::world::Camera& camera);
-	void
-	drawBatches(wgpu::RenderPassEncoder& pass, std::span<const Batch> batches, eos::material::PassKind kind) override;
+	struct ResolvedItem {
+		RenderItem item;
+		eos::math::AABB bounds = eos::math::AABB::empty();
+		float depth = 0.0f;
+	};
+	struct SortScratch {
+		struct Sortable {
+			size_t index = 0;
+			SortKey key;
+		};
+		std::vector<Sortable> opaque;
+		std::vector<Sortable> transparentItems;
+	};
 	[[nodiscard]] const eos::material::RenderState&
 	stateFor(const MaterialInstance& material, eos::material::PassKind kind) const noexcept;
 	Result<void> ensureEdgeGroupBuffer(uint32_t count);
@@ -496,6 +561,12 @@ private:
 	eos::gpu::PipelineCache pipelines_;
 	eos::gpu::UploadRing upload_;
 	eos::gpu::FrameStats stats_;
+	eos::gpu::TimestampQueries timestamps_;
+	uint64_t timestampFrame_ = 0;
+	RendererTimings timings_;
+	bool timingsEnabled_ = false;
+	DrawBindState drawState_;
+	SortScratch sortScratch_;
 
 	wgpu::Buffer viewBuffer_;
 	wgpu::Buffer objectBuffer_;
@@ -572,7 +643,8 @@ private:
 	std::vector<Batch> prepassBatches_;
 	std::vector<ForwardDraw> forwardDraws_;
 	std::vector<Batch> shadowBatches_;
-	std::vector<eos::render::RenderItem> renderItems_;
+	std::vector<ResolvedItem> renderItems_;
+	std::vector<ResolvedItem> resolvedItems_;
 	std::vector<ObjectData> objectData_;
 	uint32_t objectCapacity_ = 0;
 	std::vector<std::pair<std::string, double>> overrideValues_;

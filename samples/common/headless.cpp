@@ -109,6 +109,7 @@ HeadlessHarness::waitReady(std::string_view label, const eos::render::View& view
 Result<void> HeadlessHarness::render(eos::world::Scene& scene, const eos::render::View& view) {
 	if (!rendererInitialized_)
 		return makeError("renderer is not initialized", "eos.samples.headless");
+	renderer_.beginFrame();
 	if (auto result = renderer_.render(scene, view, targetView_, wgpu::TextureFormat::RGBA8Unorm, width_, height_);
 		!result) {
 		return makeError("render failed: " + result.error().message, result.error().code);

@@ -1,0 +1,235 @@
+#include "bench_report.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <iomanip>
+#include <sstream>
+
+namespace eos::bench {
+namespace {
+
+double percentile(std::vector<double> values, double fraction) {
+	if (values.empty())
+		return 0.0;
+	std::sort(values.begin(), values.end());
+	const double position = fraction * static_cast<double>(values.size() - 1);
+	const size_t lower = static_cast<size_t>(std::floor(position));
+	const size_t upper = static_cast<size_t>(std::ceil(position));
+	if (lower == upper)
+		return values[lower];
+	const double weight = position - static_cast<double>(lower);
+	return values[lower] * (1.0 - weight) + values[upper] * weight;
+}
+
+TimingSummary summarize(const std::vector<double>& values) {
+	TimingSummary summary;
+	if (values.empty())
+		return summary;
+	summary.medianMs = percentile(values, 0.5);
+	summary.p95Ms = percentile(values, 0.95);
+	summary.maxMs = *std::max_element(values.begin(), values.end());
+	return summary;
+}
+
+void writeJsonString(std::ostream& out, std::string_view text) {
+	out << '"';
+	for (const unsigned char character : text) {
+		switch (character) {
+		case '"':
+			out << "\\\"";
+			break;
+		case '\\':
+			out << "\\\\";
+			break;
+		case '\b':
+			out << "\\b";
+			break;
+		case '\f':
+			out << "\\f";
+			break;
+		case '\n':
+			out << "\\n";
+			break;
+		case '\r':
+			out << "\\r";
+			break;
+		case '\t':
+			out << "\\t";
+			break;
+		default:
+			if (character < 0x20) {
+				out << "\\u" << std::hex << std::setw(4) << std::setfill('0') << static_cast<int>(character)
+					<< std::dec;
+			} else {
+				out << static_cast<char>(character);
+			}
+			break;
+		}
+	}
+	out << '"';
+}
+
+void writeTiming(std::ostream& out, const TimingSummary& timing, int precision = 4) {
+	out << std::fixed << std::setprecision(precision) << "{\"median\": " << timing.medianMs
+		<< ", \"p95\": " << timing.p95Ms << ", \"max\": " << timing.maxMs << "}";
+}
+
+} // namespace
+
+BenchAccumulator::BenchAccumulator(
+	std::string scene,
+	uint32_t width,
+	uint32_t height,
+	uint32_t warmupFrames,
+	uint32_t measuredFrames,
+	bool timestampSupported) {
+	report_.scene = std::move(scene);
+	report_.width = width;
+	report_.height = height;
+	report_.warmupFrames = warmupFrames;
+	report_.measuredFrames = measuredFrames;
+	report_.timestampSupported = timestampSupported;
+}
+
+void BenchAccumulator::recordFrame(uint32_t frameIndex, const eos::render::RendererTimings& timings) {
+	if (frameIndex < report_.warmupFrames || measuredRecorded_ >= report_.measuredFrames)
+		return;
+	++measuredRecorded_;
+	const std::array<double, 6> values{
+		timings.prepareMs, timings.sortMs, timings.batchMs, timings.uploadMs, timings.encodeMs, timings.submitMs};
+	for (size_t index = 0; index < values.size(); ++index)
+		cpuSamples_[index].push_back(values[index]);
+}
+
+void BenchAccumulator::recordGpu(const eos::gpu::FrameTiming& timing) {
+	if (timing.frame <= report_.warmupFrames || timing.frame > report_.warmupFrames + report_.measuredFrames)
+		return;
+	report_.timestampsObserved = true;
+	for (const eos::gpu::PassTiming& pass : timing.passes)
+		gpuSamples_[pass.name].push_back(pass.milliseconds);
+}
+
+void BenchAccumulator::recordFrameTime(double milliseconds) {
+	if (!std::isfinite(milliseconds) || milliseconds < 0.0)
+		return;
+	frameTimeSamples_.push_back(milliseconds);
+}
+
+void BenchAccumulator::setStats(const eos::gpu::FrameStats& stats) { report_.stats = stats; }
+
+void BenchAccumulator::setAdapter(
+	const std::string& vendor,
+	const std::string& device,
+	const std::string& description,
+	const std::string& architecture,
+	uint32_t vendorId,
+	uint32_t deviceId,
+	uint32_t backend) {
+	report_.adapterVendor = vendor;
+	report_.adapterDevice = device;
+	report_.adapterDescription = description;
+	report_.adapterArchitecture = architecture;
+	report_.adapterVendorId = vendorId;
+	report_.adapterDeviceId = deviceId;
+	report_.backend = backend;
+}
+
+void BenchAccumulator::setMetadata(std::string machine, std::string driver, std::string browser) {
+	report_.machine = std::move(machine);
+	report_.driver = std::move(driver);
+	report_.browser = std::move(browser);
+}
+
+std::string BenchAccumulator::toJson() const {
+	BenchReport finalReport = report_;
+	static constexpr std::array<const char*, 6> kPhaseNames{"prepare", "sort", "batch", "upload", "encode", "submit"};
+	for (size_t index = 0; index < cpuSamples_.size(); ++index)
+		finalReport.cpuMs[kPhaseNames[index]] = summarize(cpuSamples_[index]);
+
+	if (report_.timestampsObserved) {
+		std::map<std::string, TimingSummary> gpu;
+		for (const auto& [name, values] : gpuSamples_)
+			gpu.emplace(name, summarize(values));
+		finalReport.gpuMsPerPass = std::move(gpu);
+	}
+	if (!frameTimeSamples_.empty())
+		finalReport.frameTimeMs = summarize(frameTimeSamples_);
+	return benchReportJson(finalReport);
+}
+
+std::string benchReportJson(const BenchReport& report) {
+	std::ostringstream out;
+	out << "{\n";
+	out << "  \"scene\": ";
+	writeJsonString(out, report.scene);
+	out << ",\n  \"width\": " << report.width << ",\n  \"height\": " << report.height
+		<< ",\n  \"warmupFrames\": " << report.warmupFrames << ",\n  \"measuredFrames\": " << report.measuredFrames
+		<< ",\n  \"timestampQuery\": " << (report.timestampSupported ? "true" : "false") << ",\n  \"gpuMsPerPass\": ";
+	if (!report.gpuMsPerPass.has_value()) {
+		out << "null";
+	} else {
+		out << "{";
+		bool first = true;
+		for (const auto& [name, timing] : *report.gpuMsPerPass) {
+			if (!first)
+				out << ", ";
+			first = false;
+			writeJsonString(out, name);
+			out << ": ";
+			writeTiming(out, timing);
+		}
+		out << "}";
+	}
+	out << ",\n  \"cpuMs\": {";
+	bool firstPhase = true;
+	for (const auto& [name, timing] : report.cpuMs) {
+		if (!firstPhase)
+			out << ", ";
+		firstPhase = false;
+		writeJsonString(out, name);
+		out << ": ";
+		writeTiming(out, timing);
+	}
+	out << "}";
+	out << ",\n  \"frameTimeMs\": ";
+	if (report.frameTimeMs.has_value())
+		writeTiming(out, *report.frameTimeMs, 3);
+	else
+		out << "null";
+	const eos::gpu::FrameStats& stats = report.stats;
+	out << ",\n  \"stats\": {"
+		<< "\"passes\": " << stats.passes << ", \"draws\": " << stats.draws << ", \"instances\": " << stats.instances
+		<< ", \"prepassDraws\": " << stats.prepassDraws << ", \"prepassInstances\": " << stats.prepassInstances
+		<< ", \"forwardDraws\": " << stats.forwardDraws << ", \"forwardInstances\": " << stats.forwardInstances
+		<< ", \"shadowDraws\": " << stats.shadowDraws << ", \"shadowInstances\": " << stats.shadowInstances
+		<< ", \"bindGroups\": " << stats.bindGroups << ", \"bindGroupsCreated\": " << stats.bindGroupsCreated
+		<< ", \"pipelineBinds\": " << stats.pipelineBinds << ", \"wgpuCalls\": " << stats.wgpuCalls
+		<< ", \"skippedPipelineBinds\": " << stats.skippedPipelineBinds
+		<< ", \"skippedBindGroups\": " << stats.skippedBindGroups
+		<< ", \"skippedStencilReferences\": " << stats.skippedStencilReferences
+		<< ", \"skippedVertexStreams\": " << stats.skippedVertexStreams
+		<< ", \"skippedIndexBindings\": " << stats.skippedIndexBindings << ", \"bufferWrites\": " << stats.bufferWrites
+		<< ", \"bytesUploaded\": " << stats.bytesUploaded << ", \"preparedItems\": " << stats.preparedItems
+		<< ", \"preparedRequirements\": " << stats.preparedRequirements << "}";
+	out << ",\n  \"adapter\": {\"vendor\": ";
+	writeJsonString(out, report.adapterVendor);
+	out << ", \"device\": ";
+	writeJsonString(out, report.adapterDevice);
+	out << ", \"description\": ";
+	writeJsonString(out, report.adapterDescription);
+	out << ", \"architecture\": ";
+	writeJsonString(out, report.adapterArchitecture);
+	out << ", \"vendorID\": " << report.adapterVendorId << ", \"deviceID\": " << report.adapterDeviceId
+		<< ", \"backend\": " << report.backend << "}";
+	out << ",\n  \"machine\": ";
+	writeJsonString(out, report.machine);
+	out << ",\n  \"driver\": ";
+	writeJsonString(out, report.driver);
+	out << ",\n  \"browser\": ";
+	writeJsonString(out, report.browser);
+	out << "\n}\n";
+	return out.str();
+}
+
+} // namespace eos::bench

@@ -1,0 +1,245 @@
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <optional>
+#include <string>
+
+#include <emscripten/emscripten.h>
+
+#include "bench_report.h"
+#include "bench_scenes.h"
+#include "eos/core/log.h"
+#include "eos/gpu/context.h"
+#include "eos/render/renderer.h"
+
+namespace {
+
+// clang-format off
+EM_JS(int, eos_param_int, (const char* name, int fallback), {
+  const value = new URLSearchParams(location.search).get(UTF8ToString(name));
+  if (value === null) return fallback;
+  const parsed = parseInt(value, 10);
+  return Number.isFinite(parsed) ? parsed : fallback;
+});
+
+EM_JS(void, eos_publish_bench, (const char* data), {
+  const parsed = JSON.parse(UTF8ToString(data));
+  parsed.browser = navigator.userAgent;
+  window.eosBenchResult = parsed;
+  window.eosBenchDone = true;
+});
+
+EM_JS(void, eos_publish_bench_error, (const char* message), {
+  window.eosBenchError = UTF8ToString(message);
+  window.eosBenchDone = true;
+});
+
+EM_JS(double, eos_now_ms, (), { return performance.now(); });
+// clang-format on
+
+std::string stringViewToString(wgpu::StringView view) {
+	if (view.data == nullptr)
+		return {};
+	if (view.length == WGPU_STRLEN)
+		return std::string(view.data);
+	return std::string(view.data, view.length);
+}
+
+class BenchWebApp {
+public:
+	BenchWebApp() {
+		options_.scene = "scale";
+		options_.width = 1920;
+		options_.height = 1080;
+		options_.warmup = 120;
+		options_.frames = 600;
+	}
+
+	void start() {
+		options_.scene = "characters";
+		const bool characters = eos_param_int("scene_characters", 0) != 0;
+		if (!characters)
+			options_.scene = "scale";
+		options_.width = static_cast<uint32_t>(std::max(1, eos_param_int("width", 1920)));
+		options_.height = static_cast<uint32_t>(std::max(1, eos_param_int("height", 1080)));
+		options_.warmup = static_cast<uint32_t>(std::max(0, eos_param_int("warmup", 120)));
+		options_.frames = static_cast<uint32_t>(std::max(1, eos_param_int("frames", 600)));
+
+		eos::log::initFromEnvironment();
+		instance_ = eos::gpu::Context::createInstance("eos-bench-web");
+		context_.begin(instance_);
+		emscripten_set_main_loop_arg(
+			[](void* userdata) { static_cast<BenchWebApp*>(userdata)->iterate(); }, this, 0, true);
+	}
+
+private:
+	struct Options {
+		std::string scene;
+		uint32_t width = 1920;
+		uint32_t height = 1080;
+		uint32_t warmup = 120;
+		uint32_t frames = 600;
+	};
+
+	void fail(const std::string& message) {
+		if (finished_)
+			return;
+		finished_ = true;
+		emscripten_cancel_main_loop();
+		eos_publish_bench_error(message.c_str());
+	}
+
+	void iterate() {
+		if (finished_)
+			return;
+		context_.poll();
+		if (context_.failed()) {
+			fail(context_.error() ? context_.error()->message : std::string("gpu context failed"));
+			return;
+		}
+		if (!context_.ready())
+			return;
+
+		if (!rendererInitialized_) {
+			wgpu::TextureDescriptor descriptor{};
+			descriptor.label = "bench output";
+			descriptor.size = {options_.width, options_.height, 1};
+			descriptor.format = wgpu::TextureFormat::RGBA8Unorm;
+			descriptor.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc;
+			target_ = context_.device().CreateTexture(&descriptor);
+			if (!target_) {
+				fail("failed to create bench target");
+				return;
+			}
+			targetView_ = target_.CreateView();
+			if (auto result = renderer_.initialize(context_, {}); !result) {
+				fail("renderer init failed: " + result.error().message);
+				return;
+			}
+			const char* asset = options_.scene == "characters" ? "/assets/Seed-san.vrm" : "";
+			auto built = eos::bench::createBenchScene(renderer_, options_.scene, asset);
+			if (!built) {
+				fail("bench scene setup failed: " + built.error().message);
+				return;
+			}
+			scene_ = std::move(*built);
+			if (auto result = renderer_.prepare(*scene_->scene, wgpu::TextureFormat::RGBA8Unorm); !result) {
+				fail("renderer prepare failed: " + result.error().message);
+				return;
+			}
+			rendererInitialized_ = true;
+			return;
+		}
+
+		if (!ready_) {
+			if (!renderer_.ready(scene_->view, wgpu::TextureFormat::RGBA8Unorm))
+				return;
+			ready_ = true;
+			renderer_.setTimingsEnabled(true);
+			accumulator_.emplace(
+				options_.scene,
+				options_.width,
+				options_.height,
+				options_.warmup,
+				options_.frames,
+				context_.capabilities().timestampQuery);
+			{
+				wgpu::AdapterInfo info{};
+				if (context_.adapter().GetInfo(&info) == wgpu::Status::Success) {
+					accumulator_->setAdapter(
+						stringViewToString(info.vendor),
+						stringViewToString(info.device),
+						stringViewToString(info.description),
+						stringViewToString(info.architecture),
+						info.vendorID,
+						info.deviceID,
+						static_cast<uint32_t>(info.backendType));
+				}
+			}
+			lastNow_ = eos_now_ms();
+		}
+
+		if (!finishing_) {
+			if (frame_ >= options_.warmup + options_.frames) {
+				finishing_ = true;
+				return;
+			}
+			if (frame_ > 0 && frame_ >= options_.warmup) {
+				const double now = eos_now_ms();
+				accumulator_->recordFrameTime(now - lastNow_);
+				lastNow_ = now;
+			} else {
+				lastNow_ = eos_now_ms();
+			}
+			if (auto result = scene_->update(static_cast<double>(frame_) / 60.0); !result) {
+				fail("bench scene update failed: " + result.error().message);
+				return;
+			}
+			renderer_.beginFrame();
+			if (auto result = renderer_.render(
+					*scene_->scene,
+					scene_->view,
+					targetView_,
+					wgpu::TextureFormat::RGBA8Unorm,
+					options_.width,
+					options_.height);
+				!result) {
+				fail("render failed: " + result.error().message);
+				return;
+			}
+			if (frame_ >= options_.warmup)
+				accumulator_->recordFrame(frame_, renderer_.timings());
+			++frame_;
+		}
+
+		context_.poll();
+		const auto& timing = renderer_.gpuTimings();
+		if (timing && timing->frame > lastGpuFrame_) {
+			lastGpuFrame_ = timing->frame;
+			accumulator_->recordGpu(*timing);
+		}
+
+		if (context_.errorCount() != 0) {
+			fail("WebGPU reported validation/device errors");
+			return;
+		}
+
+		if (finishing_) {
+			++finishWait_;
+			const bool lastGpuArrived =
+				!context_.capabilities().timestampQuery || lastGpuFrame_ >= frame_ || finishWait_ > 60;
+			if (lastGpuArrived) {
+				accumulator_->setStats(renderer_.stats());
+				const std::string json = accumulator_->toJson();
+				finished_ = true;
+				emscripten_cancel_main_loop();
+				eos_publish_bench(json.c_str());
+			}
+		}
+	}
+
+	Options options_;
+	wgpu::Instance instance_;
+	eos::gpu::Context context_;
+	wgpu::Texture target_;
+	wgpu::TextureView targetView_;
+	eos::render::Renderer renderer_;
+	std::optional<eos::bench::BenchScene> scene_;
+	std::optional<eos::bench::BenchAccumulator> accumulator_;
+	uint32_t frame_ = 0;
+	uint64_t lastGpuFrame_ = 0;
+	double lastNow_ = 0.0;
+	uint32_t finishWait_ = 0;
+	bool rendererInitialized_ = false;
+	bool ready_ = false;
+	bool finishing_ = false;
+	bool finished_ = false;
+};
+
+} // namespace
+
+int main() {
+	auto* app = new BenchWebApp();
+	app->start();
+	return 0;
+}

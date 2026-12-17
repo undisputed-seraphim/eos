@@ -89,10 +89,11 @@ public:
 		eos::gpu::PipelineCache& pipelines,
 		wgpu::TextureFormat colorFormat) const;
 	[[nodiscard]] Result<wgpu::BindGroup>
-	ensureBindGroup(wgpu::Device device, uint32_t group, const FullscreenPassBindings& inputs);
+	ensureBindGroup(wgpu::Device device, uint32_t group, const FullscreenPassBindings& inputs, bool* created = nullptr);
 	// Advances the cache epoch and drops bind groups that were not used in the
 	// previous frame (for example after a target resize).
 	void beginFrame() noexcept;
+	[[nodiscard]] size_t cachedBindGroupCount(uint32_t group) const noexcept;
 
 private:
 	struct BindGroupKey {

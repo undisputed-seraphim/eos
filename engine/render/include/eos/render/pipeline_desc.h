@@ -31,8 +31,10 @@ enum class RenderPassType : uint8_t {
 enum class PipelineOwner : uint8_t {
 	Material,
 	Output,
-	Edges,
-	Bloom,
+	Edge,
+	EdgeMask,
+	BloomDown,
+	BloomUp,
 };
 
 inline constexpr uint32_t kPipelineVertexAttributeLimit = 16;

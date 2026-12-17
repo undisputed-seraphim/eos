@@ -17,6 +17,8 @@
 #include <utility>
 
 #include "eos/core/log.h"
+#include "eos/core/profile.h"
+#include "eos/core/timing.h"
 #include "eos/render/engine_layouts.h"
 #include "eos/render/frame_data.h"
 
@@ -616,6 +618,14 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 		capabilities_.depth32FloatStencil8);
 	upload_ = eos::gpu::UploadRing(queue_, &stats_);
 	frameGraph_ = eos::render::FrameGraph(device_);
+	frameGraph_.setStats(&stats_);
+	if (auto result = timestamps_.initialize(device_, capabilities_.timestampQuery); !result) {
+		EOS_LOG_WARN(kLogger, "timestamp queries unavailable: {}", result.error().message);
+		timestamps_.release();
+	} else if (capabilities_.timestampQuery) {
+		timestamps_.setEnabled(true);
+	}
+	frameGraph_.setTimestampQueries(&timestamps_);
 
 	const eos::builtin::MaterialAssets& builtins = eos::builtin::materialAssets();
 	const std::string_view outputJson = config.outputJson.empty() ? builtins.outputJson : config.outputJson;
@@ -690,7 +700,7 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 	if (!edgeJson.empty()) {
 		FullscreenPassConfig edgeConfig;
 		edgeConfig.label = "edge";
-		edgeConfig.owner = PipelineOwner::Edges;
+		edgeConfig.owner = PipelineOwner::Edge;
 		edgeConfig.renderPass = RenderPassType::Edges;
 		edgeConfig.blend = eos::material::BlendMode::Alpha;
 		edgeConfig.materialName = std::string(config.edgeName);
@@ -707,7 +717,7 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 			return makeError("edge pass requires an edge mask pack", "eos.render");
 		FullscreenPassConfig edgeMaskConfig;
 		edgeMaskConfig.label = "edge mask";
-		edgeMaskConfig.owner = PipelineOwner::Edges;
+		edgeMaskConfig.owner = PipelineOwner::EdgeMask;
 		edgeMaskConfig.renderPass = RenderPassType::Edges;
 		edgeMaskConfig.blend = eos::material::BlendMode::Opaque;
 		edgeMaskConfig.materialName = std::string(config.edgeMaskName);
@@ -726,7 +736,7 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 	{
 		FullscreenPassConfig bloomDownConfig;
 		bloomDownConfig.label = "bloom down";
-		bloomDownConfig.owner = PipelineOwner::Bloom;
+		bloomDownConfig.owner = PipelineOwner::BloomDown;
 		bloomDownConfig.renderPass = RenderPassType::Bloom;
 		bloomDownConfig.blend = eos::material::BlendMode::Opaque;
 		bloomDownConfig.materialName = std::string(config.bloomDownName);
@@ -740,7 +750,7 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 
 		FullscreenPassConfig bloomUpConfig;
 		bloomUpConfig.label = "bloom up";
-		bloomUpConfig.owner = PipelineOwner::Bloom;
+		bloomUpConfig.owner = PipelineOwner::BloomUp;
 		bloomUpConfig.renderPass = RenderPassType::Bloom;
 		bloomUpConfig.blend = eos::material::BlendMode::Additive;
 		bloomUpConfig.materialName = std::string(config.bloomUpName);
@@ -1532,24 +1542,6 @@ Result<void> Renderer::ensureDefaultVertexBuffer(uint32_t vertexCount) {
 		defaultVertexBufferSizes_[stream] = capacity;
 	}
 	return {};
-}
-
-void Renderer::bindVertexStreams(
-	wgpu::RenderPassEncoder& pass,
-	const Mesh& mesh,
-	const std::array<int8_t, kVertexStreamCount>& streamSlots) const {
-	for (uint32_t stream = 0; stream < kVertexStreamCount; ++stream) {
-		const int8_t slot = streamSlots[stream];
-		if (slot < 0)
-			continue;
-		const VertexStream& vertexStream = mesh.streams[stream];
-		if (vertexStream.buffer) {
-			pass.SetVertexBuffer(static_cast<uint32_t>(slot), vertexStream.buffer);
-		} else {
-			pass.SetVertexBuffer(
-				static_cast<uint32_t>(slot), defaultVertexBuffers_[stream], 0, defaultVertexBufferSizes_[stream]);
-		}
-	}
 }
 
 const std::array<int8_t, kVertexStreamCount>* Renderer::streamSlotsFor(
@@ -2397,6 +2389,12 @@ Result<void> Renderer::prepare(world::Scene& scene, wgpu::TextureFormat targetFo
 	return prepareScene(scene, targetFormat);
 }
 
+bool Renderer::anyEdgeGroupEnabled() const noexcept {
+	bool enabled = false;
+	edgeGroups_.forEach([&](EdgeGroupHandle, const EdgeGroupDesc& group) { enabled = enabled || group.enabled; });
+	return enabled;
+}
+
 bool Renderer::ready(wgpu::TextureFormat targetFormat) const {
 	if (!initialized() || preparedFormat_ != targetFormat)
 		return false;
@@ -2409,7 +2407,7 @@ bool Renderer::ready(wgpu::TextureFormat targetFormat) const {
 	};
 	if (!postReady(FullscreenPassId::Output))
 		return false;
-	if (postPasses_[static_cast<size_t>(FullscreenPassId::Edges)].configured() &&
+	if (postPasses_[static_cast<size_t>(FullscreenPassId::Edges)].configured() && anyEdgeGroupEnabled() &&
 		(!postReady(FullscreenPassId::Edges) || !postReady(FullscreenPassId::EdgeMask))) {
 		return false;
 	}
@@ -2436,65 +2434,6 @@ bool Renderer::ready(const View& view, wgpu::TextureFormat targetFormat) const {
 		   preparedPostPipelines_[up] && pipelines_.get(preparedPostPipelines_[up].pipelineId);
 }
 
-eos::math::AABB Renderer::worldBoundsFor(const RenderItem& item) const noexcept {
-	const Mesh* mesh = findMesh(item.mesh);
-	if (mesh == nullptr)
-		return eos::math::AABB::empty();
-	const uint32_t skin = deform_.resolve(item.skin);
-	const SkinResource* skinResource = deform_.get(item.skin);
-	const bool skinned = skin != 0 && skinResource != nullptr && !skinResource->palette.empty() &&
-						 mesh->maxJointIndex < skinResource->palette.size();
-	if (!skinned)
-		return eos::math::transformed(mesh->bounds, item.transform);
-	return skinBoundsCache_.query(skin, item.mesh.index, mesh->bounds, skinResource->palette);
-}
-
-void Renderer::sortRenderItems(std::span<const RenderItem> items, const world::Camera& camera) {
-	struct Sortable {
-		size_t index = 0;
-		SortKey key;
-	};
-
-	std::vector<Sortable> opaque;
-	std::vector<Sortable> transparentItems;
-	opaque.reserve(items.size());
-	transparentItems.reserve(items.size());
-	for (size_t index = 0; index < items.size(); ++index) {
-		const RenderItem& item = items[index];
-		if (!item.drawable || findMaterial(item.material) == nullptr || findMesh(item.mesh) == nullptr)
-			continue;
-		const MaterialInstance& material = *findMaterial(item.material);
-		const float depth = sortDepth(worldBoundsFor(item), eos::math::Mat4f::identity(), camera.position);
-		const uint32_t baseQueue =
-			item.queue != UINT32_MAX ? item.queue : applyQueueOffset(material.renderState.queue, material.queueOffset);
-		const SortKey key{
-			baseQueue,
-			item.priority != UINT32_MAX ? item.priority : material.renderState.priority,
-			item.forwardPipeline,
-			item.material.index,
-			item.mesh.index,
-			depth,
-		};
-		if (transparent(material))
-			transparentItems.push_back({index, key});
-		else
-			opaque.push_back({index, key});
-	}
-
-	std::stable_sort(
-		opaque.begin(), opaque.end(), [](const Sortable& a, const Sortable& b) { return opaqueLess(a.key, b.key); });
-	std::stable_sort(transparentItems.begin(), transparentItems.end(), [](const Sortable& a, const Sortable& b) {
-		return transparentLess(a.key, b.key);
-	});
-
-	renderItems_.clear();
-	renderItems_.reserve(opaque.size() + transparentItems.size());
-	for (const Sortable& entry : opaque)
-		renderItems_.push_back(items[entry.index]);
-	for (const Sortable& entry : transparentItems)
-		renderItems_.push_back(items[entry.index]);
-}
-
 uint32_t Renderer::resolvedStencilReference(const RenderItem& item) const noexcept {
 	if (item.stencilReference != UINT32_MAX)
 		return item.stencilReference;
@@ -2506,6 +2445,7 @@ uint32_t Renderer::resolvedStencilReference(const RenderItem& item) const noexce
 }
 
 void Renderer::buildBatches(const world::Camera& camera) {
+	(void)camera;
 	prepassBatches_.clear();
 	forwardDraws_.clear();
 	shadowBatches_.clear();
@@ -2517,7 +2457,8 @@ void Renderer::buildBatches(const world::Camera& camera) {
 		uint32_t lastMask = 0;
 		uint32_t lastStencil = UINT32_MAX;
 		for (size_t index = 0; index < renderItems_.size(); ++index) {
-			const RenderItem& item = renderItems_[index];
+			const ResolvedItem& resolvedEntry = renderItems_[index];
+			const RenderItem& item = resolvedEntry.item;
 			const Mesh* mesh = findMesh(item.mesh);
 			const MaterialInstance* material = findMaterial(item.material);
 			if (mesh == nullptr || material == nullptr) {
@@ -2598,7 +2539,8 @@ void Renderer::buildBatches(const world::Camera& camera) {
 		uint32_t lastMask = 0;
 		uint32_t lastStencil = UINT32_MAX;
 		for (size_t index = 0; index < renderItems_.size(); ++index) {
-			const RenderItem& item = renderItems_[index];
+			const ResolvedItem& resolvedEntry = renderItems_[index];
+			const RenderItem& item = resolvedEntry.item;
 			const Mesh* mesh = findMesh(item.mesh);
 			const MaterialInstance* material = findMaterial(item.material);
 			if (mesh == nullptr || material == nullptr) {
@@ -2636,7 +2578,7 @@ void Renderer::buildBatches(const world::Camera& camera) {
 			draw.key = {
 				queue,
 				priority,
-				sortDepth(worldBoundsFor(item), eos::math::Mat4f::identity(), camera.position),
+				resolvedEntry.depth,
 				static_cast<uint32_t>(index),
 				passOrder,
 				transparentDraw,
@@ -2686,16 +2628,17 @@ Result<void> Renderer::updateFrameData(const View& view, uint32_t width, uint32_
 
 	std::vector<eos::math::AABB> casterBounds;
 	casterBounds.reserve(renderItems_.size());
-	for (const RenderItem& item : renderItems_) {
+	for (const ResolvedItem& resolved : renderItems_) {
 		if (!view.shadows)
 			break;
+		const RenderItem& item = resolved.item;
 		const MaterialInstance* material = findMaterial(item.material);
 		const Mesh* mesh = findMesh(item.mesh);
 		if (!item.drawable || material == nullptr || mesh == nullptr || !material->castShadow)
 			continue;
 		if (!mesh->bounds.valid())
 			continue;
-		casterBounds.push_back(worldBoundsFor(item));
+		casterBounds.push_back(resolved.bounds);
 	}
 
 	const ShadowCascades cascades =
@@ -2771,7 +2714,7 @@ Result<void> Renderer::updateFrameData(const View& view, uint32_t width, uint32_
 	deform_.beginFrame();
 	FlatMap<uint32_t, uint32_t> skinOffsets;
 	for (size_t index = 0; index < renderItems_.size(); ++index) {
-		const RenderItem& item = renderItems_[index];
+		const RenderItem& item = renderItems_[index].item;
 		uint32_t slot = 0;
 		const auto found = objectSlots_.find(item.objectId);
 		if (found == objectSlots_.end()) {
@@ -2946,11 +2889,15 @@ Result<void> Renderer::render(
 	if (width == 0 || height == 0)
 		return makeError("render target has zero size", "eos.render");
 	stats_.reset();
+	timings_.reset();
 	skinBoundsCache_.advanceFrame();
-	if (auto result = prepareScene(scene, targetFormat, false); !result)
-		return result;
-	for (FullscreenPass& pass : postPasses_)
-		pass.beginFrame();
+	const auto phaseTimer = [&](double* slot) { return eos::core::ScopedTimer(timingsEnabled_ ? slot : nullptr); };
+	{
+		EOS_TRACY_ZONE("render.prepare");
+		const eos::core::ScopedTimer timer = phaseTimer(&timings_.prepareMs);
+		if (auto result = prepareScene(scene, targetFormat, false); !result)
+			return result;
+	}
 
 	const auto requirePostPipeline = [&](FullscreenPassId id, const char* name) -> Result<wgpu::RenderPipeline> {
 		const size_t index = static_cast<size_t>(id);
@@ -2971,9 +2918,10 @@ Result<void> Renderer::render(
 	const wgpu::RenderPipeline outputPipeline = *outputPipelineResult;
 
 	const bool edgesConfigured = postPasses_[static_cast<size_t>(FullscreenPassId::Edges)].configured();
+	const bool edgesActive = edgesConfigured && anyEdgeGroupEnabled();
 	wgpu::RenderPipeline edgePipeline;
 	wgpu::RenderPipeline edgeMaskPipeline;
-	if (edgesConfigured) {
+	if (edgesActive) {
 		auto edge = requirePostPipeline(FullscreenPassId::Edges, "edge");
 		if (!edge)
 			return makeError(edge.error().message, edge.error().code);
@@ -3003,395 +2951,390 @@ Result<void> Renderer::render(
 		bloomUpPipeline = *up;
 	}
 
-	sortRenderItems(preparedItems_, sceneExtractor_.camera());
-	buildBatches(sceneExtractor_.camera());
-	if (auto result = updateFrameData(view, width, height); !result)
-		return result;
+	{
+		EOS_TRACY_ZONE("render.sort");
+		const eos::core::ScopedTimer timer = phaseTimer(&timings_.sortMs);
+		sortRenderItems(preparedItems_, sceneExtractor_.camera());
+	}
+	{
+		EOS_TRACY_ZONE("render.batch");
+		const eos::core::ScopedTimer timer = phaseTimer(&timings_.batchMs);
+		buildBatches(sceneExtractor_.camera());
+	}
+	{
+		EOS_TRACY_ZONE("render.upload");
+		const eos::core::ScopedTimer timer = phaseTimer(&timings_.uploadMs);
+		if (auto result = updateFrameData(view, width, height); !result)
+			return result;
+	}
 	if (!objectBindGroup_)
 		return makeError("object bind group is not ready", "eos.render");
-	frameGraph_.beginFrame();
 
-	const auto createTexture = [&](uint64_t key,
-								   wgpu::TextureFormat format,
-								   uint32_t textureWidth,
-								   uint32_t textureHeight,
-								   uint32_t samples,
-								   wgpu::TextureUsage usage,
-								   const char* label) {
-		eos::render::TextureDesc descriptor{};
-		descriptor.label = label;
-		descriptor.format = format;
-		descriptor.width = textureWidth;
-		descriptor.height = textureHeight;
-		descriptor.sampleCount = samples;
-		descriptor.usage = usage;
-		return frameGraph_.createTexture(key, descriptor);
-	};
-
-	const auto prepassDepth = createTexture(
-		1,
-		wgpu::TextureFormat::Depth32Float,
-		width,
-		height,
-		1,
-		wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
-		"prepass depth");
-	const auto prepassNormal = createTexture(
-		2,
-		wgpu::TextureFormat::RGBA16Float,
-		width,
-		height,
-		1,
-		wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
-		"prepass normal");
-	const auto prepassId = createTexture(
-		3,
-		wgpu::TextureFormat::R32Uint,
-		width,
-		height,
-		1,
-		wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
-		"prepass id");
-	const auto hdrMsaa = createTexture(
-		4, wgpu::TextureFormat::RGBA16Float, width, height, 4, wgpu::TextureUsage::RenderAttachment, "hdr msaa");
-	const auto hdrResolved = createTexture(
-		5,
-		wgpu::TextureFormat::RGBA16Float,
-		width,
-		height,
-		1,
-		wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
-		"hdr resolved");
-	const auto depthMsaa =
-		createTexture(6, depthStencilFormat_, width, height, 4, wgpu::TextureUsage::RenderAttachment, "depth msaa");
-	const auto finalTarget = frameGraph_.importTexture(7, {}, target, "final");
-	const auto edgeMask = createTexture(
-		8,
-		wgpu::TextureFormat::R32Uint,
-		width,
-		height,
-		1,
-		wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
-		"edge mask");
-
-	bool anyEdgeGroupEnabled = false;
-	edgeGroups_.forEach([&](EdgeGroupHandle, const EdgeGroupDesc& group) {
-		anyEdgeGroupEnabled = anyEdgeGroupEnabled || group.enabled;
-	});
-	const bool edgesActive = edgesConfigured && anyEdgeGroupEnabled;
-	if (edgesActive) {
-		// The prepass exists for the screen-space edge mask. When no edge group
-		// is enabled its producers are dead and the frame graph culls the pass.
-		frameGraph_.preserve(prepassNormal);
-		frameGraph_.preserve(prepassId);
-		frameGraph_.preserve(prepassDepth);
-	}
-
-	const uint32_t bloomLevels = bloomRequested ? requestedBloomLevels : 0;
-	const bool bloomActive = bloomLevels > 0;
-	std::array<FrameTextureHandle, kBloomMaxLevels> bloomHandles{};
-	std::array<uint32_t, kBloomMaxLevels> bloomWidths{};
-	std::array<uint32_t, kBloomMaxLevels> bloomHeights{};
-	if (bloomActive) {
-		uint32_t bloomWidth = width / 2;
-		uint32_t bloomHeight = height / 2;
-		for (uint32_t level = 0; level < bloomLevels; ++level) {
-			bloomWidths[level] = std::max(1u, bloomWidth);
-			bloomHeights[level] = std::max(1u, bloomHeight);
-			bloomHandles[level] = createTexture(
-				20 + level,
-				wgpu::TextureFormat::RGBA16Float,
-				bloomWidths[level],
-				bloomHeights[level],
-				1,
-				wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
-				"bloom level");
-			bloomWidth = std::max(1u, bloomWidth / 2);
-			bloomHeight = std::max(1u, bloomHeight / 2);
-		}
-		for (uint32_t level = 0; level < bloomLevels; ++level)
-			frameGraph_.prepareTexture(bloomHandles[level]);
-	}
-
-	frameGraph_.prepareTexture(hdrResolved);
-	wgpu::BindGroup hdrBindGroup;
+	wgpu::CommandBuffer commands;
 	{
-		FullscreenPassBindings bindings;
-		bindings.views[0] = frameGraph_.textureView(hdrResolved);
-		bindings.sampler = hdrSampler_;
-		auto group = postPasses_[static_cast<size_t>(FullscreenPassId::Output)].ensureBindGroup(device_, 0, bindings);
-		if (!group)
-			return makeError(group.error().message, group.error().code);
-		hdrBindGroup = *group;
-	}
-	wgpu::BindGroup outputParamsBindGroup;
-	{
-		FullscreenPassBindings bindings;
-		bindings.buffers[0] = outputBuffer_;
-		auto group = postPasses_[static_cast<size_t>(FullscreenPassId::Output)].ensureBindGroup(device_, 1, bindings);
-		if (!group)
-			return makeError(group.error().message, group.error().code);
-		outputParamsBindGroup = *group;
-	}
+		EOS_TRACY_ZONE("render.encode");
+		const eos::core::ScopedTimer timer = phaseTimer(&timings_.encodeMs);
+		frameGraph_.beginFrame();
 
-	wgpu::BindGroup edgeMaskBindGroup;
-	wgpu::BindGroup edgeBindGroup;
-	if (edgesActive) {
-		frameGraph_.prepareTexture(prepassDepth);
-		frameGraph_.prepareTexture(prepassNormal);
-		frameGraph_.prepareTexture(prepassId);
-		frameGraph_.prepareTexture(edgeMask);
-		FullscreenPassBindings maskBindings;
-		maskBindings.views[0] = frameGraph_.textureView(prepassDepth);
-		maskBindings.views[1] = frameGraph_.textureView(prepassNormal);
-		maskBindings.views[2] = frameGraph_.textureView(prepassId);
-		maskBindings.buffers[0] = edgeParamsBuffer_;
-		maskBindings.buffers[1] = edgeGroupBuffer_;
-		auto maskGroup =
-			postPasses_[static_cast<size_t>(FullscreenPassId::EdgeMask)].ensureBindGroup(device_, 0, maskBindings);
-		if (!maskGroup)
-			return makeError(maskGroup.error().message, maskGroup.error().code);
-		edgeMaskBindGroup = *maskGroup;
-
-		FullscreenPassBindings edgeBindings;
-		edgeBindings.views[0] = frameGraph_.textureView(edgeMask);
-		edgeBindings.buffers[0] = edgeParamsBuffer_;
-		edgeBindings.buffers[1] = edgeGroupBuffer_;
-		auto edgeGroup =
-			postPasses_[static_cast<size_t>(FullscreenPassId::Edges)].ensureBindGroup(device_, 0, edgeBindings);
-		if (!edgeGroup)
-			return makeError(edgeGroup.error().message, edgeGroup.error().code);
-		edgeBindGroup = *edgeGroup;
-	}
-
-	std::array<wgpu::BindGroup, kBloomMaxLevels> bloomDownGroups{};
-	std::array<wgpu::BindGroup, kBloomMaxLevels> bloomUpGroups{};
-	if (bloomActive) {
-		const auto nonNegative = [](float value, float fallback) {
-			return std::isfinite(value) ? std::max(value, 0.0f) : fallback;
+		const auto createTexture = [&](uint64_t key,
+									   wgpu::TextureFormat format,
+									   uint32_t textureWidth,
+									   uint32_t textureHeight,
+									   uint32_t samples,
+									   wgpu::TextureUsage usage,
+									   const char* label) {
+			eos::render::TextureDesc descriptor{};
+			descriptor.label = label;
+			descriptor.format = format;
+			descriptor.width = textureWidth;
+			descriptor.height = textureHeight;
+			descriptor.sampleCount = samples;
+			descriptor.usage = usage;
+			return frameGraph_.createTexture(key, descriptor);
 		};
-		const float threshold = nonNegative(view.bloom.threshold, 1.0f);
-		const float knee = nonNegative(view.bloom.knee, 0.5f);
-		const float intensity = nonNegative(view.bloom.intensity, 0.5f);
-		const float finalIntensity = intensity * (kBloomIntensityReferenceLevels / static_cast<float>(bloomLevels));
-		for (uint32_t level = 0; level < bloomLevels; ++level) {
-			const uint32_t sourceWidth = level == 0 ? width : bloomWidths[level - 1];
-			const uint32_t sourceHeight = level == 0 ? height : bloomHeights[level - 1];
-			BloomParams params{};
-			params.settings = {threshold, knee, 1.0f, level == 0 ? 1.0f : 0.0f};
-			params.texel = {
-				1.0f / static_cast<float>(sourceWidth), 1.0f / static_cast<float>(sourceHeight), 0.0f, 0.0f};
-			if (auto result = upload_.write(
-					bloomParamsBuffer_, static_cast<uint64_t>(level) * bloomParamsStride_, &params, sizeof(params));
-				!result) {
-				return result;
+
+		const auto prepassDepth = createTexture(
+			1,
+			wgpu::TextureFormat::Depth32Float,
+			width,
+			height,
+			1,
+			wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
+			"prepass depth");
+		const auto prepassNormal = createTexture(
+			2,
+			wgpu::TextureFormat::RGBA16Float,
+			width,
+			height,
+			1,
+			wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
+			"prepass normal");
+		const auto prepassId = createTexture(
+			3,
+			wgpu::TextureFormat::R32Uint,
+			width,
+			height,
+			1,
+			wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
+			"prepass id");
+		const auto hdrMsaa = createTexture(
+			4, wgpu::TextureFormat::RGBA16Float, width, height, 4, wgpu::TextureUsage::RenderAttachment, "hdr msaa");
+		const auto hdrResolved = createTexture(
+			5,
+			wgpu::TextureFormat::RGBA16Float,
+			width,
+			height,
+			1,
+			wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
+			"hdr resolved");
+		const auto depthMsaa =
+			createTexture(6, depthStencilFormat_, width, height, 4, wgpu::TextureUsage::RenderAttachment, "depth msaa");
+		const auto finalTarget = frameGraph_.importTexture(7, {}, target, "final");
+		const auto edgeMask = createTexture(
+			8,
+			wgpu::TextureFormat::R32Uint,
+			width,
+			height,
+			1,
+			wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
+			"edge mask");
+
+		if (edgesActive) {
+			// The prepass exists for the screen-space edge mask. When no edge group
+			// is enabled its producers are dead and the frame graph culls the pass.
+			frameGraph_.preserve(prepassNormal);
+			frameGraph_.preserve(prepassId);
+			frameGraph_.preserve(prepassDepth);
+		}
+
+		const uint32_t bloomLevels = bloomRequested ? requestedBloomLevels : 0;
+		const bool bloomActive = bloomLevels > 0;
+		std::array<FrameTextureHandle, kBloomMaxLevels> bloomHandles{};
+		std::array<uint32_t, kBloomMaxLevels> bloomWidths{};
+		std::array<uint32_t, kBloomMaxLevels> bloomHeights{};
+		if (bloomActive) {
+			uint32_t bloomWidth = width / 2;
+			uint32_t bloomHeight = height / 2;
+			for (uint32_t level = 0; level < bloomLevels; ++level) {
+				bloomWidths[level] = std::max(1u, bloomWidth);
+				bloomHeights[level] = std::max(1u, bloomHeight);
+				bloomHandles[level] = createTexture(
+					20 + level,
+					wgpu::TextureFormat::RGBA16Float,
+					bloomWidths[level],
+					bloomHeights[level],
+					1,
+					wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
+					"bloom level");
+				bloomWidth = std::max(1u, bloomWidth / 2);
+				bloomHeight = std::max(1u, bloomHeight / 2);
 			}
-			const FrameTextureHandle sourceHandle = level == 0 ? hdrResolved : bloomHandles[level - 1];
+			for (uint32_t level = 0; level < bloomLevels; ++level)
+				frameGraph_.prepareTexture(bloomHandles[level]);
+		}
+
+		frameGraph_.prepareTexture(hdrResolved);
+		wgpu::BindGroup hdrBindGroup;
+		{
 			FullscreenPassBindings bindings;
-			bindings.views[0] = frameGraph_.textureView(sourceHandle);
-			bindings.buffers[0] = bloomParamsBuffer_;
-			bindings.bufferOffsets[0] = static_cast<uint64_t>(level) * bloomParamsStride_;
+			bindings.views[0] = frameGraph_.textureView(hdrResolved);
 			bindings.sampler = hdrSampler_;
-			auto group =
-				postPasses_[static_cast<size_t>(FullscreenPassId::BloomDown)].ensureBindGroup(device_, 0, bindings);
+			bool created = false;
+			auto group = postPasses_[static_cast<size_t>(FullscreenPassId::Output)].ensureBindGroup(
+				device_, 0, bindings, &created);
 			if (!group)
 				return makeError(group.error().message, group.error().code);
-			bloomDownGroups[level] = *group;
-		}
-		for (uint32_t index = 0; index < bloomLevels; ++index) {
-			const uint32_t sourceIndex = bloomLevels - 1 - index;
-			const uint32_t slot = kBloomMaxLevels + index;
-			BloomParams params{};
-			params.settings = {0.0f, 0.0f, index == bloomLevels - 1 ? finalIntensity : 1.0f, 0.0f};
-			params.texel = {
-				1.0f / static_cast<float>(bloomWidths[sourceIndex]),
-				1.0f / static_cast<float>(bloomHeights[sourceIndex]),
-				0.0f,
-				0.0f};
-			if (auto result = upload_.write(
-					bloomParamsBuffer_, static_cast<uint64_t>(slot) * bloomParamsStride_, &params, sizeof(params));
-				!result) {
-				return result;
+			if (created) {
+				++stats_.wgpuCalls;
+				++stats_.bindGroupsCreated;
 			}
-			frameGraph_.prepareTexture(bloomHandles[sourceIndex]);
+			hdrBindGroup = *group;
+		}
+		wgpu::BindGroup outputParamsBindGroup;
+		{
 			FullscreenPassBindings bindings;
-			bindings.views[0] = frameGraph_.textureView(bloomHandles[sourceIndex]);
-			bindings.buffers[0] = bloomParamsBuffer_;
-			bindings.bufferOffsets[0] = static_cast<uint64_t>(slot) * bloomParamsStride_;
-			bindings.sampler = hdrSampler_;
-			auto group =
-				postPasses_[static_cast<size_t>(FullscreenPassId::BloomUp)].ensureBindGroup(device_, 0, bindings);
+			bindings.buffers[0] = outputBuffer_;
+			bool created = false;
+			auto group = postPasses_[static_cast<size_t>(FullscreenPassId::Output)].ensureBindGroup(
+				device_, 1, bindings, &created);
 			if (!group)
 				return makeError(group.error().message, group.error().code);
-			bloomUpGroups[index] = *group;
+			if (created) {
+				++stats_.wgpuCalls;
+				++stats_.bindGroupsCreated;
+			}
+			outputParamsBindGroup = *group;
 		}
-	}
 
-	DrawRecorder* const drawRecorder = this;
-	const std::span<const uint32_t> passOffsets(passParamsOffsets_.data(), passParamsOffsets_.size());
-	{
-		ShadowPassInputs inputs;
-		inputs.cascadeViews =
-			std::span<const wgpu::TextureView>(shadowCascadeViews_.data(), shadowCascadeViews_.size());
-		inputs.shadowCastingBindGroup = shadowCastingBindGroup_;
-		inputs.passParamsBindGroup = passParamsBindGroup_;
-		inputs.passParamsOffsets = passOffsets;
-		inputs.objectBindGroup = objectBindGroup_;
-		inputs.batches = shadowBatches_;
-		inputs.stats = &stats_;
-		inputs.drawRecorder = drawRecorder;
-		ShadowPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
-	}
-	{
-		PrepassPassInputs inputs;
-		inputs.depth = prepassDepth;
-		inputs.normal = prepassNormal;
-		inputs.id = prepassId;
-		inputs.viewBindGroup = viewBindGroup_;
-		inputs.passParamsBindGroup = passParamsBindGroup_;
-		inputs.passParamsOffsets = passOffsets;
-		inputs.objectBindGroup = objectBindGroup_;
-		inputs.batches = prepassBatches_;
-		inputs.stats = &stats_;
-		inputs.drawRecorder = drawRecorder;
-		PrepassPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
-	}
-	{
-		ForwardPassInputs inputs;
-		inputs.color = hdrMsaa;
-		inputs.resolved = hdrResolved;
-		inputs.depth = depthMsaa;
-		inputs.viewBindGroup = viewBindGroup_;
-		inputs.passParamsBindGroup = passParamsBindGroup_;
-		inputs.passParamsOffsets = passOffsets;
-		inputs.objectBindGroup = objectBindGroup_;
-		inputs.forwardDraws = forwardDraws_;
-		inputs.stats = &stats_;
-		inputs.drawRecorder = drawRecorder;
-		ForwardPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
-	}
-	if (edgesActive) {
-		EdgeMaskPassInputs maskInputs;
-		maskInputs.depth = prepassDepth;
-		maskInputs.normal = prepassNormal;
-		maskInputs.id = prepassId;
-		maskInputs.target = edgeMask;
-		maskInputs.bindGroup = edgeMaskBindGroup;
-		maskInputs.pipeline = edgeMaskPipeline;
-		maskInputs.stats = &stats_;
-		EdgeMaskPass{}.addToFrameGraph(frameGraph_, std::move(maskInputs));
+		wgpu::BindGroup edgeMaskBindGroup;
+		wgpu::BindGroup edgeBindGroup;
+		if (edgesActive) {
+			frameGraph_.prepareTexture(prepassDepth);
+			frameGraph_.prepareTexture(prepassNormal);
+			frameGraph_.prepareTexture(prepassId);
+			frameGraph_.prepareTexture(edgeMask);
+			FullscreenPassBindings maskBindings;
+			maskBindings.views[0] = frameGraph_.textureView(prepassDepth);
+			maskBindings.views[1] = frameGraph_.textureView(prepassNormal);
+			maskBindings.views[2] = frameGraph_.textureView(prepassId);
+			maskBindings.buffers[0] = edgeParamsBuffer_;
+			maskBindings.buffers[1] = edgeGroupBuffer_;
+			bool created = false;
+			auto maskGroup = postPasses_[static_cast<size_t>(FullscreenPassId::EdgeMask)].ensureBindGroup(
+				device_, 0, maskBindings, &created);
+			if (!maskGroup)
+				return makeError(maskGroup.error().message, maskGroup.error().code);
+			if (created) {
+				++stats_.wgpuCalls;
+				++stats_.bindGroupsCreated;
+			}
+			edgeMaskBindGroup = *maskGroup;
 
-		EdgePassInputs edgeInputs;
-		edgeInputs.target = hdrResolved;
-		edgeInputs.mask = edgeMask;
-		edgeInputs.bindGroup = edgeBindGroup;
-		edgeInputs.pipeline = edgePipeline;
-		edgeInputs.stats = &stats_;
-		EdgePass{}.addToFrameGraph(frameGraph_, std::move(edgeInputs));
-	}
-	if (bloomActive) {
-		for (uint32_t level = 0; level < bloomLevels; ++level) {
-			BloomDownPassInputs inputs;
-			inputs.index = level;
-			inputs.source = level == 0 ? hdrResolved : bloomHandles[level - 1];
-			inputs.target = bloomHandles[level];
-			inputs.bindGroup = bloomDownGroups[level];
-			inputs.pipeline = bloomDownPipeline;
+			FullscreenPassBindings edgeBindings;
+			edgeBindings.views[0] = frameGraph_.textureView(edgeMask);
+			edgeBindings.buffers[0] = edgeParamsBuffer_;
+			edgeBindings.buffers[1] = edgeGroupBuffer_;
+			bool createdEdge = false;
+			auto edgeGroup = postPasses_[static_cast<size_t>(FullscreenPassId::Edges)].ensureBindGroup(
+				device_, 0, edgeBindings, &createdEdge);
+			if (!edgeGroup)
+				return makeError(edgeGroup.error().message, edgeGroup.error().code);
+			if (createdEdge) {
+				++stats_.wgpuCalls;
+				++stats_.bindGroupsCreated;
+			}
+			edgeBindGroup = *edgeGroup;
+		}
+
+		std::array<wgpu::BindGroup, kBloomMaxLevels> bloomDownGroups{};
+		std::array<wgpu::BindGroup, kBloomMaxLevels> bloomUpGroups{};
+		if (bloomActive) {
+			const auto nonNegative = [](float value, float fallback) {
+				return std::isfinite(value) ? std::max(value, 0.0f) : fallback;
+			};
+			const float threshold = nonNegative(view.bloom.threshold, 1.0f);
+			const float knee = nonNegative(view.bloom.knee, 0.5f);
+			const float intensity = nonNegative(view.bloom.intensity, 0.5f);
+			const float finalIntensity = intensity * (kBloomIntensityReferenceLevels / static_cast<float>(bloomLevels));
+			for (uint32_t level = 0; level < bloomLevels; ++level) {
+				const uint32_t sourceWidth = level == 0 ? width : bloomWidths[level - 1];
+				const uint32_t sourceHeight = level == 0 ? height : bloomHeights[level - 1];
+				BloomParams params{};
+				params.settings = {threshold, knee, 1.0f, level == 0 ? 1.0f : 0.0f};
+				params.texel = {
+					1.0f / static_cast<float>(sourceWidth), 1.0f / static_cast<float>(sourceHeight), 0.0f, 0.0f};
+				if (auto result = upload_.write(
+						bloomParamsBuffer_, static_cast<uint64_t>(level) * bloomParamsStride_, &params, sizeof(params));
+					!result) {
+					return result;
+				}
+				const FrameTextureHandle sourceHandle = level == 0 ? hdrResolved : bloomHandles[level - 1];
+				FullscreenPassBindings bindings;
+				bindings.views[0] = frameGraph_.textureView(sourceHandle);
+				bindings.buffers[0] = bloomParamsBuffer_;
+				bindings.bufferOffsets[0] = static_cast<uint64_t>(level) * bloomParamsStride_;
+				bindings.sampler = hdrSampler_;
+				bool created = false;
+				auto group = postPasses_[static_cast<size_t>(FullscreenPassId::BloomDown)].ensureBindGroup(
+					device_, 0, bindings, &created);
+				if (!group)
+					return makeError(group.error().message, group.error().code);
+				if (created) {
+					++stats_.wgpuCalls;
+					++stats_.bindGroupsCreated;
+				}
+				bloomDownGroups[level] = *group;
+			}
+			for (uint32_t index = 0; index < bloomLevels; ++index) {
+				const uint32_t sourceIndex = bloomLevels - 1 - index;
+				const uint32_t slot = kBloomMaxLevels + index;
+				BloomParams params{};
+				params.settings = {0.0f, 0.0f, index == bloomLevels - 1 ? finalIntensity : 1.0f, 0.0f};
+				params.texel = {
+					1.0f / static_cast<float>(bloomWidths[sourceIndex]),
+					1.0f / static_cast<float>(bloomHeights[sourceIndex]),
+					0.0f,
+					0.0f};
+				if (auto result = upload_.write(
+						bloomParamsBuffer_, static_cast<uint64_t>(slot) * bloomParamsStride_, &params, sizeof(params));
+					!result) {
+					return result;
+				}
+				frameGraph_.prepareTexture(bloomHandles[sourceIndex]);
+				FullscreenPassBindings bindings;
+				bindings.views[0] = frameGraph_.textureView(bloomHandles[sourceIndex]);
+				bindings.buffers[0] = bloomParamsBuffer_;
+				bindings.bufferOffsets[0] = static_cast<uint64_t>(slot) * bloomParamsStride_;
+				bindings.sampler = hdrSampler_;
+				bool created = false;
+				auto group = postPasses_[static_cast<size_t>(FullscreenPassId::BloomUp)].ensureBindGroup(
+					device_, 0, bindings, &created);
+				if (!group)
+					return makeError(group.error().message, group.error().code);
+				if (created) {
+					++stats_.wgpuCalls;
+					++stats_.bindGroupsCreated;
+				}
+				bloomUpGroups[index] = *group;
+			}
+		}
+
+		DrawRecorder* const drawRecorder = this;
+		const std::span<const uint32_t> passOffsets(passParamsOffsets_.data(), passParamsOffsets_.size());
+		{
+			ShadowPassInputs inputs;
+			inputs.cascadeViews =
+				std::span<const wgpu::TextureView>(shadowCascadeViews_.data(), shadowCascadeViews_.size());
+			inputs.shadowCastingBindGroup = shadowCastingBindGroup_;
+			inputs.passParamsBindGroup = passParamsBindGroup_;
+			inputs.passParamsOffsets = passOffsets;
+			inputs.objectBindGroup = objectBindGroup_;
+			inputs.batches = shadowBatches_;
 			inputs.stats = &stats_;
-			BloomDownPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
+			inputs.drawRecorder = drawRecorder;
+			ShadowPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
 		}
-		for (uint32_t index = 0; index < bloomLevels; ++index) {
-			const uint32_t sourceIndex = bloomLevels - 1 - index;
-			const FrameTextureHandle source = bloomHandles[sourceIndex];
-			const FrameTextureHandle bloomTarget =
-				index == bloomLevels - 1 ? hdrResolved : bloomHandles[sourceIndex - 1];
-			BloomUpPassInputs inputs;
-			inputs.index = index;
-			inputs.source = source;
-			inputs.target = bloomTarget;
-			inputs.bindGroup = bloomUpGroups[index];
-			inputs.pipeline = bloomUpPipeline;
+		{
+			PrepassPassInputs inputs;
+			inputs.depth = prepassDepth;
+			inputs.normal = prepassNormal;
+			inputs.id = prepassId;
+			inputs.viewBindGroup = viewBindGroup_;
+			inputs.passParamsBindGroup = passParamsBindGroup_;
+			inputs.passParamsOffsets = passOffsets;
+			inputs.objectBindGroup = objectBindGroup_;
+			inputs.batches = prepassBatches_;
 			inputs.stats = &stats_;
-			BloomUpPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
+			inputs.drawRecorder = drawRecorder;
+			PrepassPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
 		}
+		{
+			ForwardPassInputs inputs;
+			inputs.color = hdrMsaa;
+			inputs.resolved = hdrResolved;
+			inputs.depth = depthMsaa;
+			inputs.viewBindGroup = viewBindGroup_;
+			inputs.passParamsBindGroup = passParamsBindGroup_;
+			inputs.passParamsOffsets = passOffsets;
+			inputs.objectBindGroup = objectBindGroup_;
+			inputs.forwardDraws = forwardDraws_;
+			inputs.stats = &stats_;
+			inputs.drawRecorder = drawRecorder;
+			ForwardPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
+		}
+		if (edgesActive) {
+			EdgeMaskPassInputs maskInputs;
+			maskInputs.depth = prepassDepth;
+			maskInputs.normal = prepassNormal;
+			maskInputs.id = prepassId;
+			maskInputs.target = edgeMask;
+			maskInputs.bindGroup = edgeMaskBindGroup;
+			maskInputs.pipeline = edgeMaskPipeline;
+			maskInputs.stats = &stats_;
+			EdgeMaskPass{}.addToFrameGraph(frameGraph_, std::move(maskInputs));
+
+			EdgePassInputs edgeInputs;
+			edgeInputs.target = hdrResolved;
+			edgeInputs.mask = edgeMask;
+			edgeInputs.bindGroup = edgeBindGroup;
+			edgeInputs.pipeline = edgePipeline;
+			edgeInputs.stats = &stats_;
+			EdgePass{}.addToFrameGraph(frameGraph_, std::move(edgeInputs));
+		}
+		if (bloomActive) {
+			for (uint32_t level = 0; level < bloomLevels; ++level) {
+				BloomDownPassInputs inputs;
+				inputs.index = level;
+				inputs.source = level == 0 ? hdrResolved : bloomHandles[level - 1];
+				inputs.target = bloomHandles[level];
+				inputs.bindGroup = bloomDownGroups[level];
+				inputs.pipeline = bloomDownPipeline;
+				inputs.stats = &stats_;
+				BloomDownPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
+			}
+			for (uint32_t index = 0; index < bloomLevels; ++index) {
+				const uint32_t sourceIndex = bloomLevels - 1 - index;
+				const FrameTextureHandle source = bloomHandles[sourceIndex];
+				const FrameTextureHandle bloomTarget =
+					index == bloomLevels - 1 ? hdrResolved : bloomHandles[sourceIndex - 1];
+				BloomUpPassInputs inputs;
+				inputs.index = index;
+				inputs.source = source;
+				inputs.target = bloomTarget;
+				inputs.bindGroup = bloomUpGroups[index];
+				inputs.pipeline = bloomUpPipeline;
+				inputs.stats = &stats_;
+				BloomUpPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
+			}
+		}
+		{
+			OutputPassInputs inputs;
+			inputs.resolved = hdrResolved;
+			inputs.target = finalTarget;
+			inputs.hdrBindGroup = hdrBindGroup;
+			inputs.outputParamsBindGroup = outputParamsBindGroup;
+			inputs.pipeline = outputPipeline;
+			inputs.stats = &stats_;
+			OutputPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
+		}
+
+		++stats_.wgpuCalls;
+		wgpu::CommandEncoder encoder = device_.CreateCommandEncoder();
+		frameGraph_.compile();
+		if (timestamps_.beginFrame(timestampFrame_ + 1))
+			++timestampFrame_;
+		frameGraph_.execute(encoder);
+		++stats_.wgpuCalls;
+		commands = encoder.Finish();
 	}
 	{
-		OutputPassInputs inputs;
-		inputs.resolved = hdrResolved;
-		inputs.target = finalTarget;
-		inputs.hdrBindGroup = hdrBindGroup;
-		inputs.outputParamsBindGroup = outputParamsBindGroup;
-		inputs.pipeline = outputPipeline;
-		inputs.stats = &stats_;
-		OutputPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
+		EOS_TRACY_ZONE("render.submit");
+		const eos::core::ScopedTimer timer = phaseTimer(&timings_.submitMs);
+		queue_.Submit(1, &commands);
+		++stats_.wgpuCalls;
+		timestamps_.afterSubmit(queue_);
 	}
-
-	frameGraph_.compile();
-	wgpu::CommandEncoder encoder = device_.CreateCommandEncoder();
-	frameGraph_.execute(encoder);
-	wgpu::CommandBuffer commands = encoder.Finish();
-	queue_.Submit(1, &commands);
 	return {};
-}
-
-void Renderer::drawBatches(
-	wgpu::RenderPassEncoder& pass,
-	std::span<const Batch> batches,
-	eos::material::PassKind kind) {
-	for (const Batch& batch : batches) {
-		const MaterialInstance& material = materials_[batch.material];
-		const Mesh& mesh = meshes_[batch.mesh];
-		if (!mesh.indexCount)
-			continue;
-		const PipelineRef* runtime = pipelineFor(material, kind, batch.featureMask);
-		if (runtime == nullptr)
-			continue;
-		const wgpu::RenderPipeline pipeline = pipelines_.get(runtime->pipelineId);
-		if (!pipeline)
-			continue;
-		pass.SetPipeline(pipeline);
-		wgpu::BindGroup bindGroup = material.bindGroup;
-		if (kind == eos::material::PassKind::Prepass && material.prepassBindGroup)
-			bindGroup = material.prepassBindGroup;
-		if (kind == eos::material::PassKind::Shadow && material.shadowBindGroup)
-			bindGroup = material.shadowBindGroup;
-		pass.SetBindGroup(2, bindGroup);
-		const uint32_t reference =
-			batch.stencilReference != UINT32_MAX ? batch.stencilReference : stateFor(material, kind).stencil.reference;
-		pass.SetStencilReference(reference);
-		const auto* slots = streamSlotsFor(material, kind, batch.featureMask);
-		if (!slots)
-			continue;
-		bindVertexStreams(pass, mesh, *slots);
-		pass.SetIndexBuffer(mesh.indexBuffer, wgpu::IndexFormat::Uint32);
-		pass.DrawIndexed(mesh.indexCount, batch.instanceCount, 0, 0, batch.firstInstance);
-
-		switch (kind) {
-		case eos::material::PassKind::Shadow:
-			++stats_.shadowDraws;
-			stats_.shadowInstances += batch.instanceCount;
-			break;
-		case eos::material::PassKind::Prepass:
-			++stats_.draws;
-			stats_.instances += batch.instanceCount;
-			++stats_.prepassDraws;
-			stats_.prepassInstances += batch.instanceCount;
-			break;
-		case eos::material::PassKind::Forward:
-		case eos::material::PassKind::Outline:
-		case eos::material::PassKind::Overlay:
-		case eos::material::PassKind::Eyebrow:
-			++stats_.draws;
-			stats_.instances += batch.instanceCount;
-			++stats_.forwardDraws;
-			stats_.forwardInstances += batch.instanceCount;
-			break;
-		default:
-			break;
-		}
-		stats_.bindGroups += 3;
-		++stats_.pipelineBinds;
-	}
 }
 
 Result<void> Renderer::ensureEdgeGroupBuffer(uint32_t count) {
@@ -3787,6 +3730,12 @@ void Renderer::shutdown() {
 	debugInstanceCharacters_ = 0;
 	debugInstanceEdgeGroups_ = 0;
 	stats_.reset();
+	timestamps_.release();
+	drawState_ = {};
+	resolvedItems_.clear();
+	renderItems_.clear();
+	sortScratch_.opaque.clear();
+	sortScratch_.transparentItems.clear();
 	upload_ = {};
 	queue_ = nullptr;
 	device_ = nullptr;

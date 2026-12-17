@@ -90,6 +90,27 @@ definition. Frame-graph pass implementations take a small per-pass input struct
 captured by value and call back into material drawing through the narrow
 `DrawRecorder` interface rather than a shared resource grab bag.
 
+## Timestamps, CPU timings and counters
+
+`gpu::TimestampQueries` owns a timestamp query set, a resolve buffer and a
+three-slot mapped readback ring. `Renderer` enables it when the device exposes
+`timestamp-query`; otherwise pass timestamp writes are omitted and results are
+empty. Frame-graph pass descriptors receive `timestampWrites` through
+`PassContext`, and one frame's per-pass results become available after the map
+callback completes (normally one frame late). The four shadow cascades share a
+single pass entry; the first and last cascade carry the begin/end writes.
+
+`Renderer::setTimingsEnabled(true)` populates `RendererTimings` with prepare,
+sort, batch, upload, encode and submit phase times using `core::ScopedTimer`;
+disabled timers perform no clock reads. `Renderer::beginFrame()` advances the
+post-pass bind-group cache epochs once per application frame, so multiple views
+rendered in one frame share the cache.
+
+`gpu::FrameStats` reports draws, real bind counts, `wgpuCalls` and the redundant
+state calls skipped by the batch draw-state filter. `eos_bench` and the web
+bench page consume the same counters and timings. Optional native Tracy zones
+are compiled in only with `-DEOS_TRACY=ON`.
+
 ## Pipeline identity and accounting
 
 `PipelineDesc` is the canonical pipeline identity: definition or engine owner,

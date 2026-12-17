@@ -629,6 +629,7 @@ public:
 			}
 		}
 
+		renderer_.beginFrame();
 		if (auto result = renderer_.render(scene_, view_, frame->view, surface_->format(), width_, height_); !result) {
 			std::fprintf(stderr, "render failed: %s\n", result.error().message.c_str());
 			return SDL_APP_FAILURE;
@@ -771,6 +772,7 @@ private:
 			return SDL_APP_CONTINUE;
 
 		captureRendered_ = true;
+		renderer_.beginFrame();
 		if (auto result = renderer_.render(
 				scene_, view_, captureView_, wgpu::TextureFormat::RGBA8Unorm, kCaptureWidth, kCaptureHeight);
 			!result) {

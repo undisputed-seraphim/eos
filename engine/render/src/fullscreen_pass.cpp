@@ -229,8 +229,13 @@ Result<PipelineRef> FullscreenPass::requestPipeline(
 	return ref;
 }
 
-Result<wgpu::BindGroup>
-FullscreenPass::ensureBindGroup(wgpu::Device device, uint32_t group, const FullscreenPassBindings& inputs) {
+Result<wgpu::BindGroup> FullscreenPass::ensureBindGroup(
+	wgpu::Device device,
+	uint32_t group,
+	const FullscreenPassBindings& inputs,
+	bool* created) {
+	if (created != nullptr)
+		*created = false;
 	if (!configured())
 		return makeError(config_.label + " pass is not configured", "eos.render");
 	if (group >= config_.groupCount || group >= groupLayouts_.size())
@@ -300,6 +305,8 @@ FullscreenPass::ensureBindGroup(wgpu::Device device, uint32_t group, const Fulls
 	wgpu::BindGroup bindGroup = device.CreateBindGroup(&descriptor);
 	if (!bindGroup)
 		return makeError("failed to create the " + config_.label + " bind group", "eos.render");
+	if (created != nullptr)
+		*created = true;
 	cache.push_back({key, bindGroup, frame_});
 	return bindGroup;
 }
@@ -309,6 +316,12 @@ void FullscreenPass::beginFrame() noexcept {
 	for (auto& cache : bindGroupCaches_) {
 		std::erase_if(cache, [&](const CachedBindGroup& entry) { return entry.lastUsedFrame + 1 < frame_; });
 	}
+}
+
+size_t FullscreenPass::cachedBindGroupCount(uint32_t group) const noexcept {
+	if (group >= bindGroupCaches_.size())
+		return 0;
+	return bindGroupCaches_[group].size();
 }
 
 } // namespace eos::render

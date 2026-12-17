@@ -1,7 +1,8 @@
 add_library(eos_gpu STATIC
   src/capabilities.cpp
   src/context.cpp
-  src/surface.cpp)
+  src/surface.cpp
+  src/timestamp_queries.cpp)
 
 eos_target_defaults(eos_gpu)
 target_include_directories(eos_gpu PUBLIC include)

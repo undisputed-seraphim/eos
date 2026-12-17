@@ -9,6 +9,9 @@
 
 #include <webgpu/webgpu_cpp.h>
 
+#include "eos/gpu/stats.h"
+#include "eos/gpu/timestamp_queries.h"
+
 namespace eos::render {
 
 struct FrameTextureHandle {
@@ -34,11 +37,29 @@ struct TextureDesc {
 class FrameGraph;
 
 struct PassContext {
+	PassContext(FrameGraph& frameGraph, wgpu::CommandEncoder& commandEncoder)
+		: graph(frameGraph)
+		, encoder(commandEncoder) {}
+
 	FrameGraph& graph;
 	wgpu::CommandEncoder& encoder;
 
 	[[nodiscard]] wgpu::TextureView view(FrameTextureHandle handle) const;
 	[[nodiscard]] wgpu::Texture texture(FrameTextureHandle handle) const;
+	[[nodiscard]] bool hasTimestamps() const noexcept { return static_cast<bool>(timestampQuerySet_); }
+	// Descriptor-ready timestamp writes for this pass. Multi-subpass passes
+	// (such as the four shadow cascades) write the begin and end slot on the
+	// first and last subpass respectively so each query is written once.
+	[[nodiscard]] wgpu::PassTimestampWrites
+	timestampWrites(bool writeBegin = true, bool writeEnd = true) const noexcept;
+
+private:
+	friend class FrameGraph;
+	wgpu::QuerySet timestampQuerySet_;
+	uint32_t timestampBegin_ = wgpu::kQuerySetIndexUndefined;
+	uint32_t timestampEnd_ = wgpu::kQuerySetIndexUndefined;
+	uint32_t timestampSpare0_ = wgpu::kQuerySetIndexUndefined;
+	uint32_t timestampSpare1_ = wgpu::kQuerySetIndexUndefined;
 };
 
 class PassBuilder {
@@ -66,6 +87,9 @@ public:
 	friend class PassBuilder;
 
 	explicit FrameGraph(wgpu::Device device = {});
+
+	void setTimestampQueries(eos::gpu::TimestampQueries* timestamps) noexcept { timestamps_ = timestamps; }
+	void setStats(eos::gpu::FrameStats* stats) noexcept { stats_ = stats; }
 
 	// Keeps textures across frames, clears the pass list.
 	void beginFrame();
@@ -127,6 +151,8 @@ private:
 	std::vector<bool> live_;
 	uint64_t frameIndex_ = 0;
 	bool compiled_ = false;
+	eos::gpu::TimestampQueries* timestamps_ = nullptr;
+	eos::gpu::FrameStats* stats_ = nullptr;
 };
 
 } // namespace eos::render

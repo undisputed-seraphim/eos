@@ -19,7 +19,14 @@ struct FrameStats {
 	uint32_t shadowDraws = 0;
 	uint32_t shadowInstances = 0;
 	uint32_t bindGroups = 0;
+	uint32_t bindGroupsCreated = 0;
 	uint32_t pipelineBinds = 0;
+	uint32_t wgpuCalls = 0;
+	uint32_t skippedPipelineBinds = 0;
+	uint32_t skippedBindGroups = 0;
+	uint32_t skippedStencilReferences = 0;
+	uint32_t skippedVertexStreams = 0;
+	uint32_t skippedIndexBindings = 0;
 	uint32_t bufferWrites = 0;
 	uint64_t bytesUploaded = 0;
 	// CPU-side preparation work for the frame. Requirements are unique
@@ -38,7 +45,14 @@ struct FrameStats {
 		shadowDraws = 0;
 		shadowInstances = 0;
 		bindGroups = 0;
+		bindGroupsCreated = 0;
 		pipelineBinds = 0;
+		wgpuCalls = 0;
+		skippedPipelineBinds = 0;
+		skippedBindGroups = 0;
+		skippedStencilReferences = 0;
+		skippedVertexStreams = 0;
+		skippedIndexBindings = 0;
 		bufferWrites = 0;
 		bytesUploaded = 0;
 		preparedItems = 0;
@@ -49,7 +63,7 @@ struct FrameStats {
 		EOS_LOG_INFO(
 			logger,
 			"frame {}: passes={} draws={} instances={} prepass={}/{} forward={}/{} shadow={}/{} "
-			"bindGroups={} pipelineBinds={} bufferWrites={} bytes={} prepared={}/{}",
+			"bindGroups={} pipelineBinds={} wgpuCalls={} skipped={} bufferWrites={} bytes={} prepared={}/{}",
 			eos::log::frame(),
 			passes,
 			draws,
@@ -62,6 +76,9 @@ struct FrameStats {
 			shadowInstances,
 			bindGroups,
 			pipelineBinds,
+			wgpuCalls,
+			skippedPipelineBinds + skippedBindGroups + skippedStencilReferences + skippedVertexStreams +
+				skippedIndexBindings,
 			bufferWrites,
 			bytesUploaded,
 			preparedRequirements,

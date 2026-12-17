@@ -143,3 +143,31 @@ if(NOT EMSCRIPTEN AND EOS_ENABLE_QUILL)
   set(EOS_QUILL_AVAILABLE ON)
 endif()
 add_library(eos::quill ALIAS eos_quill)
+
+add_library(eos_tracy INTERFACE)
+add_library(eos::tracy ALIAS eos_tracy)
+if(EOS_TRACY AND NOT EMSCRIPTEN)
+  find_package(Tracy CONFIG QUIET HINTS "${EOS_DEPS_PREFIX}/lib/cmake")
+  if(Tracy_FOUND)
+    if(TARGET Tracy::TracyClient)
+      target_link_libraries(eos_tracy INTERFACE Tracy::TracyClient)
+    elseif(TARGET tracy)
+      target_link_libraries(eos_tracy INTERFACE tracy)
+    endif()
+  else()
+    find_path(EOS_TRACY_INCLUDE_DIR Tracy.hpp
+      HINTS "${EOS_DEPS_PREFIX}/include" /usr/include /usr/local/include
+      PATH_SUFFIXES tracy)
+    find_library(EOS_TRACY_LIBRARY NAMES TracyClient tracy
+      HINTS "${EOS_DEPS_PREFIX}/lib" /usr/lib /usr/local/lib)
+    if(NOT EOS_TRACY_INCLUDE_DIR OR NOT EOS_TRACY_LIBRARY)
+      message(FATAL_ERROR
+        "EOS_TRACY is ON but Tracy was not found.\n"
+        "  install Tracy into ${EOS_DEPS_PREFIX} or configure with -DEOS_TRACY=OFF.")
+    endif()
+    target_include_directories(eos_tracy SYSTEM INTERFACE "${EOS_TRACY_INCLUDE_DIR}")
+    target_link_libraries(eos_tracy INTERFACE "${EOS_TRACY_LIBRARY}")
+  endif()
+  target_compile_definitions(eos_tracy INTERFACE EOS_TRACY=1)
+  target_link_libraries(eos_tracy INTERFACE Threads::Threads)
+endif()

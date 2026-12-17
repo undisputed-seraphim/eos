@@ -1,0 +1,135 @@
+#include <boost/test/unit_test.hpp>
+
+#include <array>
+#include <chrono>
+#include <thread>
+
+#include "eos/core/timing.h"
+#include "eos/gpu/timestamp_queries.h"
+
+namespace {
+
+using eos::gpu::FrameTiming;
+using eos::gpu::TimestampRing;
+
+BOOST_AUTO_TEST_SUITE(timestamp_suite)
+
+BOOST_AUTO_TEST_CASE(disabled_path_is_a_noop) {
+	TimestampRing ring;
+	ring.configure(4, false);
+	BOOST_CHECK(!ring.enabled());
+	BOOST_CHECK(!ring.beginFrame(1));
+	BOOST_CHECK_EQUAL(ring.beginPass("forward"), UINT32_MAX);
+	BOOST_CHECK_EQUAL(ring.finishFrame(), TimestampRing::kInvalidSlot);
+	BOOST_CHECK(!ring.results().has_value());
+}
+
+BOOST_AUTO_TEST_CASE(results_are_delivered_one_frame_late) {
+	TimestampRing ring;
+	ring.configure(4, true);
+	BOOST_REQUIRE(ring.beginFrame(1));
+	BOOST_CHECK_EQUAL(ring.beginPass("shadow"), 0u);
+	BOOST_CHECK_EQUAL(ring.beginPass("forward"), 2u);
+	const uint32_t slot = ring.finishFrame();
+	BOOST_REQUIRE(slot != TimestampRing::kInvalidSlot);
+	BOOST_CHECK(!ring.results().has_value());
+
+	BOOST_REQUIRE(ring.beginFrame(2));
+	BOOST_CHECK_EQUAL(ring.beginPass("forward"), 0u);
+	const uint32_t secondSlot = ring.finishFrame();
+	BOOST_REQUIRE(secondSlot != TimestampRing::kInvalidSlot);
+	BOOST_REQUIRE(secondSlot != slot);
+
+	const std::array<uint64_t, 4> values{1'000'000, 3'500'000, 4'000'000, 6'000'000};
+	ring.completeFrame(slot, 1, values);
+	BOOST_REQUIRE(ring.results().has_value());
+	const FrameTiming& timing = *ring.results();
+	BOOST_CHECK_EQUAL(timing.frame, 1u);
+	BOOST_REQUIRE_EQUAL(timing.passes.size(), 2u);
+	BOOST_CHECK_EQUAL(timing.passes[0].name, "shadow");
+	BOOST_CHECK_CLOSE(timing.passes[0].milliseconds, 2.5, 0.001);
+	BOOST_CHECK_EQUAL(timing.passes[1].name, "forward");
+	BOOST_CHECK_CLOSE(timing.passes[1].milliseconds, 2.0, 0.001);
+
+	// A stale callback for the previous slot generation is ignored.
+	ring.completeFrame(secondSlot, 2, std::array<uint64_t, 2>{0, 1'000'000});
+	BOOST_CHECK_EQUAL(ring.results()->frame, 2u);
+}
+
+BOOST_AUTO_TEST_CASE(ring_wraps_and_drops_when_all_slots_are_busy) {
+	TimestampRing ring;
+	ring.configure(2, true);
+
+	std::array<uint32_t, TimestampRing::kSlotCount> slots{};
+	for (uint64_t frame = 1; frame <= TimestampRing::kSlotCount; ++frame) {
+		BOOST_REQUIRE(ring.beginFrame(frame));
+		BOOST_CHECK_EQUAL(ring.beginPass("forward"), 0u);
+		slots[static_cast<size_t>(frame - 1)] = ring.finishFrame();
+		BOOST_REQUIRE(slots[static_cast<size_t>(frame - 1)] != TimestampRing::kInvalidSlot);
+	}
+	// All three readbacks are in flight; no new frame may stall the GPU.
+	BOOST_CHECK(!ring.beginFrame(TimestampRing::kSlotCount + 1));
+
+	// Completing the oldest slot makes it available again.
+	ring.completeFrame(slots[0], 1, std::array<uint64_t, 2>{0, 1'000'000});
+	BOOST_CHECK(ring.slotInUse(slots[1]));
+	BOOST_CHECK(ring.slotInUse(slots[2]));
+	BOOST_CHECK(!ring.slotInUse(slots[0]));
+	BOOST_REQUIRE(ring.beginFrame(TimestampRing::kSlotCount + 1));
+	BOOST_CHECK_EQUAL(ring.beginPass("forward"), 0u);
+	const uint32_t reused = ring.finishFrame();
+	BOOST_CHECK_EQUAL(reused, slots[0]);
+
+	// Wrap through several generations, delivering one result per frame.
+	for (uint64_t frame = 2; frame <= 6; ++frame) {
+		const uint32_t slot = slots[static_cast<size_t>((frame - 1) % TimestampRing::kSlotCount)];
+		ring.completeFrame(slot, frame, std::array<uint64_t, 2>{0, frame * 1'000'000});
+		BOOST_CHECK_EQUAL(ring.results()->frame, frame);
+		const uint64_t next = frame + TimestampRing::kSlotCount;
+		// Drain the next frame only once its slot is free.
+		if (ring.slotInUse(slot))
+			ring.abortFrame(slot, frame);
+		if (ring.beginFrame(next)) {
+			BOOST_CHECK_EQUAL(ring.beginPass("forward"), 0u);
+			const uint32_t nextSlot = ring.finishFrame();
+			BOOST_CHECK(nextSlot != TimestampRing::kInvalidSlot);
+			slots[static_cast<size_t>((next - 1) % TimestampRing::kSlotCount)] = nextSlot;
+		}
+	}
+	BOOST_CHECK(ring.results().has_value());
+	BOOST_CHECK_GE(ring.results()->frame, 5u);
+}
+
+BOOST_AUTO_TEST_CASE(pass_cap_is_enforced) {
+	TimestampRing ring;
+	ring.configure(1, true);
+	BOOST_REQUIRE(ring.beginFrame(1));
+	BOOST_CHECK_EQUAL(ring.beginPass("first"), 0u);
+	BOOST_CHECK_EQUAL(ring.beginPass("overflow"), UINT32_MAX);
+	const uint32_t slot = ring.finishFrame();
+	BOOST_REQUIRE(slot != TimestampRing::kInvalidSlot);
+	ring.completeFrame(slot, 1, std::array<uint64_t, 2>{0, 2'000'000});
+	BOOST_REQUIRE(ring.results().has_value());
+	BOOST_REQUIRE_EQUAL(ring.results()->passes.size(), 1u);
+	BOOST_CHECK_EQUAL(ring.results()->passes[0].name, "first");
+}
+
+BOOST_AUTO_TEST_CASE(scoped_timer_handles_disabled_and_enabled_paths) {
+	double disabled = 123.0;
+	{
+		const eos::core::ScopedTimer timer(nullptr);
+		(void)timer;
+	}
+	BOOST_CHECK_CLOSE(disabled, 123.0, 0.0001);
+
+	double enabled = 0.0;
+	{
+		const eos::core::ScopedTimer timer(&enabled);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	BOOST_CHECK_GT(enabled, 0.0);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+} // namespace

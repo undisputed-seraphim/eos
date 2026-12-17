@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <utility>
 
 #include "eos/asset_runtime/instance.h"
 #include "eos/assets/gltf.h"
@@ -17,9 +18,18 @@ struct GltfScene {
 	GltfScene(const GltfScene&) = delete;
 	GltfScene& operator=(const GltfScene&) = delete;
 	GltfScene(GltfScene&&) noexcept = default;
-	// Defaulted member-wise move assignment would destroy scene before instance
-	// releases its scene entities; subobjects must be replaced in order instead.
-	GltfScene& operator=(GltfScene&&) = delete;
+	// Release the destination instance before replacing its scene, then move
+	// the stable scene pointer and its instance in the safe order.
+	GltfScene& operator=(GltfScene&& other) noexcept {
+		if (this == &other)
+			return *this;
+		instance = {};
+		scene = std::move(other.scene);
+		resources = std::move(other.resources);
+		instance = std::move(other.instance);
+		view = other.view;
+		return *this;
+	}
 
 	// The scene address is stable across moves so instances keep a valid pointer.
 	std::unique_ptr<eos::world::Scene> scene = std::make_unique<eos::world::Scene>();

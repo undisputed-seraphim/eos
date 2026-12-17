@@ -32,6 +32,7 @@ public:
 			return {};
 		queue_.WriteBuffer(buffer, offset, data, size);
 		if (stats_ != nullptr) {
+			++stats_->wgpuCalls;
 			++stats_->bufferWrites;
 			stats_->bytesUploaded += size;
 		}

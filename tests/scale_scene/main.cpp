@@ -91,11 +91,10 @@ bool checkStats(const eos::gpu::FrameStats& stats, uint32_t itemCount) {
 	// No edge group is enabled, so the prepass is culled and only forward and
 	// output render passes remain. Preparation must collapse to a handful of
 	// unique requirements; the old per-item path stored one per render item.
-	const bool ok = stats.passes == 2 && stats.draws == 2 && stats.instances == itemCount &&
-					stats.prepassDraws == 0 && stats.prepassInstances == 0 && stats.forwardDraws == 1 &&
-					stats.forwardInstances == itemCount && stats.shadowDraws == 4 &&
-					stats.shadowInstances == itemCount * 4 && stats.bindGroups == 17 && stats.pipelineBinds == 6 &&
-					stats.preparedItems == itemCount && stats.preparedRequirements <= 8;
+	const bool ok = stats.passes == 2 && stats.draws == 2 && stats.instances == itemCount && stats.prepassDraws == 0 &&
+					stats.prepassInstances == 0 && stats.forwardDraws == 1 && stats.forwardInstances == itemCount &&
+					stats.shadowDraws == 4 && stats.shadowInstances == itemCount * 4 && stats.bindGroups == 22 &&
+					stats.pipelineBinds == 6 && stats.preparedItems == itemCount && stats.preparedRequirements <= 8;
 	if (!ok) {
 		std::fprintf(
 			stderr,

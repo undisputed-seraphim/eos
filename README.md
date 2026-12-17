@@ -102,6 +102,10 @@ python3 scripts/check-wasm-size.py --build-dir build/wasm-release
   output transforms using a procedural cube.
 - `samples/01_gltf_viewer`: DamagedHelmet glTF viewer with native and headless
   Chrome goldens.
+- `samples/02_vrm_viewer`: VRM avatar viewer with native and headless Chrome
+  goldens.
+- `tools/eos_bench` and `samples/03_bench`: JSON benchmark harness (`scale` and
+  `characters` scenes) shared by native and Chrome runs.
 - `materials/*.slang` and `shaders/eos/*.slang`: Slang material sources. CMake
   runs `tools/eos-matc/eos_matc.py` to produce WGSL, reflection JSON and an
   embedded generated header. `eos_matc.py --watch` recompiles on source changes;

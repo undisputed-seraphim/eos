@@ -1,0 +1,83 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "eos/gpu/stats.h"
+#include "eos/gpu/timestamp_queries.h"
+#include "eos/render/renderer.h"
+
+namespace eos::bench {
+
+struct TimingSummary {
+	double medianMs = 0.0;
+	double p95Ms = 0.0;
+	double maxMs = 0.0;
+};
+
+struct BenchReport {
+	std::string scene;
+	uint32_t width = 0;
+	uint32_t height = 0;
+	uint32_t warmupFrames = 0;
+	uint32_t measuredFrames = 0;
+	bool timestampSupported = false;
+	bool timestampsObserved = false;
+	std::optional<std::map<std::string, TimingSummary>> gpuMsPerPass;
+	std::map<std::string, TimingSummary> cpuMs;
+	std::optional<TimingSummary> frameTimeMs;
+	eos::gpu::FrameStats stats;
+	std::string adapterVendor;
+	std::string adapterDevice;
+	std::string adapterDescription;
+	std::string adapterArchitecture;
+	uint32_t adapterVendorId = 0;
+	uint32_t adapterDeviceId = 0;
+	uint32_t backend = 0;
+	std::string machine;
+	std::string driver;
+	std::string browser;
+};
+
+class BenchAccumulator {
+public:
+	BenchAccumulator(
+		std::string scene,
+		uint32_t width,
+		uint32_t height,
+		uint32_t warmupFrames,
+		uint32_t measuredFrames,
+		bool timestampSupported);
+
+	void recordFrame(uint32_t frameIndex, const eos::render::RendererTimings& timings);
+	void recordGpu(const eos::gpu::FrameTiming& timing);
+	void recordFrameTime(double milliseconds);
+	void setStats(const eos::gpu::FrameStats& stats);
+	void setAdapter(
+		const std::string& vendor,
+		const std::string& device,
+		const std::string& description,
+		const std::string& architecture,
+		uint32_t vendorId,
+		uint32_t deviceId,
+		uint32_t backend);
+	void setMetadata(std::string machine, std::string driver, std::string browser);
+	[[nodiscard]] std::string toJson() const;
+	[[nodiscard]] const BenchReport& report() const noexcept { return report_; }
+
+private:
+	BenchReport report_;
+	uint32_t measuredRecorded_ = 0;
+	std::array<std::vector<double>, 6> cpuSamples_;
+	std::map<std::string, std::vector<double>> gpuSamples_;
+	std::vector<double> frameTimeSamples_;
+};
+
+[[nodiscard]] std::string benchReportJson(const BenchReport& report);
+
+} // namespace eos::bench

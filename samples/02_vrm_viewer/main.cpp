@@ -312,6 +312,7 @@ public:
 		}
 		if (viewerScene_.instance.hasSpringBones())
 			viewerScene_.instance.stepSpringBones(*viewerScene_.scene, 1.0f / 60.0f);
+		renderer_.beginFrame();
 		if (auto result = renderer_.render(
 				*viewerScene_.scene, viewerScene_.view, frame->view, surface_->format(), width_, height_);
 			!result) {
@@ -540,6 +541,7 @@ private:
 		if (captureRendered_)
 			return SDL_APP_CONTINUE;
 		captureRendered_ = true;
+		renderer_.beginFrame();
 		if (auto result = renderer_.render(
 				*viewerScene_.scene,
 				viewerScene_.view,

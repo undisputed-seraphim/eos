@@ -1,0 +1,110 @@
+// Web bench runner. Loads samples/03_bench and writes the JSON report.
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  findChrome,
+  launchChrome,
+  missingPrerequisite,
+  startServer,
+  watchErrors,
+} from './harness.mjs';
+
+function parseArgs() {
+  const args = {
+    app: null,
+    root: null,
+    out: null,
+    scene: 'scale',
+    frames: '10',
+    warmup: '1',
+    width: '64',
+    height: '64',
+  };
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; ++i) {
+    if (argv[i] === '--app') args.app = argv[++i];
+    else if (argv[i] === '--root') args.root = argv[++i];
+    else if (argv[i] === '--out') args.out = argv[++i];
+    else if (argv[i] === '--scene') args.scene = argv[++i];
+    else if (argv[i] === '--frames') args.frames = argv[++i];
+    else if (argv[i] === '--warmup') args.warmup = argv[++i];
+    else if (argv[i] === '--width') args.width = argv[++i];
+    else if (argv[i] === '--height') args.height = argv[++i];
+    else throw new Error(`unknown argument: ${argv[i]}`);
+  }
+  if (!args.app || !args.root) {
+    throw new Error(
+      'usage: run_bench.mjs --app FILE --root DIR [--out FILE] [--scene scale|characters] ' +
+        '[--frames N] [--warmup N] [--width N] [--height N]'
+    );
+  }
+  return args;
+}
+
+async function main() {
+  const args = parseArgs();
+  if (!fs.existsSync(args.app) || !fs.existsSync(args.root)) {
+    return missingPrerequisite(`missing wasm build: ${args.app}`);
+  }
+  const chrome = findChrome();
+  if (!chrome) {
+    return missingPrerequisite('no Chrome for Testing build found; set EOS_CHROME_EXECUTABLE');
+  }
+  let chromium;
+  try {
+    ({ chromium } = await import('playwright-core'));
+  } catch (error) {
+    return missingPrerequisite(`playwright-core is not installed (${error.message})`);
+  }
+
+  const { child, port } = await startServer(args.root);
+  let browser;
+  try {
+    browser = await launchChrome(chromium, chrome);
+    const page = await browser.newPage();
+    const errors = watchErrors(page, 'bench');
+    const relative = path.relative(args.root, args.app).split(path.sep).join('/');
+    const query = new URLSearchParams({
+      frames: args.frames,
+      warmup: args.warmup,
+      width: args.width,
+      height: args.height,
+    });
+    if (args.scene === 'characters') query.set('scene_characters', '1');
+    await page.goto(`http://127.0.0.1:${port}/${relative}?${query.toString()}`);
+    await page.waitForFunction(() => window.eosBenchDone === true, null, { timeout: 300000 });
+    const error = await page.evaluate(() => window.eosBenchError ?? null);
+    if (error) {
+      console.error(`bench failed: ${error}`);
+      return 1;
+    }
+    const result = await page.evaluate(() => window.eosBenchResult ?? null);
+    if (!result) {
+      console.error('bench produced no result');
+      return 1;
+    }
+    const json = JSON.stringify(result, null, 2) + '\n';
+    if (args.out) {
+      fs.mkdirSync(path.dirname(args.out), { recursive: true });
+      fs.writeFileSync(args.out, json);
+      console.log(`wrote ${args.out}`);
+    } else {
+      process.stdout.write(json);
+    }
+    if (errors.length !== 0) {
+      console.error('WebGPU/page errors were reported');
+      return 1;
+    }
+    return 0;
+  } finally {
+    if (browser) await browser.close();
+    child.kill();
+  }
+}
+
+main()
+  .then((code) => process.exit(code))
+  .catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
