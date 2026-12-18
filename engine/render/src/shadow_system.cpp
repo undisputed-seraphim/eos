@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include "eos/gpu/upload_ring.h"
 #include "eos/render/draw_list.h"
@@ -109,13 +110,17 @@ void ShadowSystem::release() noexcept {
 	shadowArrayView_ = {};
 	shadowTexture_ = {};
 	casterBounds_.clear();
+	cascadeDirty_ = {};
 	cascades_ = {};
 	device_ = nullptr;
 }
 
 void ShadowSystem::beginFrame() noexcept { casterBounds_.clear(); }
 
-void ShadowSystem::collectCasters(std::span<const DrawListEntry> entries, bool shadows) {
+void ShadowSystem::collectCasters(
+	std::span<const DrawListEntry> entries,
+	const ShadowCameraCull& cameraCull,
+	bool shadows) {
 	casterBounds_.clear();
 	if (!shadows)
 		return;
@@ -124,6 +129,8 @@ void ShadowSystem::collectCasters(std::span<const DrawListEntry> entries, bool s
 		if (!entry.item.drawable || !entry.pass(eos::material::PassKind::Shadow).eligible)
 			continue;
 		if (!entry.bounds.valid())
+			continue;
+		if (!cameraCull.extrusionHits(entry.bounds))
 			continue;
 		casterBounds_.push_back(entry.bounds);
 	}
@@ -178,7 +185,7 @@ Result<void> ShadowSystem::addPasses(
 	wgpu::BindGroup passParamsBindGroup,
 	std::span<const uint32_t> passParamsOffsets,
 	wgpu::BindGroup objectBindGroup,
-	std::span<const Batch> batches,
+	std::span<const std::span<const Batch>> cascadeBatches,
 	DrawRecorder* drawRecorder,
 	eos::gpu::FrameStats* stats) {
 	ShadowPassInputs inputs;
@@ -187,10 +194,20 @@ Result<void> ShadowSystem::addPasses(
 	inputs.passParamsBindGroup = passParamsBindGroup;
 	inputs.passParamsOffsets = passParamsOffsets;
 	inputs.objectBindGroup = objectBindGroup;
-	inputs.batches = batches;
 	inputs.stats = stats;
 	inputs.drawRecorder = drawRecorder;
 	inputs.csm = csm;
+	for (uint32_t cascade = 0; cascade < kShadowCascadeCount; ++cascade) {
+		const std::span<const Batch> batches =
+			cascade < cascadeBatches.size() ? cascadeBatches[cascade] : std::span<const Batch>{};
+		inputs.batchesByCascade[cascade] = batches;
+		const bool hasCasters = !batches.empty();
+		inputs.addCascade[cascade] = hasCasters || cascadeDirty_[cascade];
+		if (hasCasters)
+			cascadeDirty_[cascade] = true;
+		else if (cascadeDirty_[cascade])
+			cascadeDirty_[cascade] = false;
+	}
 	ShadowPass{}.addToFrameGraph(graph, std::move(inputs));
 	return {};
 }
@@ -400,6 +417,156 @@ ShadowCascades computeShadowCascades(
 			}
 			return reach;
 		});
+}
+
+bool casterIntersectsCascadeSlice(const eos::math::AABB& bounds, const ShadowCascade& cascade) noexcept {
+	if (!bounds.valid())
+		return false;
+	eos::math::AABB clip = eos::math::AABB::empty();
+	for (int corner = 0; corner < 8; ++corner) {
+		const eos::math::Vec3f point{
+			(corner & 1) ? bounds.max.x : bounds.min.x,
+			(corner & 2) ? bounds.max.y : bounds.min.y,
+			(corner & 4) ? bounds.max.z : bounds.min.z,
+		};
+		const eos::math::Vec3f ndc = eos::math::transformPoint(cascade.lightViewProjection, point);
+		clip = clip.merged({ndc, ndc});
+	}
+	return clip.max.x >= -1.0f && clip.min.x <= 1.0f && clip.max.y >= -1.0f && clip.min.y <= 1.0f &&
+		   clip.max.z >= 0.0f && clip.min.z <= 1.0f;
+}
+
+void ShadowCameraCull::initialize(
+	const eos::world::Camera& camera,
+	const eos::world::DirectionalLight& light,
+	float aspect,
+	float receiverDistance) noexcept {
+	axisCount = 0;
+	aspect = std::max(aspect, 1.0e-3f);
+	eos::math::Vec3f lightForward = -light.direction;
+	const float lightLength = eos::math::length(lightForward);
+	forward = lightLength > 1.0e-6f ? lightForward / lightLength : eos::math::Vec3f{0.0f, -1.0f, 0.0f};
+	const eos::math::Vec3f lightUp = chooseUp(forward);
+	side = eos::math::normalize(eos::math::cross(forward, lightUp));
+	up = eos::math::cross(side, forward);
+
+	float nearPlane = std::max(camera.nearPlane, 1.0e-4f);
+	float farPlane = receiverDistance > 0.0f ? receiverDistance : camera.shadowDistance;
+	farPlane = std::max(farPlane, nearPlane + 1.0e-3f);
+
+	const std::array<eos::math::Vec3f, 8> worldCorners = frustumCorners(camera, aspect, nearPlane, farPlane);
+	std::array<eos::math::Vec3f, 8> lightCorners{};
+	for (size_t index = 0; index < worldCorners.size(); ++index) {
+		const eos::math::Vec3f& point = worldCorners[index];
+		lightCorners[index] = {eos::math::dot(point, side), eos::math::dot(point, up), eos::math::dot(point, forward)};
+		cameraMaxForward = index == 0 ? lightCorners[index].z : std::max(cameraMaxForward, lightCorners[index].z);
+	}
+
+	const auto addAxis = [&](eos::math::Vec3f direction) {
+		if (axisCount >= axes.size())
+			return;
+		const float lengthSquared = eos::math::lengthSquared(direction);
+		if (lengthSquared <= 1.0e-12f)
+			return;
+		const eos::math::Vec3f normalized = direction / std::sqrt(lengthSquared);
+		float minimum = eos::math::dot(lightCorners[0], normalized);
+		float maximum = minimum;
+		for (size_t index = 1; index < lightCorners.size(); ++index) {
+			const float value = eos::math::dot(lightCorners[index], normalized);
+			minimum = std::min(minimum, value);
+			maximum = std::max(maximum, value);
+		}
+		axes[axisCount++] = {normalized, minimum, maximum};
+	};
+
+	// Box face normals in light space.
+	addAxis({1.0f, 0.0f, 0.0f});
+	addAxis({0.0f, 1.0f, 0.0f});
+	addAxis({0.0f, 0.0f, 1.0f});
+
+	// Camera frustum face normals transformed into light space. The infinite
+	// reverse-Z far plane is replaced by the finite receiver slice.
+	eos::math::Frustum frustum = eos::math::Frustum::fromViewProj(camera.projection(aspect) * camera.view());
+	const eos::math::Vec3f viewForward = cameraForward(camera);
+	frustum.planes[5] = {-viewForward, eos::math::dot(viewForward, camera.position) + farPlane};
+	for (const eos::math::Plane& plane : frustum.planes) {
+		addAxis({
+			eos::math::dot(plane.normal, side),
+			eos::math::dot(plane.normal, up),
+			eos::math::dot(plane.normal, forward),
+		});
+	}
+
+	// Cross products of the frustum edge directions with the light-space box
+	// axes complete the separating-axis set.
+	constexpr std::array<std::pair<int, int>, 12> kEdges{{
+		{0, 1},
+		{0, 2},
+		{1, 3},
+		{2, 3},
+		{4, 5},
+		{4, 6},
+		{5, 7},
+		{6, 7},
+		{0, 4},
+		{1, 5},
+		{2, 6},
+		{3, 7},
+	}};
+	const std::array<eos::math::Vec3f, 3> boxAxes{{{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}}};
+	for (const auto& [begin, end] : kEdges) {
+		const eos::math::Vec3f edge = lightCorners[end] - lightCorners[begin];
+		for (const eos::math::Vec3f& boxAxis : boxAxes)
+			addAxis(eos::math::cross(edge, boxAxis));
+	}
+}
+
+bool ShadowCameraCull::extrusionHits(const eos::math::AABB& bounds) const noexcept {
+	if (!bounds.valid() || axisCount == 0)
+		return false;
+	const eos::math::Vec3f center = bounds.center();
+	const eos::math::Vec3f half = (bounds.max - bounds.min) * 0.5f;
+	const auto absVector = [](const eos::math::Vec3f& value) {
+		return eos::math::Vec3f{std::abs(value.x), std::abs(value.y), std::abs(value.z)};
+	};
+	const auto sideExtent = eos::math::dot(half, absVector(side));
+	const auto upExtent = eos::math::dot(half, absVector(up));
+	const auto forwardExtent = eos::math::dot(half, absVector(forward));
+	const float centerSide = eos::math::dot(center, side);
+	const float centerUp = eos::math::dot(center, up);
+	const float centerForward = eos::math::dot(center, forward);
+	const float minForward = centerForward - forwardExtent;
+	if (minForward > cameraMaxForward + 1.0e-4f)
+		return false;
+
+	const std::array<float, 3> boxMin{{
+		centerSide - sideExtent,
+		centerUp - upExtent,
+		minForward,
+	}};
+	const std::array<float, 3> boxMax{{
+		centerSide + sideExtent,
+		centerUp + upExtent,
+		std::max(cameraMaxForward, minForward),
+	}};
+	for (uint32_t index = 0; index < axisCount; ++index) {
+		const Axis& axis = axes[index];
+		float boxMinimum = 0.0f;
+		float boxMaximum = 0.0f;
+		for (size_t component = 0; component < 3; ++component) {
+			const float value = axis.direction[component];
+			if (value >= 0.0f) {
+				boxMinimum += boxMin[component] * value;
+				boxMaximum += boxMax[component] * value;
+			} else {
+				boxMinimum += boxMax[component] * value;
+				boxMaximum += boxMin[component] * value;
+			}
+		}
+		if (axis.cameraMax < boxMinimum - 1.0e-4f || boxMaximum < axis.cameraMin - 1.0e-4f)
+			return false;
+	}
+	return true;
 }
 
 } // namespace eos::render

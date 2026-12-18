@@ -54,16 +54,36 @@ void Renderer::bindVertexStreams(
 	}
 }
 
-void Renderer::drawBatches(std::span<const Batch> batches, eos::material::PassKind kind, DrawStateFilter& filter) {
+void Renderer::drawBatches(
+	std::span<const Batch> batches,
+	eos::material::PassKind kind,
+	DrawStateFilter& filter,
+	ForwardDepthMode depthMode) {
 	wgpu::RenderPassEncoder& pass = filter.encoder();
 	for (const Batch& batch : batches) {
 		const MaterialInstance& material = materials_[batch.material];
 		const Mesh& mesh = meshes_[batch.mesh];
 		if (!mesh.indexCount)
 			continue;
+		if (depthMode == ForwardDepthMode::DepthPrepass && kind != eos::material::PassKind::Forward)
+			continue;
+		const bool depthEligible = depthMode != ForwardDepthMode::Default && kind == eos::material::PassKind::Forward &&
+								   depthPrepassEligible(material, batch.featureMask);
+		if (depthMode == ForwardDepthMode::DepthPrepass && !depthEligible)
+			continue;
 		const PipelineRef* runtime = &batch.pipeline;
-		if (!*runtime)
+		if (depthEligible) {
+			const auto& cache = depthMode == ForwardDepthMode::DepthPrepass ? material.depthPrepassPipelines
+																			: material.depthEqualForwardPipelines;
+			const auto found = cache.find(batch.featureMask);
+			if (found == cache.end() || !found->second ||
+				pipelineRegistry_.generation(found->second.pipelineId) != found->second.generation) {
+				continue;
+			}
+			runtime = &found->second;
+		} else if (!*runtime) {
 			runtime = pipelineFor(material, kind, batch.featureMask);
+		}
 		if (runtime == nullptr)
 			continue;
 		const wgpu::RenderPipeline pipeline = pipelines_.get(runtime->pipelineId);
@@ -121,6 +141,13 @@ void Renderer::drawBatches(std::span<const Batch> batches, eos::material::PassKi
 		pass.DrawIndexed(mesh.indexCount, batch.instanceCount, 0, 0, batch.firstInstance);
 		++filter.wgpuCalls;
 
+		if (depthMode == ForwardDepthMode::DepthPrepass) {
+			++filter.draws;
+			filter.instances += batch.instanceCount;
+			++filter.prepassDraws;
+			filter.prepassInstances += batch.instanceCount;
+			continue;
+		}
 		switch (kind) {
 		case eos::material::PassKind::Shadow:
 			++filter.shadowDraws;

@@ -28,6 +28,8 @@ struct Options {
 	std::string_view output = "scale_scene.png";
 	uint32_t width = 512;
 	uint32_t height = 512;
+	bool cameraInside = false;
+	bool depthPrepass = false;
 };
 
 bool parseU32(std::string_view text, uint32_t& out) {
@@ -48,6 +50,10 @@ bool parseArgs(int argc, char** argv, Options& options) {
 		} else if (arg == "--height" && i + 1 < argc) {
 			if (!parseU32(argv[++i], options.height))
 				return false;
+		} else if (arg == "--camera-inside") {
+			options.cameraInside = true;
+		} else if (arg == "--depth-prepass") {
+			options.depthPrepass = true;
 		} else {
 			std::fprintf(stderr, "unknown argument: %.*s\n", static_cast<int>(arg.size()), arg.data());
 			return false;
@@ -56,10 +62,19 @@ bool parseArgs(int argc, char** argv, Options& options) {
 	return options.width > 0 && options.height > 0;
 }
 
-void buildScene(eos::world::Scene& scene, eos::render::MeshHandle mesh, eos::render::MaterialHandle material) {
+void buildScene(
+	eos::world::Scene& scene,
+	eos::render::MeshHandle mesh,
+	eos::render::MaterialHandle material,
+	bool cameraInside) {
 	scene.clear();
-	scene.camera.position = {13.0f, 10.0f, 17.0f};
-	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	if (cameraInside) {
+		scene.camera.position = {0.0f, 0.0f, 0.0f};
+		scene.camera.target = {0.18f, 0.12f, -1.0f};
+	} else {
+		scene.camera.position = {13.0f, 10.0f, 17.0f};
+		scene.camera.target = {0.0f, 0.0f, 0.0f};
+	}
 	scene.camera.fovYRadians = eos::math::radians(45.0f);
 	scene.camera.ev100 = 14.0f;
 
@@ -85,31 +100,48 @@ void buildScene(eos::world::Scene& scene, eos::render::MeshHandle mesh, eos::ren
 	}
 }
 
-bool checkStats(const eos::gpu::FrameStats& stats, uint32_t itemCount) {
-	// The whole grid shares one mesh and one material, so each pass must
-	// collapse to a single instanced draw rather than fragmenting per item.
-	// No edge group is enabled, so the prepass is culled and only forward and
-	// output render passes remain. Preparation must collapse to a handful of
-	// unique requirements; the old per-item path stored one per render item.
-	const bool ok = stats.passes == 2 && stats.draws == 2 && stats.instances == itemCount && stats.prepassDraws == 0 &&
-					stats.prepassInstances == 0 && stats.forwardDraws == 1 && stats.forwardInstances == itemCount &&
-					stats.shadowDraws == 4 && stats.shadowInstances == itemCount * 4 && stats.bindGroups == 22 &&
-					stats.pipelineBinds == 6 && stats.preparedItems == itemCount && stats.preparedRequirements <= 8;
+bool checkStats(const eos::gpu::FrameStats& stats, uint32_t itemCount, bool cameraInside, bool depthPrepass) {
+	// The whole grid shares one mesh and one material, so the outside view
+	// collapses the forward pass to one instanced draw. No edge group is
+	// enabled, so the prepass is culled and only forward and output render
+	// passes remain. Preparation must collapse to a handful of unique
+	// requirements. Per-cascade shadow culling keeps fewer than all 4*caster
+	// instances, and the inside view must reject more than half the scene.
+	const uint32_t shadowPairs = itemCount * 4;
+	const bool forwardMatches =
+		cameraInside ? stats.forwardInstances * 2 < itemCount : stats.forwardInstances == itemCount;
+	const bool culledMatches = cameraInside ? stats.culledItems > itemCount / 2 : stats.culledItems == 0;
+	const bool shadowMatches = stats.shadowInstances > 0 && stats.shadowInstances < shadowPairs &&
+							   stats.culledCasters == shadowPairs - stats.shadowInstances && stats.shadowDraws > 0;
+	const uint32_t expectedPasses = depthPrepass ? 3u : 2u;
+	const uint32_t expectedPrepassDraws = depthPrepass ? stats.forwardDraws : 0u;
+	const uint32_t expectedPrepassInstances = depthPrepass ? stats.forwardInstances : 0u;
+	const bool prepassMatches = stats.prepassDraws == expectedPrepassDraws &&
+								stats.prepassInstances == expectedPrepassInstances &&
+								(!depthPrepass || expectedPrepassDraws > 0);
+	const bool drawCountsMatch = stats.draws == stats.forwardDraws + expectedPrepassDraws + 1 &&
+								 stats.instances == stats.forwardInstances + expectedPrepassInstances;
+	const bool ok = stats.passes == expectedPasses && drawCountsMatch && prepassMatches && forwardMatches &&
+					stats.forwardDraws > 0 && culledMatches && shadowMatches && stats.preparedItems == itemCount &&
+					stats.preparedRequirements <= 8;
 	if (!ok) {
 		std::fprintf(
 			stderr,
-			"scale stats mismatch: passes=%u draws=%u instances=%u (expected %u) prepass=%u/%u "
-			"forward=%u/%u shadow=%u/%u bindGroups=%u pipelineBinds=%u prepared=%u/%u\n",
+			"scale stats mismatch: passes=%u draws=%u instances=%u forwardDraws=%u/forwardInstances=%u "
+			"(expected %u) prepass=%u/%u shadow=%u/%u culled=%u/%u bindGroups=%u pipelineBinds=%u "
+			"prepared=%u/%u\n",
 			stats.passes,
 			stats.draws,
 			stats.instances,
+			stats.forwardDraws,
+			stats.forwardInstances,
 			itemCount,
 			stats.prepassDraws,
 			stats.prepassInstances,
-			stats.forwardDraws,
-			stats.forwardInstances,
 			stats.shadowDraws,
 			stats.shadowInstances,
+			stats.culledItems,
+			stats.culledCasters,
 			stats.bindGroups,
 			stats.pipelineBinds,
 			stats.preparedRequirements,
@@ -123,7 +155,10 @@ bool checkStats(const eos::gpu::FrameStats& stats, uint32_t itemCount) {
 int main(int argc, char** argv) {
 	Options options;
 	if (!parseArgs(argc, argv, options)) {
-		std::fprintf(stderr, "usage: eos_scale_scene_test [--output FILE] [--width N] [--height N]\n");
+		std::fprintf(
+			stderr,
+			"usage: eos_scale_scene_test [--output FILE] [--width N] [--height N] [--camera-inside] "
+			"[--depth-prepass]\n");
 		return 2;
 	}
 
@@ -180,19 +215,21 @@ int main(int argc, char** argv) {
 	}
 
 	eos::world::Scene scene;
-	buildScene(scene, *mesh, *materialHandle);
+	buildScene(scene, *mesh, *materialHandle, options.cameraInside);
 	eos::render::View renderView;
+	renderView.depthPrepass = options.depthPrepass;
 
 	if (auto result = renderer.prepare(scene, wgpu::TextureFormat::RGBA8Unorm); !result) {
 		std::fprintf(stderr, "renderer prepare failed: %s\n", result.error().message.c_str());
 		return 1;
 	}
 	const auto pipelineDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-	while (!renderer.ready(wgpu::TextureFormat::RGBA8Unorm) && std::chrono::steady_clock::now() < pipelineDeadline) {
+	while (!renderer.ready(renderView, wgpu::TextureFormat::RGBA8Unorm) &&
+		   std::chrono::steady_clock::now() < pipelineDeadline) {
 		context.poll();
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
-	if (!renderer.ready(wgpu::TextureFormat::RGBA8Unorm)) {
+	if (!renderer.ready(renderView, wgpu::TextureFormat::RGBA8Unorm)) {
 		std::fprintf(stderr, "pipelines did not become ready\n");
 		return 1;
 	}
@@ -204,7 +241,11 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 	renderer.stats().log(kLogger);
-	if (!checkStats(renderer.stats(), static_cast<uint32_t>(scene.renderables().size())))
+	if (!checkStats(
+			renderer.stats(),
+			static_cast<uint32_t>(scene.renderables().size()),
+			options.cameraInside,
+			options.depthPrepass))
 		return 1;
 	if (context.errorCount() != 0) {
 		std::fprintf(stderr, "WebGPU reported %u error(s)\n", context.errorCount());

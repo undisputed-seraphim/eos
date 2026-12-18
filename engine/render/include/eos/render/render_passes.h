@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <span>
@@ -26,6 +27,8 @@ struct ShadowPassInputs {
 	std::span<const uint32_t> passParamsOffsets;
 	wgpu::BindGroup objectBindGroup;
 	std::span<const Batch> batches;
+	std::array<std::span<const Batch>, kShadowCascadeCount> batchesByCascade{};
+	std::array<bool, kShadowCascadeCount> addCascade{};
 	eos::gpu::FrameStats* stats = nullptr;
 	DrawRecorder* drawRecorder = nullptr;
 };
@@ -43,11 +46,23 @@ struct PrepassPassInputs {
 	DrawRecorder* drawRecorder = nullptr;
 };
 
+struct DepthPrepassPassInputs {
+	FrameTextureHandle depth;
+	wgpu::BindGroup viewBindGroup;
+	wgpu::BindGroup passParamsBindGroup;
+	std::span<const uint32_t> passParamsOffsets;
+	wgpu::BindGroup objectBindGroup;
+	std::span<const ForwardDraw> forwardDraws;
+	eos::gpu::FrameStats* stats = nullptr;
+	DrawRecorder* drawRecorder = nullptr;
+};
+
 struct ForwardPassInputs {
 	FrameTextureHandle color;
 	FrameTextureHandle resolved;
 	FrameTextureHandle depth;
 	FrameTextureHandle csm;
+	bool depthPrepass = false;
 	wgpu::BindGroup viewBindGroup;
 	wgpu::BindGroup passParamsBindGroup;
 	std::span<const uint32_t> passParamsOffsets;
@@ -116,6 +131,14 @@ public:
 
 private:
 	void record(const PrepassPassInputs& inputs, PassContext& context);
+};
+
+class DepthPrepassPass {
+public:
+	void addToFrameGraph(FrameGraph& graph, DepthPrepassPassInputs inputs);
+
+private:
+	void record(const DepthPrepassPassInputs& inputs, PassContext& context);
 };
 
 class ForwardPass {

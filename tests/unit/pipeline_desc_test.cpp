@@ -97,6 +97,14 @@ BOOST_AUTO_TEST_CASE(field_changes_change_identity) {
 	differs(changed);
 
 	changed = base;
+	changed.depthCompareEqual = true;
+	differs(changed);
+
+	changed = base;
+	changed.renderPass = RenderPassType::DepthPrepass;
+	differs(changed);
+
+	changed = base;
 	changed.blend = BlendMode::Alpha;
 	differs(changed);
 

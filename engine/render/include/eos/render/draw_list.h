@@ -13,6 +13,7 @@
 #include "eos/material/package.h"
 #include "eos/render/material_registry.h"
 #include "eos/render/render_item.h"
+#include "eos/render/shadow.h"
 #include "eos/world/camera.h"
 
 namespace eos::render {
@@ -84,6 +85,10 @@ struct DrawListEntry {
 	bool staticItem = true;
 	bool transparent = false;
 	bool depthWrite = true;
+	// Per-view camera frustum result. Hidden entries stay in the resolved list
+	// so another view or cascade selection can re-evaluate them without
+	// re-extracting the scene snapshot.
+	bool inView = true;
 	std::array<DrawPassState, eos::material::kPassKindCount> passes{};
 
 	[[nodiscard]] DrawPassState& pass(eos::material::PassKind kind) noexcept {
@@ -102,8 +107,9 @@ struct DrawListResolver {
 	std::function<eos::math::AABB(const RenderItem&, const Mesh*)> worldBounds;
 	std::function<uint32_t(const RenderItem&)> stencilReference;
 	std::function<bool(const RenderItem&, const Mesh*)> isStatic;
-	// Culling hook (camera/cascade culling lands here): returning false drops
-	// the resolved entry. Null keeps every item.
+	// Optional scene-level rejection hook: returning false drops the resolved
+	// entry before static slots or camera culling are evaluated. Null keeps
+	// every item.
 	std::function<bool(const DrawListEntry&)> cull;
 };
 
@@ -113,6 +119,8 @@ struct DrawListStats {
 	uint32_t boundsQueries = 0;
 	uint32_t depthQueries = 0;
 	uint32_t culledItems = 0;
+	uint32_t culledCasters = 0;
+	std::array<uint32_t, kShadowCascadeCount> culledCastersPerCascade{};
 	uint32_t batches = 0;
 	uint32_t forwardDraws = 0;
 };
@@ -142,12 +150,28 @@ public:
 		const DrawListResolver& resolver,
 		bool failFast = true);
 
+	// Marks entries visible/invisible for a camera view using math::Frustum
+	// against world AABBs. A positive drawDistance replaces the disabled far
+	// plane of the infinite reverse-Z projection.
+	void cull(const eos::world::Camera& camera, float aspect, float drawDistance = 0.0f);
+
+	// Builds one batch list per shadow cascade. Casters are rejected when their
+	// light-space extrusion misses the camera or when they miss that cascade's
+	// fitted light-space slice box.
+	void buildShadowBatches(const ShadowCascades& cascades, const ShadowCameraCull& cameraCull, bool shadows);
+
 	void clear() noexcept;
 
 	[[nodiscard]] std::span<const DrawListEntry> entries() const noexcept { return entries_; }
 	[[nodiscard]] std::span<const uint32_t> sortedIndices() const noexcept { return sortedIndices_; }
 	[[nodiscard]] std::span<const Batch> prepassBatches() const noexcept { return prepassBatches_; }
-	[[nodiscard]] std::span<const Batch> shadowBatches() const noexcept { return shadowBatches_; }
+	[[nodiscard]] std::span<const Batch> shadowBatches(uint32_t cascade) const noexcept {
+		return cascade < kShadowCascadeCount ? std::span<const Batch>(shadowBatches_[cascade])
+											 : std::span<const Batch>{};
+	}
+	[[nodiscard]] const std::array<std::vector<Batch>, kShadowCascadeCount>& shadowBatchesByCascade() const noexcept {
+		return shadowBatches_;
+	}
 	[[nodiscard]] std::span<const ForwardDraw> forwardDraws() const noexcept { return forwardDraws_; }
 	[[nodiscard]] const DrawListStats& stats() const noexcept { return stats_; }
 	[[nodiscard]] uint32_t staticInstanceCount() const noexcept { return staticCount_; }
@@ -176,7 +200,18 @@ private:
 		uint64_t lastSeenFrame = 0;
 	};
 
+	struct ShadowCasterRef {
+		uint32_t entry = 0;
+		uint32_t instanceIndex = 0;
+		uint32_t mesh = 0;
+		uint32_t material = 0;
+		uint32_t stencil = UINT32_MAX;
+		uint32_t featureMask = 0;
+		uint64_t pipeline = 0;
+	};
+
 	void updateStaticSlots(uint64_t sceneKey, uint64_t frame);
+	void rebuildShadowBatchStats() noexcept;
 
 	std::vector<DrawListEntry> entries_;
 	std::vector<uint32_t> sortedIndices_;
@@ -184,12 +219,17 @@ private:
 	std::vector<Sortable> transparent_;
 	std::map<uint64_t, StaticSegment> staticSegments_;
 	uint64_t frameCounter_ = 0;
+	float depthNear_ = 0.1f;
+	float depthFar_ = 100.0f;
+	uint32_t baseCulledItems_ = 0;
+	uint32_t cameraCulledItems_ = 0;
 	std::vector<StaticKey> activeStaticKeys_;
 	std::vector<uint32_t> indexScratch_;
 	std::vector<uint32_t> sortedScratch_;
 	std::vector<Batch> batchScratch_;
 	std::vector<Batch> prepassBatches_;
-	std::vector<Batch> shadowBatches_;
+	std::array<std::vector<Batch>, kShadowCascadeCount> shadowBatches_;
+	std::array<std::vector<ShadowCasterRef>, kShadowCascadeCount> shadowCasterScratch_;
 	std::vector<ForwardDraw> forwardDraws_;
 	uint32_t staticCount_ = 0;
 	uint32_t instanceCount_ = 0;

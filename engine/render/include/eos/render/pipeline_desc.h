@@ -24,6 +24,7 @@ enum class RenderPassType : uint8_t {
 	Output,
 	Edges,
 	Bloom,
+	DepthPrepass,
 };
 
 // Resource owner for cache identity. Engine post passes do not belong to a
@@ -79,6 +80,9 @@ struct PipelineDesc {
 	wgpu::CullMode cull = wgpu::CullMode::Back;
 	bool depthTest = true;
 	bool depthWrite = true;
+	// Depth test uses Equal instead of the default Greater for forward draws
+	// consumed by a depth-only prepass.
+	bool depthCompareEqual = false;
 	material::BlendMode blend = material::BlendMode::Opaque;
 	uint32_t colorWriteMask = 0xF;
 	material::StencilState stencil{};
@@ -105,6 +109,7 @@ BOOST_DESCRIBE_STRUCT(
 	 cull,
 	 depthTest,
 	 depthWrite,
+	 depthCompareEqual,
 	 blend,
 	 colorWriteMask,
 	 stencil,

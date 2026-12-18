@@ -34,7 +34,7 @@ public:
 
 	// Clears the per-frame caster list. Call once per view before collectCasters.
 	void beginFrame() noexcept;
-	void collectCasters(std::span<const DrawListEntry> entries, bool shadows);
+	void collectCasters(std::span<const DrawListEntry> entries, const ShadowCameraCull& cameraCull, bool shadows);
 	[[nodiscard]] std::span<const eos::math::AABB> casterBounds() const noexcept { return casterBounds_; }
 
 	// Fits cascades from the collected casters. ViewDataBuilder packs the view
@@ -62,7 +62,7 @@ public:
 		wgpu::BindGroup passParamsBindGroup,
 		std::span<const uint32_t> passParamsOffsets,
 		wgpu::BindGroup objectBindGroup,
-		std::span<const Batch> batches,
+		std::span<const std::span<const Batch>> cascadeBatches,
 		DrawRecorder* drawRecorder,
 		eos::gpu::FrameStats* stats);
 
@@ -82,6 +82,7 @@ private:
 	wgpu::Sampler shadowSampler_;
 	wgpu::BindGroup shadowCastingBindGroup_;
 	std::vector<eos::math::AABB> casterBounds_;
+	std::array<bool, kShadowCascadeCount> cascadeDirty_{};
 	ShadowCascades cascades_;
 };
 

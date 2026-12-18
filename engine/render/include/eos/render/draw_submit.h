@@ -73,13 +73,24 @@ struct DrawStateFilter {
 	}
 };
 
+// Selects which forward-depth pipeline path a draw uses.
+enum class ForwardDepthMode : uint8_t {
+	Default,
+	DepthPrepass,
+	ForwardEqual,
+};
+
 // Narrow callback interface handed to frame-graph passes for drawing material
 // batches. Replaces the old void*/function-pointer trampoline back into
 // Renderer.
 class DrawRecorder {
 public:
 	virtual ~DrawRecorder() = default;
-	virtual void drawBatches(std::span<const Batch> batches, eos::material::PassKind kind, DrawStateFilter& filter) = 0;
+	virtual void drawBatches(
+		std::span<const Batch> batches,
+		eos::material::PassKind kind,
+		DrawStateFilter& filter,
+		ForwardDepthMode depthMode = ForwardDepthMode::Default) = 0;
 };
 
 } // namespace eos::render

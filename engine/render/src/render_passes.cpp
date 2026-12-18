@@ -9,8 +9,11 @@ namespace eos::render {
 
 void ShadowPass::addToFrameGraph(FrameGraph& graph, ShadowPassInputs inputs) {
 	for (uint32_t cascade = 0; cascade < kShadowCascadeCount; ++cascade) {
+		if (!inputs.addCascade[cascade])
+			continue;
 		ShadowPassInputs single = inputs;
 		single.cascade = cascade;
+		single.batches = inputs.batchesByCascade[cascade];
 		graph.addPass("shadow " + std::to_string(cascade))
 			.write(inputs.csm)
 			.execute([single = std::move(single)](PassContext& context) { ShadowPass{}.record(single, context); });
@@ -25,13 +28,19 @@ void PrepassPass::addToFrameGraph(FrameGraph& graph, PrepassPassInputs inputs) {
 		.execute([inputs = std::move(inputs)](PassContext& context) { PrepassPass{}.record(inputs, context); });
 }
 
+void DepthPrepassPass::addToFrameGraph(FrameGraph& graph, DepthPrepassPassInputs inputs) {
+	graph.addPass("depth prepass").write(inputs.depth).execute([inputs = std::move(inputs)](PassContext& context) {
+		DepthPrepassPass{}.record(inputs, context);
+	});
+}
+
 void ForwardPass::addToFrameGraph(FrameGraph& graph, ForwardPassInputs inputs) {
-	graph.addPass("forward")
-		.read(inputs.csm)
-		.write(inputs.color)
-		.write(inputs.resolved)
-		.write(inputs.depth)
-		.execute([inputs = std::move(inputs)](PassContext& context) { ForwardPass{}.record(inputs, context); });
+	PassBuilder builder = graph.addPass("forward").read(inputs.csm).write(inputs.color).write(inputs.resolved);
+	if (inputs.depthPrepass)
+		builder.read(inputs.depth);
+	builder.write(inputs.depth).execute([inputs = std::move(inputs)](PassContext& context) {
+		ForwardPass{}.record(inputs, context);
+	});
 }
 
 void EdgeMaskPass::addToFrameGraph(FrameGraph& graph, EdgeMaskPassInputs inputs) {
@@ -94,13 +103,15 @@ void ShadowPass::record(const ShadowPassInputs& inputs, PassContext& context) {
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
 	DrawStateFilter filter(pass);
 	++filter.wgpuCalls;
-	pass.SetBindGroup(0, inputs.shadowCastingBindGroup);
-	pass.SetBindGroup(1, inputs.passParamsBindGroup, 1, &inputs.passParamsOffsets[4 + cascade]);
-	pass.SetBindGroup(3, inputs.objectBindGroup);
-	filter.wgpuCalls += 3;
-	filter.bindGroups += 3;
-	if (inputs.drawRecorder != nullptr)
-		inputs.drawRecorder->drawBatches(inputs.batches, eos::material::PassKind::Shadow, filter);
+	if (!inputs.batches.empty()) {
+		pass.SetBindGroup(0, inputs.shadowCastingBindGroup);
+		pass.SetBindGroup(1, inputs.passParamsBindGroup, 1, &inputs.passParamsOffsets[4 + cascade]);
+		pass.SetBindGroup(3, inputs.objectBindGroup);
+		filter.wgpuCalls += 3;
+		filter.bindGroups += 3;
+		if (inputs.drawRecorder != nullptr)
+			inputs.drawRecorder->drawBatches(inputs.batches, eos::material::PassKind::Shadow, filter);
+	}
 	pass.End();
 	++filter.wgpuCalls;
 	if (inputs.stats != nullptr)
@@ -151,6 +162,49 @@ void PrepassPass::record(const PrepassPassInputs& inputs, PassContext& context) 
 		filter.commit(*inputs.stats);
 }
 
+void DepthPrepassPass::record(const DepthPrepassPassInputs& inputs, PassContext& context) {
+	EOS_TRACY_ZONE("pass.depth prepass");
+	wgpu::RenderPassDepthStencilAttachment depthAttachment{};
+	depthAttachment.view = context.view(inputs.depth);
+	depthAttachment.depthLoadOp = wgpu::LoadOp::Clear;
+	depthAttachment.depthStoreOp = wgpu::StoreOp::Store;
+	depthAttachment.depthClearValue = 0.0f;
+	depthAttachment.stencilLoadOp = wgpu::LoadOp::Clear;
+	depthAttachment.stencilStoreOp = wgpu::StoreOp::Discard;
+	depthAttachment.stencilClearValue = 0;
+
+	const wgpu::PassTimestampWrites timestamp = context.timestampWrites();
+	wgpu::RenderPassDescriptor descriptor{};
+	descriptor.label = "depth prepass";
+	descriptor.colorAttachmentCount = 0;
+	descriptor.colorAttachments = nullptr;
+	descriptor.depthStencilAttachment = &depthAttachment;
+	if (timestamp.querySet)
+		descriptor.timestampWrites = &timestamp;
+
+	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
+	DrawStateFilter filter(pass);
+	++filter.passes;
+	++filter.wgpuCalls;
+	pass.SetBindGroup(0, inputs.viewBindGroup);
+	pass.SetBindGroup(1, inputs.passParamsBindGroup, 1, &inputs.passParamsOffsets[0]);
+	pass.SetBindGroup(3, inputs.objectBindGroup);
+	filter.wgpuCalls += 3;
+	filter.bindGroups += 3;
+	if (inputs.drawRecorder != nullptr) {
+		for (const ForwardDraw& draw : inputs.forwardDraws) {
+			if (draw.kind != eos::material::PassKind::Forward)
+				continue;
+			const std::span<const Batch> batch(&draw.batch, 1);
+			inputs.drawRecorder->drawBatches(batch, draw.kind, filter, ForwardDepthMode::DepthPrepass);
+		}
+	}
+	pass.End();
+	++filter.wgpuCalls;
+	if (inputs.stats != nullptr)
+		filter.commit(*inputs.stats);
+}
+
 void ForwardPass::record(const ForwardPassInputs& inputs, PassContext& context) {
 	EOS_TRACY_ZONE("pass.forward");
 	wgpu::RenderPassColorAttachment colorAttachment{};
@@ -163,7 +217,7 @@ void ForwardPass::record(const ForwardPassInputs& inputs, PassContext& context) 
 
 	wgpu::RenderPassDepthStencilAttachment depthAttachment{};
 	depthAttachment.view = context.view(inputs.depth);
-	depthAttachment.depthLoadOp = wgpu::LoadOp::Clear;
+	depthAttachment.depthLoadOp = inputs.depthPrepass ? wgpu::LoadOp::Load : wgpu::LoadOp::Clear;
 	// The forward MSAA depth/stencil is pass-local; screen-space edges use the
 	// single-sample prepass depth target instead.
 	depthAttachment.depthStoreOp = wgpu::StoreOp::Discard;
@@ -192,8 +246,13 @@ void ForwardPass::record(const ForwardPassInputs& inputs, PassContext& context) 
 	filter.bindGroups += 3;
 	for (const ForwardDraw& draw : inputs.forwardDraws) {
 		const std::span<const Batch> batch(&draw.batch, 1);
-		if (inputs.drawRecorder != nullptr)
-			inputs.drawRecorder->drawBatches(batch, draw.kind, filter);
+		if (inputs.drawRecorder != nullptr) {
+			inputs.drawRecorder->drawBatches(
+				batch,
+				draw.kind,
+				filter,
+				inputs.depthPrepass ? ForwardDepthMode::ForwardEqual : ForwardDepthMode::Default);
+		}
 	}
 	pass.End();
 	++filter.wgpuCalls;

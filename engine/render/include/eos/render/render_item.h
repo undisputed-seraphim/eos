@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <span>
 
@@ -59,6 +61,24 @@ struct RenderItem {
 	return eos::math::length(origin - cameraPosition);
 }
 
+inline constexpr uint32_t kOpaqueDepthBuckets = 8;
+
+// Eight logarithmic front-to-back depth buckets. The first bucket starts at the
+// near plane and the last covers everything at or beyond the far limit. An
+// infinite reverse-Z camera has no far plane, so callers supply a practical
+// limit (the view draw distance, or the shadow distance fallback).
+[[nodiscard]] inline uint32_t opaqueDepthBucket(float depth, float nearPlane, float farPlane) noexcept {
+	const float near = std::max(nearPlane, 1.0e-4f);
+	const float far = farPlane > near ? farPlane : near * 1024.0f;
+	if (!std::isfinite(depth) || depth >= far)
+		return kOpaqueDepthBuckets - 1;
+	if (depth <= near)
+		return 0;
+	const float t = std::log2(depth / near) / std::log2(far / near);
+	const uint32_t bucket = static_cast<uint32_t>(std::max(t, 0.0f) * static_cast<float>(kOpaqueDepthBuckets));
+	return std::min(bucket, kOpaqueDepthBuckets - 1);
+}
+
 // Queue and priority order draws across the whole pass. Blend mode breaks ties
 // within an equal queue so opaque geometry stays ahead of transparent geometry.
 // Keeping the fields unpacked avoids artificial field widths; the comparator
@@ -68,13 +88,15 @@ struct SortKey {
 	uint32_t priority = 0;
 	uint64_t pipeline = 0;
 	uint32_t material = 0;
+	uint32_t depthBucket = 0;
 	uint32_t mesh = 0;
 	float depth = 0.0f;
 };
 
-// Opaque order: queue, priority, pipeline, material, mesh, then front-to-back
-// depth. Lower queues sort first; higher priorities sort first. This is the
-// bucket-local order used before the final queue-first forward sort.
+// Opaque order: queue, priority, pipeline, material, coarse front-to-back depth
+// bucket, then mesh. Lower queues sort first; higher priorities sort first.
+// Keeping state and mesh together before the depth bucket keeps state changes
+// rare while early-Z still gets useful front-to-back groups.
 [[nodiscard]] constexpr bool opaqueLess(const SortKey& a, const SortKey& b) noexcept {
 	if (a.queue != b.queue)
 		return a.queue < b.queue;
@@ -84,9 +106,9 @@ struct SortKey {
 		return a.pipeline < b.pipeline;
 	if (a.material != b.material)
 		return a.material < b.material;
-	if (a.mesh != b.mesh)
-		return a.mesh < b.mesh;
-	return a.depth < b.depth;
+	if (a.depthBucket != b.depthBucket)
+		return a.depthBucket < b.depthBucket;
+	return a.mesh < b.mesh;
 }
 
 // Transparent order: queue, priority, back-to-front depth, pipeline, material

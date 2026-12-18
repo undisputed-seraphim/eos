@@ -29,6 +29,12 @@ struct View {
 	uint32_t outputTransform = 1;
 	// When false, shadow sampling returns fully lit and casters are skipped.
 	bool shadows = true;
+	// Maximum camera distance drawn by this view. Zero means unlimited (the
+	// camera projection is infinite reverse-Z).
+	float drawDistance = 0.0f;
+	// Optional 4x MSAA depth-only prepass for opaque forward draws. Forward
+	// then tests at Equal without writing depth.
+	bool depthPrepass = false;
 	BloomSettings bloom;
 };
 

@@ -164,6 +164,8 @@ struct MaterialInstance {
 	wgpu::BindGroup prepassBindGroup;
 	wgpu::BindGroup shadowBindGroup;
 	FlatMap<PassVariantKey, PipelineRef> passes;
+	FlatMap<uint32_t, PipelineRef> depthPrepassPipelines;
+	FlatMap<uint32_t, PipelineRef> depthEqualForwardPipelines;
 	std::vector<std::byte> parameters;
 	// Cached specialization bits derived from the parameter block.
 	uint32_t specializations = 0;

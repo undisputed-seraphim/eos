@@ -17,7 +17,9 @@ GPU per-pass timings where the adapter exposes `timestamp-query`, and
 - `cpuMs`: per-phase CPU timings (`prepare`, `sort`, `batch`, `upload`,
   `encode`, `submit`), median/p95/max.
 - `gpuMsPerPass`: GPU timestamp-query milliseconds per frame-graph pass
-  (duplicate pass names are summed per frame), plus a `frame` span.
+  (duplicate pass names are summed per frame), plus a `frame` span. Pass
+  `--depth-prepass` to native `eos_bench` to compare the optional 4x MSAA
+  depth-only prepass against the default forward path.
 - `timestampResolutionNs`: observed timestamp resolution (GCD of raw timestamp
   deltas in nanoseconds). Native benchmarks request a Dawn device with
   `timestamp_quantization` disabled (and `allow_unsafe_apis`) so per-pass
@@ -33,6 +35,9 @@ GPU per-pass timings where the adapter exposes `timestamp-query`, and
   on a display refresh period while the GPU frame is below half of it.
 - `compiler`, `buildType`, `cxxFlags`: compiler identity, CMake build type and
   the flags active for the benchmark target.
+- `stats.culledItems` / `stats.culledCasters`: per-view scene items rejected by
+  frustum culling and per-cascade shadow casters rejected by slice/receiver
+  culling (also broken out in `stats.culledCastersPerCascade`).
 - `machine`, `driver`, `browser`: host/GPU driver/browser identifiers. Pass
   `--machine` and `--driver` to both native `eos_bench` and `run_bench.mjs` so
   the fields are populated; `run_bench.mjs` refuses `--out` without them.

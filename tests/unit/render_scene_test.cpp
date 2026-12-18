@@ -13,7 +13,9 @@ namespace {
 using eos::Entity;
 using eos::render::ForwardSortKey;
 using eos::render::forwardSortLess;
+using eos::render::kOpaqueDepthBuckets;
 using eos::render::offsetOrderValue;
+using eos::render::opaqueDepthBucket;
 using eos::render::opaqueLess;
 using eos::render::SortKey;
 using eos::render::transparentLess;
@@ -162,7 +164,8 @@ BOOST_AUTO_TEST_CASE(renderable_components) {
 BOOST_AUTO_TEST_CASE(opaque_sort_ordering) {
 	const auto key =
 		[](uint32_t queue, uint32_t priority, uint64_t pipeline, uint32_t material, uint32_t mesh, float depth) {
-			return SortKey{queue, priority, pipeline, material, mesh, depth};
+			const uint32_t bucket = depth >= 15.0f ? 1u : 0u;
+			return SortKey{queue, priority, pipeline, material, bucket, mesh, depth};
 		};
 	// Queue dominates; a material queue above 255 is representable.
 	BOOST_CHECK(opaqueLess(key(0, 0, 0, 0, 0, 100.0f), key(1, 0, 0, 0, 0, 0.0f)));
@@ -174,14 +177,23 @@ BOOST_AUTO_TEST_CASE(opaque_sort_ordering) {
 	// Material and mesh grouping.
 	BOOST_CHECK(opaqueLess(key(0, 0, 0, 1, 0, 0.0f), key(0, 0, 0, 2, 0, 0.0f)));
 	BOOST_CHECK(opaqueLess(key(0, 0, 0, 1, 1, 0.0f), key(0, 0, 0, 1, 2, 0.0f)));
-	// Front-to-back depth.
+	// Coarse front-to-back depth bucket.
 	BOOST_CHECK(opaqueLess(key(0, 0, 0, 0, 0, 10.0f), key(0, 0, 0, 0, 0, 20.0f)));
+	BOOST_CHECK_EQUAL(opaqueDepthBucket(0.05f, 0.1f, 100.0f), 0u);
+	BOOST_CHECK_EQUAL(opaqueDepthBucket(1000.0f, 0.1f, 100.0f), kOpaqueDepthBuckets - 1u);
+	uint32_t previous = 0;
+	for (float depth : {0.2f, 0.5f, 1.0f, 2.0f, 5.0f, 10.0f, 25.0f, 80.0f}) {
+		const uint32_t bucket = opaqueDepthBucket(depth, 0.1f, 100.0f);
+		BOOST_CHECK_GE(bucket, previous);
+		BOOST_CHECK_LT(bucket, kOpaqueDepthBuckets);
+		previous = bucket;
+	}
 }
 
 BOOST_AUTO_TEST_CASE(transparent_sort_ordering) {
 	const auto key =
 		[](uint32_t queue, uint32_t priority, uint32_t pipeline, float depth, uint32_t material, uint32_t mesh) {
-			return SortKey{queue, priority, pipeline, material, mesh, depth};
+			return SortKey{queue, priority, pipeline, material, 0, mesh, depth};
 		};
 	// Queue and priority dominate.
 	BOOST_CHECK(transparentLess(key(0, 0, 0, 100.0f, 0, 0), key(1, 0, 0, 0.0f, 0, 0)));

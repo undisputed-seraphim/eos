@@ -539,7 +539,9 @@ Result<PipelineRef> Renderer::requestPassPipeline(
 	wgpu::DepthStencilState depth{};
 	depth.format = depthFormat;
 	depth.depthWriteEnabled = state->depthWrite;
-	depth.depthCompare = state->depthTest ? wgpu::CompareFunction::Greater : wgpu::CompareFunction::Always;
+	depth.depthCompare = pipelineDesc.depthCompareEqual
+							 ? wgpu::CompareFunction::Equal
+							 : (state->depthTest ? wgpu::CompareFunction::Greater : wgpu::CompareFunction::Always);
 	depth.depthBias = 0;
 	depth.depthBiasSlopeScale = 0.0f;
 	depth.stencilFront = {
@@ -574,6 +576,229 @@ Result<PipelineRef> Renderer::requestPassPipeline(
 	descriptor.fragment = &fragment;
 	pipelines_.request(device_, pipeline.id, descriptor);
 	return ref;
+}
+
+bool Renderer::depthPrepassEligible(const MaterialInstance& material, uint32_t featureMask) noexcept {
+	if (material.renderState.blend != eos::material::BlendMode::Opaque || !material.renderState.depthTest ||
+		!material.renderState.depthWrite) {
+		return false;
+	}
+	if ((featureMask & eos::material::featureBit(eos::material::Feature::AlphaMask)) != 0)
+		return false;
+	const eos::material::StencilState& stencil = material.renderState.stencil;
+	const auto defaultFace = [](const eos::material::StencilFaceState& face) {
+		return face.compare == wgpu::CompareFunction::Always && face.failOp == wgpu::StencilOperation::Keep &&
+			   face.depthFailOp == wgpu::StencilOperation::Keep && face.passOp == wgpu::StencilOperation::Keep;
+	};
+	return stencil.readMask == 0xFF && stencil.writeMask == 0xFF && stencil.reference == 0 &&
+		   defaultFace(stencil.front) && defaultFace(stencil.back);
+}
+
+Result<PipelineRef> Renderer::requestDepthPrepassPipeline(
+	MaterialInstance& material,
+	uint32_t featureMask,
+	const Mesh* mesh,
+	uint32_t meshIndex,
+	bool equalForward) {
+	if (material.definition >= definitions_.size())
+		return makeError("material instance has no definition", "eos.render");
+	MaterialDefinition& definition = definitions_[material.definition];
+	auto& cache = equalForward ? material.depthEqualForwardPipelines : material.depthPrepassPipelines;
+	const auto cached = cache.find(featureMask);
+	if (cached != cache.end() && cached->second) {
+		const PipelineRef ref = cached->second;
+		if (pipelineRegistry_.generation(ref.pipelineId) == ref.generation) {
+			if (pipelines_.get(ref.pipelineId) || pipelines_.pending(ref.pipelineId))
+				return ref;
+			if (pipelines_.failed(ref.pipelineId))
+				return makeError("material depth pipeline failed to compile", "eos.render");
+		}
+	}
+
+	if (auto result =
+			validatePassRequirement(definition, eos::material::PassKind::Forward, featureMask, mesh, meshIndex);
+		!result) {
+		return makeError(result.error().message, result.error().code);
+	}
+	const uint32_t index = materialPassIndex(definition, eos::material::PassKind::Forward);
+	if (index == UINT32_MAX)
+		return makeError("material definition has no forward pass", "eos.render");
+	const CompiledVariant* compiled = definition.passes[index].find(featureMask);
+	const eos::material::VariantDesc* variant = definition.passes[index].desc->findVariant(featureMask);
+	if (compiled == nullptr || variant == nullptr || variant->vertexEntry.empty())
+		return makeError("material forward variant is incomplete", "eos.render");
+
+	detail::VertexLayoutStorage vertexLayout;
+	if (auto result = detail::buildVertexLayouts(*variant, compiled->streamSlots, vertexLayout); !result)
+		return makeError(result.error().message, result.error().code);
+
+	const eos::material::RenderState& forwardState = material.renderState;
+	const wgpu::TextureFormat colorFormat =
+		equalForward ? wgpu::TextureFormat::RGBA16Float : wgpu::TextureFormat::Undefined;
+
+	PipelineDesc pipelineDesc;
+	pipelineDesc.definition = material.definition;
+	pipelineDesc.owner = PipelineOwner::Material;
+	pipelineDesc.passKind = eos::material::PassKind::Forward;
+	pipelineDesc.featureMask = featureMask;
+	pipelineDesc.shader =
+		shaderContentHash(variant->vertexEntry, variant->vertexWgsl, variant->fragmentEntry, variant->fragmentWgsl);
+	pipelineDesc.renderPass = equalForward ? RenderPassType::Forward : RenderPassType::DepthPrepass;
+	pipelineDesc.colorFormat = colorFormat;
+	pipelineDesc.depthFormat = depthStencilFormat_;
+	pipelineDesc.sampleCount = 4;
+	pipelineDesc.vertexLayout = vertexLayout.key;
+	pipelineDesc.cull = forwardState.cull;
+	pipelineDesc.depthTest = true;
+	pipelineDesc.depthWrite = !equalForward;
+	pipelineDesc.depthCompareEqual = equalForward;
+	pipelineDesc.blend = eos::material::BlendMode::Opaque;
+	pipelineDesc.overrideRevision = definition.overrideRevision;
+
+	const PipelineRegistry::Entry pipeline = pipelineRegistry_.intern(pipelineDesc);
+	const PipelineRef ref{pipeline.id, pipeline.generation};
+	cache[featureMask] = ref;
+	if (pipelines_.get(pipeline.id) || pipelines_.pending(pipeline.id))
+		return ref;
+	if (pipelines_.failed(pipeline.id))
+		return makeError("material depth pipeline failed to compile", "eos.render");
+
+	wgpu::ColorTargetState target{};
+	target.format = colorFormat;
+	wgpu::FragmentState fragment{};
+	uint32_t targetCount = 0;
+	if (equalForward) {
+		targetCount = 1;
+		fragment.module = compiled->fragment;
+		fragment.entryPoint = wgpu::StringView(variant->fragmentEntry);
+		fragment.targetCount = targetCount;
+		fragment.targets = &target;
+	}
+
+	std::vector<std::string> vertexKeys;
+	std::vector<std::string> fragmentKeys;
+	std::vector<wgpu::ConstantEntry> vertexConstants;
+	std::vector<wgpu::ConstantEntry> fragmentConstants;
+	vertexKeys.reserve(definition.desc->overrides.size());
+	fragmentKeys.reserve(definition.desc->overrides.size());
+	for (const eos::material::OverrideDesc& override : definition.desc->overrides) {
+		if (override.pass != UINT32_MAX && override.pass != index)
+			continue;
+		if (override.variant != UINT32_MAX && override.variant != featureMask)
+			continue;
+		const auto value = std::find_if(overrideValues_.begin(), overrideValues_.end(), [&](const auto& entry) {
+			return entry.first == override.name;
+		});
+		if (value == overrideValues_.end())
+			continue;
+		const bool inVertex = override.stage == "vertex" || override.stage == "both";
+		const bool inFragment = equalForward && (override.stage == "fragment" || override.stage == "both");
+		if (inVertex) {
+			vertexKeys.push_back(std::to_string(override.id));
+			wgpu::ConstantEntry entry{};
+			entry.key = std::string_view(vertexKeys.back());
+			entry.value = value->second;
+			vertexConstants.push_back(entry);
+		}
+		if (inFragment) {
+			fragmentKeys.push_back(std::to_string(override.id));
+			wgpu::ConstantEntry entry{};
+			entry.key = std::string_view(fragmentKeys.back());
+			entry.value = value->second;
+			fragmentConstants.push_back(entry);
+		}
+	}
+	if (!fragmentConstants.empty()) {
+		fragment.constantCount = static_cast<uint32_t>(fragmentConstants.size());
+		fragment.constants = fragmentConstants.data();
+	}
+
+	wgpu::DepthStencilState depth{};
+	depth.format = depthStencilFormat_;
+	depth.depthWriteEnabled = pipelineDesc.depthWrite;
+	depth.depthCompare = equalForward ? wgpu::CompareFunction::Equal : wgpu::CompareFunction::Greater;
+	depth.stencilReadMask = 0xFF;
+	depth.stencilWriteMask = 0x00;
+	depth.stencilFront = {
+		wgpu::CompareFunction::Always,
+		wgpu::StencilOperation::Keep,
+		wgpu::StencilOperation::Keep,
+		wgpu::StencilOperation::Keep};
+	depth.stencilBack = depth.stencilFront;
+
+	wgpu::RenderPipelineDescriptor descriptor{};
+	descriptor.label = equalForward ? "forward equal-depth pipeline" : "depth prepass pipeline";
+	descriptor.layout = definition.pipelineLayout;
+	descriptor.vertex.module = compiled->vertex;
+	descriptor.vertex.entryPoint = wgpu::StringView(variant->vertexEntry);
+	descriptor.vertex.bufferCount = vertexLayout.bufferCount;
+	descriptor.vertex.buffers = vertexLayout.buffers.data();
+	if (!vertexConstants.empty()) {
+		descriptor.vertex.constantCount = static_cast<uint32_t>(vertexConstants.size());
+		descriptor.vertex.constants = vertexConstants.data();
+	}
+	descriptor.primitive.topology = wgpu::PrimitiveTopology::TriangleList;
+	descriptor.primitive.frontFace = wgpu::FrontFace::CCW;
+	descriptor.primitive.cullMode = forwardState.cull;
+	descriptor.depthStencil = &depth;
+	descriptor.multisample.count = 4;
+	descriptor.fragment = equalForward ? &fragment : nullptr;
+	pipelines_.request(device_, pipeline.id, descriptor);
+	return ref;
+}
+
+Result<void> Renderer::ensureDepthPrepassPipelines() {
+	depthPrepassError_.clear();
+	FlatSet<uint64_t> seen;
+	for (const DrawListEntry& entry : drawList_.entries()) {
+		if (!entry.item.drawable || !entry.pass(eos::material::PassKind::Forward).eligible)
+			continue;
+		const RenderItem& item = entry.item;
+		MaterialInstance* material = findMaterial(item.material);
+		const Mesh* mesh = findMesh(item.mesh);
+		if (material == nullptr || mesh == nullptr)
+			continue;
+		const uint32_t featureMask = entry.pass(eos::material::PassKind::Forward).featureMask;
+		if (!depthPrepassEligible(*material, featureMask))
+			continue;
+		const uint64_t key = (static_cast<uint64_t>(item.material.index) << 32) | featureMask;
+		if (!seen.insert(key).second)
+			continue;
+		for (const bool equalForward : {false, true}) {
+			if (auto result = requestDepthPrepassPipeline(*material, featureMask, mesh, item.mesh.index, equalForward);
+				!result) {
+				depthPrepassError_ = result.error().message;
+				return makeError(result.error().message, result.error().code);
+			}
+		}
+	}
+	return {};
+}
+
+bool Renderer::depthPrepassPipelinesReady() const {
+	for (const DrawListEntry& entry : drawList_.entries()) {
+		if (!entry.item.drawable || !entry.pass(eos::material::PassKind::Forward).eligible)
+			continue;
+		const RenderItem& item = entry.item;
+		const MaterialInstance* material = findMaterial(item.material);
+		if (material == nullptr)
+			continue;
+		const uint32_t featureMask = entry.pass(eos::material::PassKind::Forward).featureMask;
+		if (!depthPrepassEligible(*material, featureMask))
+			continue;
+		const auto check = [&](const FlatMap<uint32_t, PipelineRef>& cache) {
+			const auto found = cache.find(featureMask);
+			if (found == cache.end() || !found->second ||
+				pipelineRegistry_.generation(found->second.pipelineId) != found->second.generation ||
+				!pipelines_.get(found->second.pipelineId)) {
+				return false;
+			}
+			return true;
+		};
+		if (!check(material->depthPrepassPipelines) || !check(material->depthEqualForwardPipelines))
+			return false;
+	}
+	return true;
 }
 
 } // namespace eos::render

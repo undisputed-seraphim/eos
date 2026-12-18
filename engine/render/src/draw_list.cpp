@@ -1,6 +1,7 @@
 #include "eos/render/draw_list.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -103,7 +104,8 @@ Result<void> DrawListBuilder::resolve(
 	entries_.clear();
 	sortedIndices_.clear();
 	prepassBatches_.clear();
-	shadowBatches_.clear();
+	for (auto& batches : shadowBatches_)
+		batches.clear();
 	forwardDraws_.clear();
 	entries_.reserve(items.size());
 	stats_ = {};
@@ -112,6 +114,10 @@ Result<void> DrawListBuilder::resolve(
 	stats_.boundsQueries = 0;
 	stats_.depthQueries = 0;
 	stats_.culledItems = 0;
+	baseCulledItems_ = 0;
+	cameraCulledItems_ = 0;
+	depthNear_ = camera.nearPlane;
+	depthFar_ = camera.shadowDistance;
 	for (const RenderItem& source : items) {
 		entries_.emplace_back();
 		DrawListEntry& entry = entries_.back();
@@ -154,6 +160,7 @@ Result<void> DrawListBuilder::resolve(
 		entries_.resize(write);
 	}
 	stats_.resolvedItems = static_cast<uint32_t>(entries_.size());
+	baseCulledItems_ = stats_.culledItems;
 	// Dynamic entries receive their per-frame indices during sort().
 	const auto segment = staticSegments_.find(sceneKey);
 	staticCount_ = segment != staticSegments_.end() ? static_cast<uint32_t>(segment->second.keys.size()) : 0u;
@@ -161,13 +168,44 @@ Result<void> DrawListBuilder::resolve(
 	return {};
 }
 
+void DrawListBuilder::cull(const eos::world::Camera& camera, float aspect, float drawDistance) {
+	if (aspect <= 0.0f || !std::isfinite(aspect))
+		aspect = 1.0f;
+	depthNear_ = std::max(camera.nearPlane, 1.0e-4f);
+	depthFar_ = drawDistance > depthNear_ ? drawDistance : camera.shadowDistance;
+	if (!(depthFar_ > depthNear_))
+		depthFar_ = depthNear_ * 1024.0f;
+
+	eos::math::Frustum frustum = eos::math::Frustum::fromViewProj(camera.viewProjection(aspect));
+	if (drawDistance > 0.0f && drawDistance < 1.0e30f) {
+		eos::math::Vec3f forward = camera.target - camera.position;
+		const float forwardLength = eos::math::length(forward);
+		forward = forwardLength > 1.0e-6f ? forward / forwardLength : eos::math::Vec3f{0.0f, 0.0f, -1.0f};
+		frustum.planes[5] = {-forward, eos::math::dot(forward, camera.position) + drawDistance};
+	}
+
+	cameraCulledItems_ = 0;
+	for (DrawListEntry& entry : entries_) {
+		entry.inView = !entry.bounds.valid() || frustum.intersects(entry.bounds);
+		if (!entry.inView)
+			++cameraCulledItems_;
+	}
+	stats_.culledItems = baseCulledItems_ + cameraCulledItems_;
+}
+
 void DrawListBuilder::sort() {
 	opaque_.clear();
 	transparent_.clear();
 	sortedIndices_.clear();
 	const uint64_t fallbackPipeline = 0;
+	for (DrawListEntry& entry : entries_) {
+		if (!entry.staticItem)
+			entry.instanceIndex = UINT32_MAX;
+	}
 	for (size_t index = 0; index < entries_.size(); ++index) {
 		const DrawListEntry& entry = entries_[index];
+		if (!entry.inView)
+			continue;
 		const DrawPassState& forward = entry.pass(eos::material::PassKind::Forward);
 		const uint64_t pipeline =
 			forward.pipeline ? forward.pipeline.pipelineId : static_cast<uint64_t>(fallbackPipeline);
@@ -176,6 +214,7 @@ void DrawListBuilder::sort() {
 			forward.priority,
 			pipeline,
 			entry.item.material.index,
+			opaqueDepthBucket(entry.depth, depthNear_, depthFar_),
 			entry.item.mesh.index,
 			entry.depth,
 		};
@@ -199,6 +238,13 @@ void DrawListBuilder::sort() {
 	for (const uint32_t index : sortedIndices_) {
 		if (!entries_[index].staticItem)
 			entries_[index].instanceIndex = dynamicIndex++;
+	}
+	// Camera-culled dynamic items still get unique per-frame indices so the
+	// shared object buffer stays valid for shadow casters and for a later view
+	// that includes them.
+	for (DrawListEntry& entry : entries_) {
+		if (!entry.staticItem && entry.instanceIndex == UINT32_MAX)
+			entry.instanceIndex = dynamicIndex++;
 	}
 	instanceCount_ = dynamicIndex;
 }
@@ -269,7 +315,8 @@ void appendContiguousBatches(
 
 void DrawListBuilder::batch() {
 	prepassBatches_.clear();
-	shadowBatches_.clear();
+	for (auto& batches : shadowBatches_)
+		batches.clear();
 	forwardDraws_.clear();
 
 	const auto buildSimple = [&](std::vector<Batch>& out, eos::material::PassKind kind) {
@@ -303,7 +350,6 @@ void DrawListBuilder::batch() {
 	};
 
 	buildSimple(prepassBatches_, eos::material::PassKind::Prepass);
-	buildSimple(shadowBatches_, eos::material::PassKind::Shadow);
 
 	const auto appendPass = [&](eos::material::PassKind kind, bool transparentPass) {
 		size_t cursor = 0;
@@ -377,8 +423,108 @@ void DrawListBuilder::batch() {
 	std::stable_sort(forwardDraws_.begin(), forwardDraws_.end(), [](const ForwardDraw& a, const ForwardDraw& b) {
 		return forwardSortLess(a.key, b.key);
 	});
-	stats_.batches = static_cast<uint32_t>(prepassBatches_.size() + shadowBatches_.size() + forwardDraws_.size());
+	rebuildShadowBatchStats();
 	stats_.forwardDraws = static_cast<uint32_t>(forwardDraws_.size());
+}
+
+void DrawListBuilder::rebuildShadowBatchStats() noexcept {
+	size_t shadowCount = 0;
+	for (const auto& batches : shadowBatches_)
+		shadowCount += batches.size();
+	stats_.batches = static_cast<uint32_t>(prepassBatches_.size() + shadowCount + forwardDraws_.size());
+	uint32_t totalCulled = 0;
+	for (uint32_t index = 0; index < kShadowCascadeCount; ++index)
+		totalCulled += stats_.culledCastersPerCascade[index];
+	stats_.culledCasters = totalCulled;
+}
+
+void DrawListBuilder::buildShadowBatches(
+	const ShadowCascades& cascades,
+	const ShadowCameraCull& cameraCull,
+	bool shadows) {
+	for (auto& batches : shadowBatches_)
+		batches.clear();
+	for (auto& refs : shadowCasterScratch_)
+		refs.clear();
+	stats_.culledCasters = 0;
+	stats_.culledCastersPerCascade = {};
+	if (!shadows) {
+		rebuildShadowBatchStats();
+		return;
+	}
+	const uint32_t cascadeCount = std::clamp(cascades.count, 0u, kShadowCascadeCount);
+	for (size_t index = 0; index < entries_.size(); ++index) {
+		const DrawListEntry& entry = entries_[index];
+		if (!entry.item.drawable || !entry.pass(eos::material::PassKind::Shadow).eligible || !entry.bounds.valid())
+			continue;
+		if (!cameraCull.extrusionHits(entry.bounds)) {
+			for (uint32_t cascade = 0; cascade < cascadeCount; ++cascade)
+				++stats_.culledCastersPerCascade[cascade];
+			continue;
+		}
+		for (uint32_t cascade = 0; cascade < cascadeCount; ++cascade) {
+			if (!casterIntersectsCascadeSlice(entry.bounds, cascades.cascades[cascade])) {
+				++stats_.culledCastersPerCascade[cascade];
+				continue;
+			}
+			const DrawPassState& state = entry.pass(eos::material::PassKind::Shadow);
+			shadowCasterScratch_[cascade].push_back({
+				static_cast<uint32_t>(index),
+				entry.instanceIndex,
+				entry.item.mesh.index,
+				entry.item.material.index,
+				entry.stencilReference,
+				state.featureMask,
+				state.pipeline.pipelineId,
+			});
+		}
+	}
+
+	for (uint32_t cascade = 0; cascade < cascadeCount; ++cascade) {
+		auto& refs = shadowCasterScratch_[cascade];
+		std::sort(refs.begin(), refs.end(), [&](const ShadowCasterRef& a, const ShadowCasterRef& b) {
+			if (a.mesh != b.mesh)
+				return a.mesh < b.mesh;
+			if (a.material != b.material)
+				return a.material < b.material;
+			if (a.stencil != b.stencil)
+				return a.stencil < b.stencil;
+			if (a.featureMask != b.featureMask)
+				return a.featureMask < b.featureMask;
+			if (a.pipeline != b.pipeline)
+				return a.pipeline < b.pipeline;
+			return a.instanceIndex < b.instanceIndex;
+		});
+		auto& out = shadowBatches_[cascade];
+		Batch current;
+		bool haveCurrent = false;
+		uint32_t currentLast = 0;
+		for (const ShadowCasterRef& ref : refs) {
+			const DrawListEntry& entry = entries_[ref.entry];
+			const bool continues = haveCurrent && current.mesh == ref.mesh && current.material == ref.material &&
+								   current.stencilReference == ref.stencil && current.featureMask == ref.featureMask &&
+								   current.pipeline.pipelineId == ref.pipeline && ref.instanceIndex == currentLast + 1;
+			if (!continues) {
+				if (haveCurrent)
+					out.push_back(current);
+				current = {};
+				current.mesh = ref.mesh;
+				current.material = ref.material;
+				current.firstInstance = ref.instanceIndex;
+				current.instanceCount = 1;
+				current.featureMask = ref.featureMask;
+				current.stencilReference = ref.stencil;
+				current.pipeline = entry.pass(eos::material::PassKind::Shadow).pipeline;
+				haveCurrent = true;
+			} else {
+				++current.instanceCount;
+			}
+			currentLast = ref.instanceIndex;
+		}
+		if (haveCurrent)
+			out.push_back(current);
+	}
+	rebuildShadowBatchStats();
 }
 
 Result<void> DrawListBuilder::build(
@@ -406,10 +552,15 @@ void DrawListBuilder::clear() noexcept {
 	sortedScratch_.clear();
 	batchScratch_.clear();
 	prepassBatches_.clear();
-	shadowBatches_.clear();
+	for (auto& batches : shadowBatches_)
+		batches.clear();
+	for (auto& refs : shadowCasterScratch_)
+		refs.clear();
 	forwardDraws_.clear();
 	staticCount_ = 0;
 	instanceCount_ = 0;
+	baseCulledItems_ = 0;
+	cameraCulledItems_ = 0;
 	stats_ = {};
 }
 

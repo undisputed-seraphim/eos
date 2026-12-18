@@ -256,6 +256,8 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 		material.prepassBindGroup = entry.prepassBindGroup;
 		material.shadowBindGroup = entry.shadowBindGroup;
 		material.passes.clear();
+		material.depthPrepassPipelines.clear();
+		material.depthEqualForwardPipelines.clear();
 
 		if (auto result = materials_.uploadUniform(material); !result)
 			return result;

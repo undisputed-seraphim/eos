@@ -21,8 +21,18 @@ Result<void> Renderer::updateFrameData(const View& view, uint32_t width, uint32_
 	const world::DirectionalLight& light = sceneExtractor_.lights().keyLight();
 
 	shadowSystem_.beginFrame();
-	shadowSystem_.collectCasters(drawList_.entries(), view.shadows);
+	ShadowCameraCull shadowCameraCull;
+	if (view.shadows) {
+		float receiverDistance = camera.shadowDistance;
+		if (view.drawDistance > 0.0f)
+			receiverDistance = std::min(receiverDistance, view.drawDistance);
+		shadowCameraCull.initialize(camera, light, aspect, receiverDistance);
+	}
+	shadowSystem_.collectCasters(drawList_.entries(), shadowCameraCull, view.shadows);
 	const ShadowCascades cascades = shadowSystem_.fitCascades(camera, light, aspect, view.shadows);
+	drawList_.buildShadowBatches(cascades, shadowCameraCull, view.shadows);
+	stats_.culledCasters = drawList_.stats().culledCasters;
+	stats_.culledCastersPerCascade = drawList_.stats().culledCastersPerCascade;
 	if (auto result = viewData_.update(
 			upload_,
 			viewBuffer_,
@@ -237,6 +247,9 @@ Result<void> Renderer::render(
 	{
 		EOS_TRACY_ZONE("render.sort");
 		const eos::core::ScopedTimer timer = phaseTimer(&timings_.sortMs);
+		drawList_.cull(
+			sceneExtractor_.camera(), static_cast<float>(width) / static_cast<float>(height), view.drawDistance);
+		stats_.culledItems = drawList_.stats().culledItems;
 		drawList_.sort();
 	}
 	{
@@ -249,6 +262,15 @@ Result<void> Renderer::render(
 		const eos::core::ScopedTimer timer = phaseTimer(&timings_.uploadMs);
 		if (auto result = updateFrameData(view, width, height); !result)
 			return result;
+	}
+	if (view.depthPrepass) {
+		if (auto result = ensureDepthPrepassPipelines(); !result)
+			return result;
+		if (!depthPrepassPipelinesReady()) {
+			return makeError(
+				depthPrepassError_.empty() ? "depth prepass pipelines are not ready" : depthPrepassError_,
+				"eos.render");
+		}
 	}
 	if (!objectBindGroup_)
 		return makeError("object bind group is not ready", "eos.render");
@@ -323,13 +345,16 @@ Result<void> Renderer::render(
 		DrawRecorder* const drawRecorder = this;
 		const std::span<const uint32_t> passOffsets(passParamsOffsets_.data(), passParamsOffsets_.size());
 		if (view.shadows) {
+			std::array<std::span<const Batch>, kShadowCascadeCount> shadowBatches{};
+			for (uint32_t cascade = 0; cascade < kShadowCascadeCount; ++cascade)
+				shadowBatches[cascade] = drawList_.shadowBatches(cascade);
 			if (auto result = shadowSystem_.addPasses(
 					frameGraph_,
 					csm,
 					passParamsBindGroup_,
 					passOffsets,
 					objectBindGroup_,
-					drawList_.shadowBatches(),
+					shadowBatches,
 					drawRecorder,
 					&stats_);
 				!result) {
@@ -364,12 +389,25 @@ Result<void> Renderer::render(
 		auto postPasses = post_.addPrepassPasses(frameGraph_, postInputs, pipelines_);
 		if (!postPasses)
 			return makeError(postPasses.error().message, postPasses.error().code);
+		if (view.depthPrepass) {
+			DepthPrepassPassInputs inputs;
+			inputs.depth = depthMsaa;
+			inputs.viewBindGroup = viewBindGroup_;
+			inputs.passParamsBindGroup = passParamsBindGroup_;
+			inputs.passParamsOffsets = passOffsets;
+			inputs.objectBindGroup = objectBindGroup_;
+			inputs.forwardDraws = drawList_.forwardDraws();
+			inputs.stats = &stats_;
+			inputs.drawRecorder = drawRecorder;
+			DepthPrepassPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
+		}
 		{
 			ForwardPassInputs inputs;
 			inputs.color = hdrMsaa;
 			inputs.resolved = hdrResolved;
 			inputs.depth = depthMsaa;
 			inputs.csm = csm;
+			inputs.depthPrepass = view.depthPrepass;
 			inputs.viewBindGroup = viewBindGroup_;
 			inputs.passParamsBindGroup = passParamsBindGroup_;
 			inputs.passParamsOffsets = passOffsets;

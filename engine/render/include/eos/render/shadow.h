@@ -54,4 +54,35 @@ struct ShadowCascades {
 [[nodiscard]] std::array<float, kShadowCascadeCount>
 cascadeSplitDistances(float nearPlane, float farPlane, uint32_t cascadeCount = kShadowCascadeCount);
 
+// Tests a world-space caster AABB against one cascade's fitted light-space
+// slice box. The projection already spans the cascade sphere and the caster
+// reach toward the light, so overlap is a simple clip-space box test.
+[[nodiscard]] bool casterIntersectsCascadeSlice(const eos::math::AABB& bounds, const ShadowCascade& cascade) noexcept;
+
+// Precomputed camera-frustum geometry for shadow-receiver-aware caster
+// rejection. The caster is extruded along the light direction (away from the
+// light); if that extrusion never touches the finite camera slice that can
+// receive shadows, the caster is skipped for every cascade.
+struct ShadowCameraCull {
+	struct Axis {
+		eos::math::Vec3f direction{};
+		float cameraMin = 0.0f;
+		float cameraMax = 0.0f;
+	};
+
+	eos::math::Vec3f side{};
+	eos::math::Vec3f up{};
+	eos::math::Vec3f forward{};
+	float cameraMaxForward = 0.0f;
+	uint32_t axisCount = 0;
+	std::array<Axis, 64> axes{};
+
+	void initialize(
+		const eos::world::Camera& camera,
+		const eos::world::DirectionalLight& light,
+		float aspect,
+		float receiverDistance) noexcept;
+	[[nodiscard]] bool extrusionHits(const eos::math::AABB& bounds) const noexcept;
+};
+
 } // namespace eos::render

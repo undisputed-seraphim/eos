@@ -1250,8 +1250,11 @@ Result<void> Renderer::setOverride(std::string_view name, double value) {
 		overrideValues_.emplace_back(std::string(name), value);
 
 	materials_.forEach([&](MaterialHandle, MaterialInstance& material) {
-		if (std::find(affected.begin(), affected.end(), material.definition) != affected.end())
+		if (std::find(affected.begin(), affected.end(), material.definition) != affected.end()) {
 			material.passes.clear();
+			material.depthPrepassPipelines.clear();
+			material.depthEqualForwardPipelines.clear();
+		}
 	});
 	reportedInvalidPairs_.clear();
 	reportedStaleRenderables_.clear();
@@ -1618,10 +1621,18 @@ bool Renderer::ready(wgpu::TextureFormat targetFormat) const {
 	return true;
 }
 
-bool Renderer::ready(const View& view, wgpu::TextureFormat targetFormat) const {
+bool Renderer::ready(const View& view, wgpu::TextureFormat targetFormat) {
 	if (!ready(targetFormat))
 		return false;
-	return post_.ready(view, targetFormat, pipelines_, edgeGroups_.anyEnabled());
+	if (!post_.ready(view, targetFormat, pipelines_, edgeGroups_.anyEnabled()))
+		return false;
+	if (view.depthPrepass) {
+		if (auto result = ensureDepthPrepassPipelines(); !result)
+			return false;
+		if (!depthPrepassPipelinesReady())
+			return false;
+	}
+	return true;
 }
 
 uint32_t Renderer::resolvedStencilReference(const RenderItem& item) const noexcept {

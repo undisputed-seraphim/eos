@@ -64,8 +64,11 @@ Key rules:
 
 `Renderer::render` declares passes in this order:
 
-1. **Shadow** — 4 cascades, `Depth32Float` array layer per cascade, clear/store
-   depth, side-effect pass. The imported CSM array is an explicit write edge.
+1. **Shadow** — up to 4 cascades, `Depth32Float` array layer per cascade,
+   clear/store depth. Each cascade has its own caster batch list (culled by the
+   light-space slice box and camera-receiver extrusion test); empty cascades are
+   skipped once their layer has been cleared, while the imported CSM array is an
+   explicit write edge on every active cascade.
 2. **Prepass** — single-sample `Depth32Float` + `RGBA16Float` view normal +
    `R32Uint` edge group ID. It is only preserved when at least one edge group is
    enabled; with edges off the pass has no live consumer and is culled.
@@ -73,11 +76,17 @@ Key rules:
    depth/normal/ID and writes an `R32Uint` mask before forward; its lifetime
    ends there. `EdgePass` later dilates/blends edge colour into `hdrResolved`
    after forward. Skipped when no edge group is enabled.
-4. **Forward** — 4x MSAA `RGBA16Float` colour resolved to `hdrResolved` and
+4. **Optional depth prepass** — enabled by `View::depthPrepass`. A 4x MSAA
+   depth-only pass clears `depthMsaa` with opaque forward draws; forward then
+   loads that depth and tests at `Equal` without writing depth. Alpha-masked,
+   stencil and blended forward draws stay on the normal forward path.
+5. **Forward** — 4x MSAA `RGBA16Float` colour resolved to `hdrResolved` and
    4x MSAA forward depth-stencil. MSAA colour and depth are `StoreOp::Discard`
    (the resolved colour is what later passes read); stencil is cleared and
-   discarded.
-5. **Bloom** — optional dual-filter chain when `View::bloom.enabled` and the
+   discarded. Opaque draws are ordered into 8 logarithmic front-to-back depth
+   buckets after queue/priority/pipeline/material so early-Z gets useful depth
+   groups without breaking state batches.
+6. **Bloom** — optional dual-filter chain when `View::bloom.enabled` and the
    render target is at least 2x2. The number of half-resolution levels is
    derived from `log2(min(width, height)) - 3`, capped at
    `kBloomMaxLevels = 8`, so the screen-space glow radius stays a consistent
@@ -89,18 +98,30 @@ Key rules:
    `hdrResolved` with the configured intensity, normalised against the
    five-level 256px reference so brightness does not drift with target size.
    Bloom therefore composites after edges and before output.
-6. **Output** — output transform (`View::outputTransform`), exposure and
+7. **Output** — output transform (`View::outputTransform`), exposure and
    sRGB encode to the imported final target.
 
 `View::bloom` defaults to `enabled = false`, `threshold = 1.0`,
 `knee = 0.5`, `intensity = 0.5`, so views that do not opt in are
 pixel-identical to the pre-bloom output.
 
+### Depth prepass decision
+
+The 1x prepass does not feed the 4x MSAA forward depth, so the optional
+`View::depthPrepass` path adds a separate 4x MSAA depth-only prepass and routes
+eligible opaque forward draws through `Equal`/no-write pipelines. Measured on
+the scale scene with lavapipe (median of 5 measured frames): at 1920x1080 the
+GPU frame span is 281.5 ms without the prepass and 219.3 ms with it (forward
+247.7 -> 154.8 ms, depth prepass 30.1 ms); at 512x512 it is 121.1 -> 112.6 ms.
+The flag stays opt-in/off by default until a Windows hardware baseline confirms
+the tradeoff.
+
 ### Render-pass types vs pipeline pass kinds
 
 - Render-pass types (`RenderPassType`): shadow, prepass, forward, output,
-  screen-space edges, bloom. They own attachments, load/store ops, sample
-  counts and blend pipelines.
+  screen-space edges, bloom and depth prepass. They own attachments, load/store
+  ops, sample counts and blend/pipeline state; `PipelineDesc::depthCompareEqual`
+  identifies the forward-at-`Equal` pipelines used after a depth prepass.
 - Pipeline pass kinds (`material::PassKind`): forward, prepass, shadow,
   outline, overlay, eyebrow, custom. Outline, overlay and eyebrow draw inside
   the forward render pass against its MSAA colour/depth-stencil attachments.
@@ -128,12 +149,16 @@ lines). Systems are standalone classes, never friends of `Renderer`:
   `PassParams` slots and shadow pass inputs; it no longer owns view lighting
   data. `SceneExtractor` lives above the per-view draw list as a per-scene
   frame snapshot.
-- `DrawListBuilder` (`draw_list.h`) runs extract, (future cull), resolve once,
-  sort and batch. Resolved entries cache world bounds, sort depth, feature masks,
-  per-pass pipelines/queues/priorities and stencil reference. Batch building
-  never recomputes them. Static non-deforming renderables own a persistent
-  segment of the instance-index map; dynamic items receive the per-frame segment
-  after it, so a sort change leaves static ranges in place.
+- `DrawListBuilder` (`draw_list.h`) runs extract, resolve once, per-view camera
+  frustum cull, sort and batch. Resolved entries cache world bounds, sort depth,
+  feature masks, per-pass pipelines/queues/priorities and stencil reference.
+  Camera culling uses `math::Frustum` against world AABBs; a view draw distance
+  replaces the disabled far plane of the infinite reverse-Z projection. Batch
+  building never recomputes resolved values. Static non-deforming renderables
+  own a persistent segment of the instance-index map; dynamic items receive the
+  per-frame segment after it, so culling leaves static gaps and a sort change
+  leaves static ranges in place. Per-cascade shadow batches are built separately
+  from the same resolved entries.
 - `PostStack` (`post_stack.h`) owns the fullscreen post passes, buffers, edge
   group packing, bloom parameter upload, output transform upload, bind groups
   and post frame-graph pass wiring.
@@ -155,8 +180,9 @@ disabled timers perform no clock reads. `Renderer::beginFrame()` advances the
 post-pass bind-group cache epochs once per application frame, so multiple views
 rendered in one frame share the cache.
 
-`gpu::FrameStats` reports draws, real bind counts, `wgpuCalls` and the redundant
-state calls skipped by the stack-scoped `DrawStateFilter`. `eos_bench` and the
+`gpu::FrameStats` reports draws, real bind counts, `wgpuCalls`, the redundant
+state calls skipped by the stack-scoped `DrawStateFilter`, per-view culled scene
+items and per-cascade culled shadow casters. `eos_bench` and the
 web bench page consume the same counters and timings. Optional native Tracy
 zones are compiled in only with `-DEOS_TRACY=ON`.
 
@@ -164,9 +190,10 @@ zones are compiled in only with `-DEOS_TRACY=ON`.
 
 `PipelineDesc` is the canonical pipeline identity: definition or engine owner,
 pass kind, feature mask, shader content hash, render-pass type, colour/depth
-formats, sample count, vertex input layout, cull/depth/blend/stencil state and
-override revision. The shader content hash (entry points plus vertex/fragment
-WGSL) keeps post passes with matching render state from aliasing each other.
+formats, sample count, vertex input layout, cull/depth/blend/stencil state
+(including the `Equal` compare flag) and override revision. The shader content
+hash (entry points plus vertex/fragment WGSL) keeps post passes with matching
+render state from aliasing each other.
 The stencil reference is dynamic state and is normalized out of the key.
 
 `PipelineRegistry` assigns dense `uint32_t` ids with generations. Callbacks from

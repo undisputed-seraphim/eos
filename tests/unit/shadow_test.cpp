@@ -7,9 +7,9 @@
 
 namespace {
 
+using eos::render::kShadowCascadeCount;
 using eos::world::Camera;
 using eos::world::DirectionalLight;
-using eos::render::kShadowCascadeCount;
 
 BOOST_AUTO_TEST_SUITE(shadow_suite)
 
@@ -177,6 +177,25 @@ BOOST_AUTO_TEST_CASE(packed_view_params_fill_every_cascade) {
 	const eos::render::ViewParams partial = eos::render::packViewParams(
 		scene.camera, scene.lights.keyLight(), scene.lights.ambientFraction(), two, 1920, 1080);
 	BOOST_CHECK_CLOSE(partial.cascadeSplits.w, partial.cascadeSplits.y, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(receiver_aware_extrusion_culls_casters_missing_the_camera) {
+	Camera camera;
+	camera.position = {0.0f, 0.0f, 10.0f};
+	camera.target = {0.0f, 0.0f, 0.0f};
+	camera.fovYRadians = eos::math::radians(45.0f);
+	camera.nearPlane = 0.1f;
+	camera.shadowDistance = 50.0f;
+	const DirectionalLight light{eos::math::Vec3f{0.0f, 1.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, 100000.0f};
+	eos::render::ShadowCameraCull cull;
+	cull.initialize(camera, light, 1.0f, camera.shadowDistance);
+	const auto box = [](const eos::math::Vec3f& center) {
+		return eos::math::AABB{
+			center - eos::math::Vec3f{0.5f, 0.5f, 0.5f}, center + eos::math::Vec3f{0.5f, 0.5f, 0.5f}};
+	};
+	BOOST_CHECK(cull.extrusionHits(box({0.0f, 5.0f, 0.0f})));
+	BOOST_CHECK(!cull.extrusionHits(box({100.0f, 5.0f, 0.0f})));
+	BOOST_CHECK(!cull.extrusionHits(box({0.0f, 5.0f, 12.0f})));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

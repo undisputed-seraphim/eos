@@ -202,7 +202,7 @@ public:
 	Result<void> initialize(const gpu::Context& context, const RendererConfig& config);
 	Result<void> prepare(eos::world::Scene& scene, wgpu::TextureFormat targetFormat);
 	[[nodiscard]] bool ready(wgpu::TextureFormat targetFormat) const;
-	[[nodiscard]] bool ready(const View& view, wgpu::TextureFormat targetFormat) const;
+	[[nodiscard]] bool ready(const View& view, wgpu::TextureFormat targetFormat);
 	[[nodiscard]] bool initialized() const noexcept { return device_ != nullptr; }
 
 	Result<MeshHandle> addMesh(std::span<const Vertex> vertices, std::span<const uint32_t> indices);
@@ -393,6 +393,15 @@ private:
 	[[nodiscard]] uint32_t resolvedStencilReference(const RenderItem& item) const noexcept;
 	[[nodiscard]] eos::math::AABB worldBoundsFor(const RenderItem& item, const Mesh* mesh) const noexcept;
 	Result<void> prepareScene(eos::world::Scene& scene, wgpu::TextureFormat format, bool failFast = true);
+	[[nodiscard]] Result<void> ensureDepthPrepassPipelines();
+	[[nodiscard]] bool depthPrepassPipelinesReady() const;
+	[[nodiscard]] static bool depthPrepassEligible(const MaterialInstance& material, uint32_t featureMask) noexcept;
+	[[nodiscard]] Result<PipelineRef> requestDepthPrepassPipeline(
+		MaterialInstance& material,
+		uint32_t featureMask,
+		const Mesh* mesh,
+		uint32_t meshIndex,
+		bool equalForward);
 	Result<void> updateFrameData(const View& view, uint32_t width, uint32_t height);
 	Result<bool> resolveDrawItem(
 		const RenderItem& source,
@@ -422,7 +431,11 @@ private:
 	Result<void> ensureCharacterBuffer(uint32_t count);
 	void rebuildObjectBindGroup();
 	Result<void> ensureDefaultVertexBuffer(uint32_t vertexCount);
-	void drawBatches(std::span<const Batch> batches, eos::material::PassKind kind, DrawStateFilter& filter) override;
+	void drawBatches(
+		std::span<const Batch> batches,
+		eos::material::PassKind kind,
+		DrawStateFilter& filter,
+		ForwardDepthMode depthMode = ForwardDepthMode::Default) override;
 	void bindVertexStreams(
 		DrawStateFilter& filter,
 		const Mesh& mesh,
@@ -480,6 +493,7 @@ private:
 	uint32_t rendersSincePostFrame_ = 0;
 	RendererTimings timings_;
 	bool timingsEnabled_ = false;
+	std::string depthPrepassError_;
 
 	wgpu::Buffer viewBuffer_;
 	wgpu::Buffer objectBuffer_;

@@ -281,7 +281,14 @@ std::string benchReportJson(const BenchReport& report) {
 		<< ", \"skippedVertexStreams\": " << stats.skippedVertexStreams
 		<< ", \"skippedIndexBindings\": " << stats.skippedIndexBindings << ", \"bufferWrites\": " << stats.bufferWrites
 		<< ", \"bytesUploaded\": " << stats.bytesUploaded << ", \"preparedItems\": " << stats.preparedItems
-		<< ", \"preparedRequirements\": " << stats.preparedRequirements << "}";
+		<< ", \"preparedRequirements\": " << stats.preparedRequirements << ", \"culledItems\": " << stats.culledItems
+		<< ", \"culledCasters\": " << stats.culledCasters << ", \"culledCastersPerCascade\": [";
+	for (size_t index = 0; index < stats.culledCastersPerCascade.size(); ++index) {
+		if (index != 0)
+			out << ", ";
+		out << stats.culledCastersPerCascade[index];
+	}
+	out << "]}";
 	out << ",\n  \"droppedFrames\": " << report.droppedFrames;
 	out << ",\n  \"adapter\": {\"vendor\": ";
 	writeJsonString(out, report.adapterVendor);

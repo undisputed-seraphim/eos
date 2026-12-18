@@ -665,6 +665,82 @@ bool testMultiViewPoolEpoch(eos::samples::HeadlessHarness& harness) {
 	return checkDeviceErrors(harness, "multi-view pool epoch");
 }
 
+bool testPerViewDrawDistanceCulling(eos::samples::HeadlessHarness& harness) {
+	eos::render::Renderer& renderer = harness.renderer();
+	const eos::samples::MeshData cube = eos::samples::makeCubeMesh();
+	auto mesh = eos::samples::addSampleMesh(renderer, cube);
+	if (!mesh) {
+		std::fprintf(stderr, "cull mesh failed: %s\n", mesh.error().message.c_str());
+		return false;
+	}
+	const uint8_t flat[4] = {255, 255, 255, 255};
+	const eos::render::TextureLevelView level{flat, 1, 1};
+	const eos::render::MaterialTexture texture{
+		"albedoTex", std::span<const eos::render::TextureLevelView>(&level, 1), true};
+	eos::render::MaterialDesc desc;
+	desc.definition = "lit_pbcel";
+	desc.baseColor = {1.0f, 0.6f, 0.45f, 1.0f};
+	desc.textures = std::span<const eos::render::MaterialTexture>(&texture, 1);
+	auto material = renderer.addMaterial(desc);
+	if (!material) {
+		std::fprintf(stderr, "cull material failed: %s\n", material.error().message.c_str());
+		return false;
+	}
+	eos::world::Scene scene;
+	scene.camera.position = {0.0f, 0.0f, 5.0f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.camera.shadowDistance = 100.0f;
+	const eos::world::Entity nearEntity = scene.create();
+	scene.renderables().add(nearEntity, {.mesh = *mesh, .material = *material});
+	const eos::world::Entity farEntity = scene.create();
+	scene.transforms().setLocal(farEntity, eos::math::translationMatrix({0.0f, 0.0f, -10.0f}));
+	scene.renderables().add(farEntity, {.mesh = *mesh, .material = *material});
+	eos::render::View clipped;
+	clipped.outputTransform = 0;
+	clipped.shadows = false;
+	clipped.drawDistance = 8.0f;
+	eos::render::View unlimited = clipped;
+	unlimited.drawDistance = 0.0f;
+	if (auto result = harness.prepare(scene); !result) {
+		std::fprintf(stderr, "cull prepare failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (!waitReady(harness, clipped, "draw distance"))
+		return false;
+	renderer.beginFrame();
+	if (auto result = renderer.render(
+			scene, clipped, harness.targetView(), wgpu::TextureFormat::RGBA8Unorm, harness.width(), harness.height());
+		!result) {
+		std::fprintf(stderr, "clipped render failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (renderer.stats().forwardInstances != 1 || renderer.stats().culledItems != 1) {
+		std::fprintf(
+			stderr,
+			"clipped view counters mismatch: forward=%u culled=%u\n",
+			renderer.stats().forwardInstances,
+			renderer.stats().culledItems);
+		return false;
+	}
+	// Same application frame / same scene snapshot, different view: the draw
+	// list must be culled again for this view.
+	if (auto result = renderer.render(
+			scene, unlimited, harness.targetView(), wgpu::TextureFormat::RGBA8Unorm, harness.width(), harness.height());
+		!result) {
+		std::fprintf(stderr, "unlimited render failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (renderer.stats().forwardInstances != 2 || renderer.stats().culledItems != 0) {
+		std::fprintf(
+			stderr,
+			"unlimited view counters mismatch: forward=%u culled=%u\n",
+			renderer.stats().forwardInstances,
+			renderer.stats().culledItems);
+		return false;
+	}
+	return checkDeviceErrors(harness, "per-view draw distance culling");
+}
+
 bool testMultiViewBloomBindGroups(eos::samples::HeadlessHarness& harness) {
 	eos::render::Renderer& renderer = harness.renderer();
 	const eos::samples::MeshData cube = eos::samples::makeCubeMesh();
@@ -977,6 +1053,8 @@ int main() {
 	if (!testPostTargetPooling(harness))
 		return 1;
 	if (!testMultiViewPoolEpoch(harness))
+		return 1;
+	if (!testPerViewDrawDistanceCulling(harness))
 		return 1;
 	if (!testMultiViewBloomBindGroups(harness))
 		return 1;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 
 #include "eos/core/log.h"
@@ -33,6 +34,12 @@ struct FrameStats {
 	// (material, pass, variant) entries, not one per render item.
 	uint32_t preparedItems = 0;
 	uint32_t preparedRequirements = 0;
+	// Per-view frustum culling: scene items rejected before drawing.
+	uint32_t culledItems = 0;
+	// Per-cascade shadow caster rejection, summed over the four cascades and
+	// broken out by cascade index.
+	uint32_t culledCasters = 0;
+	std::array<uint32_t, 4> culledCastersPerCascade{};
 
 	void reset() noexcept {
 		passes = 0;
@@ -57,13 +64,17 @@ struct FrameStats {
 		bytesUploaded = 0;
 		preparedItems = 0;
 		preparedRequirements = 0;
+		culledItems = 0;
+		culledCasters = 0;
+		culledCastersPerCascade = {};
 	}
 
 	void log(const char* logger) const {
 		EOS_LOG_INFO(
 			logger,
 			"frame {}: passes={} draws={} instances={} prepass={}/{} forward={}/{} shadow={}/{} "
-			"bindGroups={} pipelineBinds={} wgpuCalls={} skipped={} bufferWrites={} bytes={} prepared={}/{}",
+			"bindGroups={} pipelineBinds={} wgpuCalls={} skipped={} bufferWrites={} bytes={} prepared={}/{} "
+			"culled={}/{}",
 			eos::log::frame(),
 			passes,
 			draws,
@@ -82,7 +93,9 @@ struct FrameStats {
 			bufferWrites,
 			bytesUploaded,
 			preparedRequirements,
-			preparedItems);
+			preparedItems,
+			culledItems,
+			culledCasters);
 	}
 };
 

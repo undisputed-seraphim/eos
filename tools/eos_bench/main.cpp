@@ -34,6 +34,7 @@ struct Options {
 	uint32_t warmup = 120;
 	uint32_t frames = 600;
 	double paceMs = 0.0;
+	bool depthPrepass = false;
 };
 
 bool parseDouble(std::string_view text, double& out) {
@@ -76,6 +77,8 @@ bool parseArgs(int argc, char** argv, Options& options) {
 		} else if (arg == "--pace-ms" && i + 1 < argc) {
 			if (!parseDouble(argv[++i], options.paceMs))
 				return false;
+		} else if (arg == "--depth-prepass") {
+			options.depthPrepass = true;
 		} else {
 			std::fprintf(stderr, "unknown argument: %.*s\n", static_cast<int>(arg.size()), arg.data());
 			return false;
@@ -101,7 +104,7 @@ int main(int argc, char** argv) {
 			stderr,
 			"usage: eos_bench [--scene characters|scale] [--frames N] [--warmup N] "
 			"[--width N] [--height N] [--asset FILE] [--output FILE] "
-			"[--machine NAME] [--driver VERSION] [--browser VERSION] [--pace-ms MS]\n");
+			"[--machine NAME] [--driver VERSION] [--browser VERSION] [--pace-ms MS] [--depth-prepass]\n");
 		return 2;
 	}
 	if (!eos::bench::isValidBenchSceneName(options.scene)) {
@@ -129,6 +132,7 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "bench scene setup failed: %s\n", scene.error().message.c_str());
 		return 1;
 	}
+	scene->view.depthPrepass = options.depthPrepass;
 	if (auto result = harness.prepare(*scene->scene); !result) {
 		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;

@@ -450,6 +450,8 @@ Result<MaterialRegistry::Handle> MaterialRegistry::clone(Handle handle) {
 	candidate.prepassBindGroup = {};
 	candidate.shadowBindGroup = {};
 	candidate.passes.clear();
+	candidate.depthPrepassPipelines.clear();
+	candidate.depthEqualForwardPipelines.clear();
 	std::vector<eos::world::TextureHandle> retained;
 	const auto releaseRetained = [&]() {
 		if (textures_ == nullptr)
