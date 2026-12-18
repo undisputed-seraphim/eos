@@ -6,10 +6,6 @@ resolution, frame counts, adapter/driver/browser metadata, CPU phase timings,
 GPU per-pass timings where the adapter exposes `timestamp-query`, and
 `gpu::FrameStats` counters.
 
-> Note: the committed M3.0 Windows baseline JSON files predate the throughput
-> `frameTimeMs` split, `latencyMs` and `timestampResolutionNs` fields. Regenerate
-> them with the commands below on the next Windows baseline run.
-
 ## Metric definitions
 
 - `renderMs`: CPU time spent inside `Renderer::render()`, from prepare through
@@ -27,9 +23,20 @@ GPU per-pass timings where the adapter exposes `timestamp-query`, and
   `timestamp_quantization` disabled (and `allow_unsafe_apis`) so per-pass
   timings are not quantized to 65,536 ns. Chrome developer features are enabled
   by `benchChromeArgs`.
+- `backend`: adapter backend name (`vulkan`, `d3d12`, `webgpu`, ...). On
+  Windows native baselines use `d3d12` (`EOS_GPU_BACKEND=d3d12`) to match
+  Chrome's Windows WebGPU backend; the browser reports `webgpu`.
+- `pacing`, `framesInFlight`, `paceMs`: how frames were paced. Native uses
+  `waitany` with two frames in flight (`--pace-ms` adds an optional delay and
+  switches to `waitany-paced`); the web bench uses `setimmediate` and submits
+  from work-done callbacks. `run_bench.mjs` rejects runs whose throughput lands
+  on a display refresh period while the GPU frame is below half of it.
+- `compiler`, `buildType`, `cxxFlags`: compiler identity, CMake build type and
+  the flags active for the benchmark target.
 - `machine`, `driver`, `browser`: host/GPU driver/browser identifiers. Pass
   `--machine` and `--driver` to both native `eos_bench` and `run_bench.mjs` so
-  the fields are populated.
+  the fields are populated; `run_bench.mjs` refuses `--out` without them.
+  Chrome masks `vendorID`/`deviceID` to 0; rely on `description` instead.
 
 ## Ratified M3 budget
 
@@ -44,33 +51,37 @@ For the `mixed` scene at 1920x1080 on the owner's Windows GPU:
 The M3.0 baseline files cover the `characters` and `scale` scenes; the `mixed`
 scene joins the benchmark suite in M3.11 and is measured against the same
 ratified budget. If a later baseline exceeds a budget, scale the budget once
-and record the reason in the tracking notes.
+and record the reason in the tracking notes. Windows baselines are recorded
+with the default NVIDIA driver power management (dynamic clocks, no manual
+clock locking or overclock).
 
 ## Reproducing baselines
 
 Run the native and web benchmarks on the target machine with the default
 120-frame warm-up and 600 measured frames at 1080p:
 
-```sh
-build/windows-release/tools/eos_bench/eos_bench.exe --scene characters \
-  --machine windows-desktop --driver <version> \
+```powershell
+$env:EOS_GPU_BACKEND = "d3d12"  # match Chrome's Windows WebGPU backend
+$bench = "build/windows-release/tools/eos_bench/RelWithDebInfo/eos_bench.exe"
+& $bench --scene characters --machine windows-desktop --driver <version> `
   --output tests/bench/baselines/windows-desktop-native.json
-build/windows-release/tools/eos_bench/eos_bench.exe --scene scale \
-  --machine windows-desktop --driver <version> \
+& $bench --scene scale --machine windows-desktop --driver <version> `
   --output tests/bench/baselines/windows-desktop-native-scale.json
-node tests/web/run_bench.mjs \
-  --app build/wasm-release/samples/03_bench/eos_bench_web.html \
-  --root build/wasm-release/samples/03_bench \
-  --scene characters --frames 600 --warmup 120 --width 1920 --height 1080 \
-  --machine windows-desktop --driver <version> --require-frame-time \
+
+$env:EOS_CHROME_EXECUTABLE = "C:\Program Files\Google\Chrome\Application\chrome.exe"
+node tests/web/run_bench.mjs --app build/wasm-release/samples/03_bench/eos_bench_web.html `
+  --root build/wasm-release/samples/03_bench `
+  --scene characters --frames 600 --warmup 120 --width 1920 --height 1080 `
+  --machine windows-desktop --driver <version> --require-frame-time `
   --out tests/bench/baselines/windows-desktop-chrome.json
-node tests/web/run_bench.mjs \
-  --app build/wasm-release/samples/03_bench/eos_bench_web.html \
-  --root build/wasm-release/samples/03_bench \
-  --scene scale --frames 600 --warmup 120 --width 1920 --height 1080 \
-  --machine windows-desktop --driver <version> --require-frame-time \
+node tests/web/run_bench.mjs --app build/wasm-release/samples/03_bench/eos_bench_web.html `
+  --root build/wasm-release/samples/03_bench `
+  --scene scale --frames 600 --warmup 120 --width 1920 --height 1080 `
+  --machine windows-desktop --driver <version> --require-frame-time `
   --out tests/bench/baselines/windows-desktop-chrome-scale.json
 ```
 
-On Windows set `EOS_CHROME_EXECUTABLE` to a hardware-WebGPU Chrome/Chromium
-binary; do not pass `--allow-swiftshader` for a baseline.
+Use a hardware-WebGPU Chrome/Chromium/Edge binary for the browser baselines; do
+not pass `--allow-swiftshader`. `--headful` runs the same harness with a visible
+window to cross-check the headless result. `--pace-ms 16.7` on `eos_bench`
+reproduces a frame-clock-bound GPU condition.

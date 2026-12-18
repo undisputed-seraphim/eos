@@ -1135,6 +1135,7 @@ if(EOS_ENABLE_WEB_TESTS AND TARGET eos-imgdiff)
         --height 64
         --allow-swiftshader
         --require-frame-time
+        --machine test --driver test
         --out "${CMAKE_BINARY_DIR}/tests/bench_scale_web_smoke.json")
     set_tests_properties(bench_scale_web_smoke PROPERTIES
       LABELS "web"

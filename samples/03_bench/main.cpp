@@ -75,13 +75,19 @@ public:
 		options_.height = static_cast<uint32_t>(std::max(1, eos_param_int("height", 1080)));
 		options_.warmup = static_cast<uint32_t>(std::max(0, eos_param_int("warmup", 120)));
 		options_.frames = static_cast<uint32_t>(std::max(1, eos_param_int("frames", 600)));
+		options_.framesInFlight = static_cast<uint32_t>(std::clamp(eos_param_int("frames_in_flight", 2), 1, 8));
 
 		eos::log::initFromEnvironment();
 		instance_ = eos::gpu::Context::createInstance("eos-bench-web");
 		context_.begin(instance_);
-		emscripten_set_main_loop_timing(EM_TIMING_SETTIMEOUT, 0);
 		emscripten_set_main_loop_arg(
-			[](void* userdata) { static_cast<BenchWebApp*>(userdata)->iterate(); }, this, 0, true);
+			[](void* userdata) { static_cast<BenchWebApp*>(userdata)->iterate(); }, this, 0, false);
+		// Must be set after the loop exists. rAF (the default for fps<=0) ties
+		// throughput to the 60 Hz tick; setImmediate has no 4 ms clamp.
+		if (emscripten_set_main_loop_timing(EM_TIMING_SETIMMEDIATE, 0) != 0) {
+			fail("failed to set main loop timing to setImmediate");
+			return;
+		}
 	}
 
 private:
@@ -91,6 +97,7 @@ private:
 		uint32_t height = 1080;
 		uint32_t warmup = 120;
 		uint32_t frames = 600;
+		uint32_t framesInFlight = 2;
 		bool allowSwiftShader = false;
 	};
 
@@ -108,6 +115,75 @@ private:
 		finished_ = true;
 		emscripten_cancel_main_loop();
 		eos_publish_bench_error(message.c_str());
+	}
+
+	void drainGpu() {
+		for (const eos::gpu::FrameTiming& timing : renderer_.takeGpuTimings()) {
+			if (timing.frame > lastGpuFrame_)
+				lastGpuFrame_ = timing.frame;
+			if (accumulator_)
+				accumulator_->recordGpu(timing);
+		}
+	}
+
+	bool submitFrame() {
+		if (auto result = scene_->update(static_cast<double>(frame_) / 60.0); !result) {
+			fail("bench scene update failed: " + result.error().message);
+			return false;
+		}
+		renderer_.beginFrame();
+		const double submitStart = eos_now_ms();
+		if (auto result = renderer_.render(
+				*scene_->scene,
+				scene_->view,
+				targetView_,
+				wgpu::TextureFormat::RGBA8Unorm,
+				options_.width,
+				options_.height);
+			!result) {
+			fail("render failed: " + result.error().message);
+			return false;
+		}
+		const uint32_t renderedFrame = frame_;
+		++frame_;
+		++framesInFlight_;
+		context_.queue().OnSubmittedWorkDone(
+			eos::gpu::callbackMode(),
+			[this, submitStart, renderedFrame](wgpu::QueueWorkDoneStatus status, wgpu::StringView) {
+				--framesInFlight_;
+				if (finished_ || status != wgpu::QueueWorkDoneStatus::Success)
+					return;
+				const double completionMs = eos_now_ms();
+				if (accumulator_)
+					accumulator_->recordFrameCompletion(renderedFrame, completionMs, completionMs - submitStart);
+				drainGpu();
+				if (context_.errorCount() != 0) {
+					fail("WebGPU reported validation/device errors");
+					return;
+				}
+				pumpFrames();
+			});
+		if (renderedFrame >= options_.warmup)
+			accumulator_->recordFrame(renderedFrame, renderer_.timings());
+		if (context_.errorCount() != 0) {
+			fail("WebGPU reported validation/device errors");
+			return false;
+		}
+		return true;
+	}
+
+	void pumpFrames() {
+		if (!ready_ || finishing_ || finished_ || pumping_)
+			return;
+		pumping_ = true;
+		const uint32_t totalFrames = options_.warmup + options_.frames;
+		while (!finished_ && !finishing_ && framesInFlight_ < options_.framesInFlight && frame_ < totalFrames) {
+			if (!submitFrame())
+				break;
+		}
+		if (!finished_ && frame_ >= totalFrames)
+			finishing_ = true;
+		pumping_ = false;
 	}
 
 	void iterate() {
@@ -185,66 +261,22 @@ private:
 				fail("SwiftShader adapter is not a performance baseline target; pass allow_swiftshader=1 to override");
 				return;
 			}
+			accumulator_->setPacing("setimmediate", options_.framesInFlight, 0.0);
 			renderer_.setGpuTimingsEnabled(context_.capabilities().timestampQuery);
 		}
 
-		const auto drainGpu = [&]() {
-			for (const eos::gpu::FrameTiming& timing : renderer_.takeGpuTimings()) {
-				if (timing.frame > lastGpuFrame_)
-					lastGpuFrame_ = timing.frame;
-				accumulator_->recordGpu(timing);
-			}
-		};
 		drainGpu();
-
 		if (!finishing_) {
-			if (frame_ >= options_.warmup + options_.frames) {
-				finishing_ = true;
+			pumpFrames();
+			if (!finishing_)
 				return;
-			}
-			if (framesInFlight_ >= 2)
-				return;
-			if (auto result = scene_->update(static_cast<double>(frame_) / 60.0); !result) {
-				fail("bench scene update failed: " + result.error().message);
-				return;
-			}
-			renderer_.beginFrame();
-			const double submitStart = eos_now_ms();
-			if (auto result = renderer_.render(
-					*scene_->scene,
-					scene_->view,
-					targetView_,
-					wgpu::TextureFormat::RGBA8Unorm,
-					options_.width,
-					options_.height);
-				!result) {
-				fail("render failed: " + result.error().message);
-				return;
-			}
-			const uint32_t renderedFrame = frame_;
-			++frame_;
-			++framesInFlight_;
-			context_.queue().OnSubmittedWorkDone(
-				eos::gpu::callbackMode(),
-				[this, submitStart, renderedFrame](wgpu::QueueWorkDoneStatus status, wgpu::StringView) {
-					--framesInFlight_;
-					if (status != wgpu::QueueWorkDoneStatus::Success)
-						return;
-					const double completionMs = eos_now_ms();
-					accumulator_->recordFrameCompletion(renderedFrame, completionMs, completionMs - submitStart);
-				});
-			if (renderedFrame >= options_.warmup)
-				accumulator_->recordFrame(renderedFrame, renderer_.timings());
-			if (context_.errorCount() != 0) {
-				fail("WebGPU reported validation/device errors");
-				return;
-			}
-			return;
 		}
 
-		++finishWait_;
+		if (finishStartMs_ < 0.0)
+			finishStartMs_ = eos_now_ms();
 		const bool gpuDone = !renderer_.gpuTimingsEnabled() || lastGpuFrame_ >= frame_;
-		if (framesInFlight_ == 0 && (gpuDone || finishWait_ > 120)) {
+		const bool timedOut = eos_now_ms() - finishStartMs_ > 2000.0;
+		if (framesInFlight_ == 0 && (gpuDone || timedOut)) {
 			accumulator_->setStats(renderer_.stats());
 			const std::string json = accumulator_->toJson();
 			finished_ = true;
@@ -263,12 +295,13 @@ private:
 	std::optional<eos::bench::BenchAccumulator> accumulator_;
 	uint32_t frame_ = 0;
 	uint64_t lastGpuFrame_ = 0;
-	uint32_t finishWait_ = 0;
+	double finishStartMs_ = -1.0;
 	uint32_t framesInFlight_ = 0;
 	bool rendererInitialized_ = false;
 	bool ready_ = false;
 	bool finishing_ = false;
 	bool finished_ = false;
+	bool pumping_ = false;
 };
 
 } // namespace

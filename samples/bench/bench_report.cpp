@@ -7,8 +7,34 @@
 #include <numeric>
 #include <sstream>
 
+#include "bench_build_info.h"
+
 namespace eos::bench {
 namespace {
+
+[[nodiscard]] const char* backendTypeName(uint32_t backend) noexcept {
+	switch (static_cast<wgpu::BackendType>(backend)) {
+	case wgpu::BackendType::Null:
+		return "null";
+	case wgpu::BackendType::WebGPU:
+		return "webgpu";
+	case wgpu::BackendType::D3D11:
+		return "d3d11";
+	case wgpu::BackendType::D3D12:
+		return "d3d12";
+	case wgpu::BackendType::Metal:
+		return "metal";
+	case wgpu::BackendType::Vulkan:
+		return "vulkan";
+	case wgpu::BackendType::OpenGL:
+		return "opengl";
+	case wgpu::BackendType::OpenGLES:
+		return "opengles";
+	case wgpu::BackendType::Undefined:
+		break;
+	}
+	return "undefined";
+}
 
 double percentile(std::vector<double> values, double fraction) {
 	if (values.empty())
@@ -92,6 +118,9 @@ BenchAccumulator::BenchAccumulator(
 	report_.warmupFrames = warmupFrames;
 	report_.measuredFrames = measuredFrames;
 	report_.timestampSupported = timestampSupported;
+	report_.compiler = EOS_BENCH_COMPILER;
+	report_.buildType = EOS_BENCH_BUILD_TYPE;
+	report_.cxxFlags = EOS_BENCH_CXX_FLAGS;
 }
 
 void BenchAccumulator::recordFrame(uint32_t frameIndex, const eos::render::RendererTimings& timings) {
@@ -150,7 +179,13 @@ void BenchAccumulator::setAdapter(
 	report_.adapterArchitecture = architecture;
 	report_.adapterVendorId = vendorId;
 	report_.adapterDeviceId = deviceId;
-	report_.backend = backend;
+	report_.backend = backendTypeName(backend);
+}
+
+void BenchAccumulator::setPacing(std::string pacing, uint32_t framesInFlight, double paceMs) {
+	report_.pacing = std::move(pacing);
+	report_.framesInFlight = framesInFlight;
+	report_.paceMs = paceMs;
 }
 
 void BenchAccumulator::setMetadata(std::string machine, std::string driver, std::string browser) {
@@ -257,7 +292,19 @@ std::string benchReportJson(const BenchReport& report) {
 	out << ", \"architecture\": ";
 	writeJsonString(out, report.adapterArchitecture);
 	out << ", \"vendorID\": " << report.adapterVendorId << ", \"deviceID\": " << report.adapterDeviceId
-		<< ", \"backend\": " << report.backend << "}";
+		<< ", \"backend\": ";
+	writeJsonString(out, report.backend);
+	out << "}";
+	out << ",\n  \"pacing\": ";
+	writeJsonString(out, report.pacing);
+	out << ",\n  \"framesInFlight\": " << report.framesInFlight;
+	out << ",\n  \"paceMs\": " << report.paceMs;
+	out << ",\n  \"compiler\": ";
+	writeJsonString(out, report.compiler);
+	out << ",\n  \"buildType\": ";
+	writeJsonString(out, report.buildType);
+	out << ",\n  \"cxxFlags\": ";
+	writeJsonString(out, report.cxxFlags);
 	out << ",\n  \"machine\": ";
 	writeJsonString(out, report.machine);
 	out << ",\n  \"driver\": ";

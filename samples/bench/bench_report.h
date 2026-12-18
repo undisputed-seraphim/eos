@@ -45,7 +45,13 @@ struct BenchReport {
 	std::string adapterArchitecture;
 	uint32_t adapterVendorId = 0;
 	uint32_t adapterDeviceId = 0;
-	uint32_t backend = 0;
+	std::string backend;
+	std::string pacing;
+	uint32_t framesInFlight = 0;
+	double paceMs = 0.0;
+	std::string compiler;
+	std::string buildType;
+	std::string cxxFlags;
 	std::string machine;
 	std::string driver;
 	std::string browser;
@@ -73,6 +79,7 @@ public:
 		uint32_t vendorId,
 		uint32_t deviceId,
 		uint32_t backend);
+	void setPacing(std::string pacing, uint32_t framesInFlight, double paceMs);
 	void setMetadata(std::string machine, std::string driver, std::string browser);
 	[[nodiscard]] std::string toJson() const;
 	[[nodiscard]] const BenchReport& report() const noexcept { return report_; }

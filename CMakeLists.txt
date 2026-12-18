@@ -6,6 +6,14 @@ if(MSVC)
   # eos_target_defaults applies /EHsc or /EHs-c- per directory. CMake's default
   # CXX flags carry /EHsc, so remove it here to avoid /EH overrides (D9025).
   string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+  # CMake's MSVC RelWithDebInfo default is /Ob1 with incremental linking, which
+  # leaves pure CPU phases slower than the Emscripten Release build. Keep debug
+  # info and the release CRT while enabling full optimisation and dead stripping.
+  set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "/Zi /O2 /Ob2 /DNDEBUG /Gy")
+  set(CMAKE_C_FLAGS_RELWITHDEBINFO "/Zi /O2 /Ob2 /DNDEBUG /Gy")
+  set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "/DEBUG /INCREMENTAL:NO /OPT:REF /OPT:ICF")
+  set(CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO "/DEBUG /INCREMENTAL:NO /OPT:REF /OPT:ICF")
+  set(CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO "/DEBUG /INCREMENTAL:NO /OPT:REF /OPT:ICF")
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")

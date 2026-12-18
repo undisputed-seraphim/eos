@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -32,7 +33,18 @@ struct Options {
 	uint32_t height = 1080;
 	uint32_t warmup = 120;
 	uint32_t frames = 600;
+	double paceMs = 0.0;
 };
+
+bool parseDouble(std::string_view text, double& out) {
+	const std::string copy(text);
+	char* end = nullptr;
+	const double value = std::strtod(copy.c_str(), &end);
+	if (end == copy.c_str() || *end != '\0' || !(value >= 0.0))
+		return false;
+	out = value;
+	return true;
+}
 
 bool parseArgs(int argc, char** argv, Options& options) {
 	for (int i = 1; i < argc; ++i) {
@@ -61,6 +73,9 @@ bool parseArgs(int argc, char** argv, Options& options) {
 		} else if (arg == "--frames" && i + 1 < argc) {
 			if (!eos::samples::parseU32Arg(argv[++i], options.frames))
 				return false;
+		} else if (arg == "--pace-ms" && i + 1 < argc) {
+			if (!parseDouble(argv[++i], options.paceMs))
+				return false;
 		} else {
 			std::fprintf(stderr, "unknown argument: %.*s\n", static_cast<int>(arg.size()), arg.data());
 			return false;
@@ -86,7 +101,7 @@ int main(int argc, char** argv) {
 			stderr,
 			"usage: eos_bench [--scene characters|scale] [--frames N] [--warmup N] "
 			"[--width N] [--height N] [--asset FILE] [--output FILE] "
-			"[--machine NAME] [--driver VERSION] [--browser VERSION]\n");
+			"[--machine NAME] [--driver VERSION] [--browser VERSION] [--pace-ms MS]\n");
 		return 2;
 	}
 	if (!eos::bench::isValidBenchSceneName(options.scene)) {
@@ -146,6 +161,7 @@ int main(int argc, char** argv) {
 				static_cast<uint32_t>(info.backendType));
 		}
 	}
+	accumulator.setPacing(options.paceMs > 0.0 ? "waitany-paced" : "waitany", 2u, options.paceMs);
 	accumulator.setMetadata(options.machine, options.driver, options.browser);
 
 	uint64_t lastGpuFrame = 0;
@@ -163,23 +179,36 @@ int main(int argc, char** argv) {
 
 	const uint32_t totalFrames = options.warmup + options.frames;
 	const auto startTime = std::chrono::steady_clock::now();
+	const auto paceDuration = std::chrono::duration<double, std::milli>(options.paceMs);
 	const auto nowMs = [&]() {
 		return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - startTime).count();
 	};
 	std::deque<wgpu::Future> pending;
+	enum class WaitResult { Completed, Timeout, Error };
+	const auto waitOldestFor = [&](uint64_t timeoutNs) -> WaitResult {
+		if (pending.empty())
+			return WaitResult::Completed;
+		wgpu::FutureWaitInfo info{pending.front(), false};
+		const wgpu::WaitStatus status = harness.context().instance().WaitAny(1, &info, timeoutNs);
+		if (status == wgpu::WaitStatus::Success) {
+			if (!info.completed)
+				return WaitResult::Timeout;
+			pending.pop_front();
+			drainGpu();
+			return WaitResult::Completed;
+		}
+		if (status == wgpu::WaitStatus::Error)
+			return WaitResult::Error;
+		pump();
+		return WaitResult::Timeout;
+	};
 	const auto waitOldest = [&]() -> bool {
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
 		while (!pending.empty()) {
-			wgpu::FutureWaitInfo info{pending.front(), false};
-			const wgpu::WaitStatus status = harness.context().instance().WaitAny(1, &info, 100'000'000ull);
-			if (status == wgpu::WaitStatus::Success) {
-				if (!info.completed)
-					return false;
-				pending.pop_front();
-				drainGpu();
+			const WaitResult result = waitOldestFor(100'000'000ull);
+			if (result == WaitResult::Completed)
 				return true;
-			}
-			if (status == wgpu::WaitStatus::Error)
+			if (result == WaitResult::Error)
 				return false;
 			pump();
 			if (std::chrono::steady_clock::now() >= deadline)
@@ -188,6 +217,22 @@ int main(int argc, char** argv) {
 		return true;
 	};
 	for (uint32_t frame = 0; frame < totalFrames; ++frame) {
+		if (options.paceMs > 0.0 && frame > 0) {
+			const auto target = startTime + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+												paceDuration * static_cast<double>(frame));
+			while (std::chrono::steady_clock::now() < target) {
+				if (!pending.empty()) {
+					if (waitOldestFor(1'000'000ull) == WaitResult::Error) {
+						std::fprintf(stderr, "WaitAny reported an error while pacing\n");
+						return 1;
+					}
+				} else {
+					const auto wake = std::min(target, std::chrono::steady_clock::now() + std::chrono::milliseconds(1));
+					std::this_thread::sleep_until(wake);
+				}
+				pump();
+			}
+		}
 		while (pending.size() >= 2) {
 			if (!waitOldest()) {
 				std::fprintf(stderr, "timed out waiting for submitted GPU work\n");

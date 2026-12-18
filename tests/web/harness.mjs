@@ -23,10 +23,10 @@ export const benchChromeArgs = [
   '--disable-frame-rate-limit',
 ];
 
-export function launchChrome(chromium, executablePath, args = chromeArgs) {
+export function launchChrome(chromium, executablePath, args = chromeArgs, headless = true) {
   return chromium.launch({
     executablePath,
-    headless: true,
+    headless,
     args,
   });
 }
