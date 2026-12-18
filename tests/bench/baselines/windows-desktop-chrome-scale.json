@@ -8,102 +8,102 @@
   "timestampResolutionNs": 1024,
   "gpuMsPerPass": {
     "forward": {
-      "median": 3.0781,
-      "p95": 5.1131,
-      "max": 14.7313,
+      "median": 1.322,
+      "p95": 1.3875,
+      "max": 1.8401,
       "samples": 600
     },
     "frame": {
-      "median": 4.3213,
-      "p95": 6.4754,
-      "max": 20.866,
+      "median": 1.919,
+      "p95": 1.9959,
+      "max": 2.4371,
       "samples": 600
     },
     "output": {
-      "median": 0.0492,
-      "p95": 0.129,
-      "max": 2.4904,
+      "median": 0.0195,
+      "p95": 0.0215,
+      "max": 0.0225,
       "samples": 600
     },
     "shadow 0": {
-      "median": 0.1987,
-      "p95": 0.2171,
-      "max": 2.0931,
+      "median": 0.1106,
+      "p95": 0.1198,
+      "max": 0.1219,
       "samples": 600
     },
     "shadow 1": {
-      "median": 0.1946,
-      "p95": 0.212,
-      "max": 0.2181,
+      "median": 0.1096,
+      "p95": 0.1178,
+      "max": 0.1208,
       "samples": 600
     },
     "shadow 2": {
-      "median": 0.2386,
-      "p95": 0.2816,
-      "max": 2.5487,
+      "median": 0.1311,
+      "p95": 0.1485,
+      "max": 0.1567,
       "samples": 600
     },
     "shadow 3": {
-      "median": 0.1377,
-      "p95": 0.1638,
-      "max": 2.0808,
+      "median": 0.0799,
+      "p95": 0.1024,
+      "max": 0.1055,
       "samples": 600
     }
   },
   "cpuMs": {
     "batch": {
-      "median": 0.385,
-      "p95": 0.405,
-      "max": 2.545,
+      "median": 0.395,
+      "p95": 0.47,
+      "max": 1.37,
       "samples": 600
     },
     "encode": {
       "median": 0.13,
-      "p95": 0.15,
-      "max": 0.565,
+      "p95": 0.16,
+      "max": 0.64,
       "samples": 600
     },
     "prepare": {
-      "median": 3.185,
-      "p95": 3.4452,
-      "max": 3.745,
+      "median": 2.215,
+      "p95": 2.4402,
+      "max": 3.945,
       "samples": 600
     },
     "sort": {
-      "median": 0.95,
-      "p95": 0.9852,
-      "max": 1.365,
+      "median": 0.99,
+      "p95": 1.14,
+      "max": 1.765,
       "samples": 600
     },
     "submit": {
-      "median": 0.05,
-      "p95": 0.06,
-      "max": 0.17,
+      "median": 0.055,
+      "p95": 0.065,
+      "max": 2.82,
       "samples": 600
     },
     "upload": {
-      "median": 1.675,
-      "p95": 1.8885,
-      "max": 3.7,
+      "median": 1.48,
+      "p95": 2.9622,
+      "max": 3.77,
       "samples": 600
     }
   },
   "renderMs": {
-    "median": 6.385,
-    "p95": 7.2005,
-    "max": 9.235,
+    "median": 5.31,
+    "p95": 7.0757,
+    "max": 8.17,
     "samples": 600
   },
   "frameTimeMs": {
-    "median": 17.222,
-    "p95": 20.045,
-    "max": 29.985,
+    "median": 5.55,
+    "p95": 7.341,
+    "max": 8.475,
     "samples": 600
   },
   "latencyMs": {
-    "median": 13.05,
-    "p95": 16.09,
-    "max": 41.88,
+    "median": 11.147,
+    "p95": 13.421,
+    "max": 15.405,
     "samples": 600
   },
   "stats": {
@@ -138,8 +138,14 @@
     "architecture": "ampere",
     "vendorID": 0,
     "deviceID": 0,
-    "backend": 2
+    "backend": "webgpu"
   },
+  "pacing": "setimmediate",
+  "framesInFlight": 2,
+  "paceMs": 0,
+  "compiler": "Clang 24.0.0",
+  "buildType": "Release",
+  "cxxFlags": "-O3 -DNDEBUG",
   "machine": "windows-desktop",
   "driver": "617.42",
   "browser": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"

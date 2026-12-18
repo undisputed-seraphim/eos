@@ -8,45 +8,45 @@
   "timestampResolutionNs": 1024,
   "gpuMsPerPass": {
     "forward": {
-      "median": 1.2933,
-      "p95": 2.9215,
-      "max": 7.4967,
+      "median": 0.2355,
+      "p95": 0.2591,
+      "max": 0.2632,
       "samples": 600
     },
     "frame": {
-      "median": 3.0833,
-      "p95": 6.4045,
-      "max": 16.3226,
+      "median": 0.4669,
+      "p95": 0.5018,
+      "max": 0.5222,
       "samples": 600
     },
     "output": {
-      "median": 0.1178,
-      "p95": 0.2626,
-      "max": 3.6526,
+      "median": 0.0174,
+      "p95": 0.0195,
+      "max": 0.0205,
       "samples": 600
     },
     "shadow 0": {
-      "median": 0.1505,
-      "p95": 0.2765,
-      "max": 0.4833,
+      "median": 0.0256,
+      "p95": 0.0287,
+      "max": 0.0287,
       "samples": 600
     },
     "shadow 1": {
-      "median": 0.148,
-      "p95": 0.2724,
-      "max": 0.4229,
+      "median": 0.0276,
+      "p95": 0.0307,
+      "max": 0.0317,
       "samples": 600
     },
     "shadow 2": {
-      "median": 0.1249,
-      "p95": 0.2171,
-      "max": 1.6824,
+      "median": 0.0236,
+      "p95": 0.0256,
+      "max": 0.0266,
       "samples": 600
     },
     "shadow 3": {
-      "median": 0.1147,
-      "p95": 0.2039,
-      "max": 3.243,
+      "median": 0.0225,
+      "p95": 0.0246,
+      "max": 0.0246,
       "samples": 600
     }
   },
@@ -58,52 +58,52 @@
       "samples": 600
     },
     "encode": {
-      "median": 0.3,
-      "p95": 0.3952,
-      "max": 0.575,
+      "median": 0.245,
+      "p95": 0.29,
+      "max": 0.77,
       "samples": 600
     },
     "prepare": {
-      "median": 0.325,
-      "p95": 0.38,
-      "max": 0.48,
+      "median": 0.275,
+      "p95": 0.295,
+      "max": 0.41,
       "samples": 600
     },
     "sort": {
       "median": 0.005,
       "p95": 0.01,
-      "max": 0.015,
+      "max": 0.02,
       "samples": 600
     },
     "submit": {
-      "median": 0.035,
-      "p95": 0.06,
-      "max": 0.17,
+      "median": 0.02,
+      "p95": 0.025,
+      "max": 0.14,
       "samples": 600
     },
     "upload": {
-      "median": 0.06,
-      "p95": 0.12,
-      "max": 0.14,
+      "median": 0.045,
+      "p95": 0.0652,
+      "max": 1.605,
       "samples": 600
     }
   },
   "renderMs": {
-    "median": 0.745,
-    "p95": 0.92,
-    "max": 1.15,
+    "median": 0.605,
+    "p95": 0.675,
+    "max": 2.2,
     "samples": 600
   },
   "frameTimeMs": {
-    "median": 17.237,
-    "p95": 21.336,
-    "max": 30.315,
+    "median": 0.995,
+    "p95": 1.181,
+    "max": 3.125,
     "samples": 600
   },
   "latencyMs": {
-    "median": 6.89,
-    "p95": 10.92,
-    "max": 21.335,
+    "median": 1.88,
+    "p95": 2.241,
+    "max": 4.245,
     "samples": 600
   },
   "stats": {
@@ -138,8 +138,14 @@
     "architecture": "ampere",
     "vendorID": 0,
     "deviceID": 0,
-    "backend": 2
+    "backend": "webgpu"
   },
+  "pacing": "setimmediate",
+  "framesInFlight": 2,
+  "paceMs": 0,
+  "compiler": "Clang 24.0.0",
+  "buildType": "Release",
+  "cxxFlags": "-O3 -DNDEBUG",
   "machine": "windows-desktop",
   "driver": "617.42",
   "browser": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"
