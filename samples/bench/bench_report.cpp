@@ -7,7 +7,10 @@
 #include <numeric>
 #include <sstream>
 
-#include "bench_build_info.h"
+#ifndef EOS_BENCH_BUILD_INFO_HEADER
+#define EOS_BENCH_BUILD_INFO_HEADER "bench_build_info.h"
+#endif
+#include EOS_BENCH_BUILD_INFO_HEADER
 
 namespace eos::bench {
 namespace {
@@ -34,6 +37,12 @@ namespace {
 		break;
 	}
 	return "undefined";
+}
+
+std::optional<double> referenceOutputMs(uint32_t width, uint32_t height) {
+	if (width == 1920 && height == 1080)
+		return 0.0205;
+	return std::nullopt;
 }
 
 double percentile(std::vector<double> values, double fraction) {
@@ -121,14 +130,21 @@ BenchAccumulator::BenchAccumulator(
 	report_.compiler = EOS_BENCH_COMPILER;
 	report_.buildType = EOS_BENCH_BUILD_TYPE;
 	report_.cxxFlags = EOS_BENCH_CXX_FLAGS;
+	report_.linkerFlags = EOS_BENCH_LINKER_FLAGS;
 }
 
 void BenchAccumulator::recordFrame(uint32_t frameIndex, const eos::render::RendererTimings& timings) {
 	if (frameIndex < report_.warmupFrames || measuredRecorded_ >= report_.measuredFrames)
 		return;
 	++measuredRecorded_;
-	const std::array<double, 6> values{
-		timings.prepareMs, timings.sortMs, timings.batchMs, timings.uploadMs, timings.encodeMs, timings.submitMs};
+	const std::array<double, 7> values{
+		timings.prepareMs,
+		timings.cullMs,
+		timings.sortMs,
+		timings.batchMs,
+		timings.uploadMs,
+		timings.encodeMs,
+		timings.submitMs};
 	for (size_t index = 0; index < values.size(); ++index)
 		cpuSamples_[index].push_back(values[index]);
 	renderSamples_.push_back(timings.renderMs);
@@ -194,9 +210,22 @@ void BenchAccumulator::setMetadata(std::string machine, std::string driver, std:
 	report_.browser = std::move(browser);
 }
 
+void BenchAccumulator::setGpuClockPolicy(std::string policy) { report_.gpuClockPolicy = std::move(policy); }
+
+std::optional<double> BenchAccumulator::clockCanary() const {
+	const auto output = gpuSamples_.find("output");
+	if (output == gpuSamples_.end() || output->second.empty())
+		return std::nullopt;
+	const auto reference = referenceOutputMs(report_.width, report_.height);
+	if (!reference || *reference <= 0.0)
+		return std::nullopt;
+	return percentile(output->second, 0.5) / *reference;
+}
+
 std::string BenchAccumulator::toJson() const {
 	BenchReport finalReport = report_;
-	static constexpr std::array<const char*, 6> kPhaseNames{"prepare", "sort", "batch", "upload", "encode", "submit"};
+	static constexpr std::array<const char*, 7> kPhaseNames{
+		"prepare", "cull", "sort", "batch", "upload", "encode", "submit"};
 	for (size_t index = 0; index < cpuSamples_.size(); ++index)
 		finalReport.cpuMs[kPhaseNames[index]] = summarize(cpuSamples_[index]);
 
@@ -205,6 +234,7 @@ std::string BenchAccumulator::toJson() const {
 		for (const auto& [name, values] : gpuSamples_)
 			gpu.emplace(name, summarize(values));
 		finalReport.gpuMsPerPass = std::move(gpu);
+		finalReport.gpuClockCanary = clockCanary();
 	}
 	if (!renderSamples_.empty())
 		finalReport.renderMs = summarize(renderSamples_);
@@ -212,6 +242,11 @@ std::string BenchAccumulator::toJson() const {
 		finalReport.frameTimeMs = summarize(throughputSamples_);
 	if (!latencySamples_.empty())
 		finalReport.latencyMs = summarize(latencySamples_);
+	if (finalReport.gpuMsPerPass && finalReport.frameTimeMs && finalReport.frameTimeMs->medianMs > 0.0) {
+		const auto frame = finalReport.gpuMsPerPass->find("frame");
+		if (frame != finalReport.gpuMsPerPass->end())
+			finalReport.gpuBusyFraction = frame->second.medianMs / finalReport.frameTimeMs->medianMs;
+	}
 	if (report_.timestampSupported && observedGpuFrames_ < report_.measuredFrames)
 		finalReport.droppedFrames = report_.measuredFrames - observedGpuFrames_;
 	return benchReportJson(finalReport);
@@ -267,10 +302,22 @@ std::string benchReportJson(const BenchReport& report) {
 		writeTiming(out, *report.latencyMs, 3);
 	else
 		out << "null";
+	out << ",\n  \"gpuClockCanary\": ";
+	if (report.gpuClockCanary.has_value())
+		out << std::fixed << std::setprecision(3) << *report.gpuClockCanary;
+	else
+		out << "null";
+	out << ",\n  \"gpuBusyFraction\": ";
+	if (report.gpuBusyFraction.has_value())
+		out << std::fixed << std::setprecision(3) << *report.gpuBusyFraction;
+	else
+		out << "null";
 	const eos::gpu::FrameStats& stats = report.stats;
 	out << ",\n  \"stats\": {"
 		<< "\"passes\": " << stats.passes << ", \"draws\": " << stats.draws << ", \"instances\": " << stats.instances
 		<< ", \"prepassDraws\": " << stats.prepassDraws << ", \"prepassInstances\": " << stats.prepassInstances
+		<< ", \"depthPrepassDraws\": " << stats.depthPrepassDraws
+		<< ", \"depthPrepassInstances\": " << stats.depthPrepassInstances
 		<< ", \"forwardDraws\": " << stats.forwardDraws << ", \"forwardInstances\": " << stats.forwardInstances
 		<< ", \"shadowDraws\": " << stats.shadowDraws << ", \"shadowInstances\": " << stats.shadowInstances
 		<< ", \"bindGroups\": " << stats.bindGroups << ", \"bindGroupsCreated\": " << stats.bindGroupsCreated
@@ -281,7 +328,8 @@ std::string benchReportJson(const BenchReport& report) {
 		<< ", \"skippedVertexStreams\": " << stats.skippedVertexStreams
 		<< ", \"skippedIndexBindings\": " << stats.skippedIndexBindings << ", \"bufferWrites\": " << stats.bufferWrites
 		<< ", \"bytesUploaded\": " << stats.bytesUploaded << ", \"preparedItems\": " << stats.preparedItems
-		<< ", \"preparedRequirements\": " << stats.preparedRequirements << ", \"culledItems\": " << stats.culledItems
+		<< ", \"preparedRequirements\": " << stats.preparedRequirements
+		<< ", \"unresolvedItems\": " << stats.unresolvedItems << ", \"culledItems\": " << stats.culledItems
 		<< ", \"culledCasters\": " << stats.culledCasters << ", \"culledCastersPerCascade\": [";
 	for (size_t index = 0; index < stats.culledCastersPerCascade.size(); ++index) {
 		if (index != 0)
@@ -302,6 +350,8 @@ std::string benchReportJson(const BenchReport& report) {
 		<< ", \"backend\": ";
 	writeJsonString(out, report.backend);
 	out << "}";
+	out << ",\n  \"gpuClockPolicy\": ";
+	writeJsonString(out, report.gpuClockPolicy);
 	out << ",\n  \"pacing\": ";
 	writeJsonString(out, report.pacing);
 	out << ",\n  \"framesInFlight\": " << report.framesInFlight;
@@ -312,6 +362,8 @@ std::string benchReportJson(const BenchReport& report) {
 	writeJsonString(out, report.buildType);
 	out << ",\n  \"cxxFlags\": ";
 	writeJsonString(out, report.cxxFlags);
+	out << ",\n  \"linkerFlags\": ";
+	writeJsonString(out, report.linkerFlags);
 	out << ",\n  \"machine\": ";
 	writeJsonString(out, report.machine);
 	out << ",\n  \"driver\": ";

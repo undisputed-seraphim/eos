@@ -29,6 +29,8 @@ struct RendererConfig {
 	std::string_view edgeMaskName = "lit_edge_mask";
 	std::string_view bloomDownName = "lit_bloom_down";
 	std::string_view bloomUpName = "lit_bloom_up";
+	// Debug/testing switch: skip camera and shadow caster culling.
+	bool debugDisableCulling = false;
 };
 
 } // namespace eos::render

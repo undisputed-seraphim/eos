@@ -741,6 +741,287 @@ bool testPerViewDrawDistanceCulling(eos::samples::HeadlessHarness& harness) {
 	return checkDeviceErrors(harness, "per-view draw distance culling");
 }
 
+bool testDepthPrepassFallbackAndEligibility(eos::samples::HeadlessHarness& harness) {
+	eos::render::Renderer& renderer = harness.renderer();
+	const eos::samples::MeshData cube = eos::samples::makeCubeMesh();
+	auto mesh = eos::samples::addSampleMesh(renderer, cube);
+	if (!mesh) {
+		std::fprintf(stderr, "depth-prepass mesh failed: %s\n", mesh.error().message.c_str());
+		return false;
+	}
+	const uint8_t flat[4] = {255, 255, 255, 255};
+	const eos::render::TextureLevelView level{flat, 1, 1};
+	const eos::render::MaterialTexture texture{
+		"albedoTex", std::span<const eos::render::TextureLevelView>(&level, 1), true};
+	eos::render::MaterialDesc opaqueDesc;
+	opaqueDesc.definition = "lit_pbcel";
+	opaqueDesc.baseColor = {1.0f, 0.6f, 0.45f, 1.0f};
+	opaqueDesc.textures = std::span<const eos::render::MaterialTexture>(&texture, 1);
+	auto opaqueMaterial = renderer.addMaterial(opaqueDesc);
+	if (!opaqueMaterial) {
+		std::fprintf(stderr, "depth-prepass material failed: %s\n", opaqueMaterial.error().message.c_str());
+		return false;
+	}
+	eos::world::Scene scene;
+	scene.camera.position = {0.0f, 0.0f, 5.0f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.lights.keyLight().illuminance = 100000.0f;
+	const eos::world::Entity entity = scene.create();
+	scene.renderables().add(entity, {.mesh = *mesh, .material = *opaqueMaterial});
+	eos::render::View view;
+	view.outputTransform = 0;
+	view.shadows = false;
+	if (auto result = harness.prepare(scene); !result) {
+		std::fprintf(stderr, "depth-prepass prepare failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (!waitReady(harness, view, "depth-prepass base"))
+		return false;
+	if (auto result = renderer.render(
+			scene, view, harness.targetView(), wgpu::TextureFormat::RGBA8Unorm, harness.width(), harness.height());
+		!result) {
+		std::fprintf(stderr, "depth-prepass base render failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+
+	eos::render::View depthView = view;
+	depthView.depthPrepass = true;
+	renderer.beginFrame();
+	// Enabling the flag without a wait must fall back to the normal forward
+	// pipeline for the first frame rather than returning an error.
+	if (auto result = renderer.render(
+			scene, depthView, harness.targetView(), wgpu::TextureFormat::RGBA8Unorm, harness.width(), harness.height());
+		!result) {
+		std::fprintf(stderr, "first depth-prepass frame failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (renderer.stats().forwardInstances != 1 || renderer.stats().depthPrepassDraws > 1) {
+		std::fprintf(
+			stderr,
+			"depth-prepass fallback counters mismatch: forward=%u prepass=%u\n",
+			renderer.stats().forwardInstances,
+			renderer.stats().depthPrepassDraws);
+		return false;
+	}
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (std::chrono::steady_clock::now() < deadline) {
+		harness.context().poll();
+		if (renderer.preparedPostPipeline(FullscreenPassId::Output))
+			break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	// Give the depth-prep pipeline callbacks time to complete.
+	for (int poll = 0; poll < 100; ++poll) {
+		harness.context().poll();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	renderer.beginFrame();
+	if (auto result = renderer.render(
+			scene, depthView, harness.targetView(), wgpu::TextureFormat::RGBA8Unorm, harness.width(), harness.height());
+		!result) {
+		std::fprintf(stderr, "second depth-prepass frame failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (renderer.stats().depthPrepassInstances != renderer.stats().forwardInstances ||
+		renderer.stats().forwardInstances != 1) {
+		std::fprintf(
+			stderr,
+			"depth-prepass counters mismatch: prepass=%u forward=%u\n",
+			renderer.stats().depthPrepassInstances,
+			renderer.stats().forwardInstances);
+		return false;
+	}
+
+	// Alpha-masked materials stay on the normal forward path and are skipped
+	// by the depth prepass because the depth-only pipeline has no alpha test.
+	eos::render::MaterialDesc alphaDesc = opaqueDesc;
+	alphaDesc.alphaCutoff = 0.5f;
+	auto alphaMaterial = renderer.addMaterial(alphaDesc);
+	if (!alphaMaterial) {
+		std::fprintf(stderr, "depth-prepass alpha material failed: %s\n", alphaMaterial.error().message.c_str());
+		return false;
+	}
+	eos::world::Scene alphaScene;
+	alphaScene.camera = scene.camera;
+	alphaScene.lights = scene.lights;
+	const eos::world::Entity alphaEntity = alphaScene.create();
+	alphaScene.renderables().add(alphaEntity, {.mesh = *mesh, .material = *alphaMaterial});
+	if (auto result = harness.prepare(alphaScene); !result) {
+		std::fprintf(stderr, "depth-prepass alpha prepare failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (!waitReady(harness, depthView, "depth-prepass alpha"))
+		return false;
+	renderer.beginFrame();
+	if (auto result = renderer.render(
+			alphaScene,
+			depthView,
+			harness.targetView(),
+			wgpu::TextureFormat::RGBA8Unorm,
+			harness.width(),
+			harness.height());
+		!result) {
+		std::fprintf(stderr, "depth-prepass alpha render failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (renderer.stats().depthPrepassDraws != 0 || renderer.stats().depthPrepassInstances != 0 ||
+		renderer.stats().forwardInstances != 1) {
+		std::fprintf(
+			stderr,
+			"alpha depth-prepass eligibility mismatch: depth=%u/%u forward=%u\n",
+			renderer.stats().depthPrepassDraws,
+			renderer.stats().depthPrepassInstances,
+			renderer.stats().forwardInstances);
+		return false;
+	}
+	return checkDeviceErrors(harness, "depth-prepass fallback");
+}
+
+bool testMorphBoundsInflation(eos::samples::HeadlessHarness& harness) {
+	eos::render::Renderer& renderer = harness.renderer();
+	const eos::samples::MeshData cube = eos::samples::makeCubeMesh();
+	std::vector<eos::math::Vec3f> positions;
+	std::vector<eos::math::Vec3f> normals;
+	std::vector<eos::math::Vec4f> tangents;
+	std::vector<eos::math::Vec2f> uvs;
+	std::vector<uint32_t> indices = cube.indices;
+	for (const eos::render::Vertex& vertex : cube.vertices) {
+		positions.push_back(vertex.position);
+		normals.push_back(vertex.normal);
+		tangents.push_back(vertex.tangent);
+		uvs.push_back(vertex.uv);
+	}
+	std::vector<eos::math::Vec3f> deltaPositions(positions.size(), eos::math::Vec3f{-5.0f, 0.0f, 0.0f});
+	const eos::render::MorphTargetDesc morphTarget{deltaPositions, {}, {}};
+	eos::render::MeshDesc desc;
+	desc.positions = positions;
+	desc.normals = normals;
+	desc.tangents = tangents;
+	desc.uvs = uvs;
+	desc.indices = indices;
+	desc.morphTargets = std::span<const eos::render::MorphTargetDesc>(&morphTarget, 1);
+	auto mesh = renderer.addMesh(desc);
+	if (!mesh) {
+		std::fprintf(stderr, "morph bounds mesh failed: %s\n", mesh.error().message.c_str());
+		return false;
+	}
+	const uint8_t flat[4] = {255, 255, 255, 255};
+	const eos::render::TextureLevelView level{flat, 1, 1};
+	const eos::render::MaterialTexture texture{
+		"albedoTex", std::span<const eos::render::TextureLevelView>(&level, 1), true};
+	eos::render::MaterialDesc materialDesc;
+	materialDesc.definition = "lit_pbcel";
+	materialDesc.baseColor = {1.0f, 0.6f, 0.45f, 1.0f};
+	materialDesc.textures = std::span<const eos::render::MaterialTexture>(&texture, 1);
+	auto material = renderer.addMaterial(materialDesc);
+	if (!material) {
+		std::fprintf(stderr, "morph bounds material failed: %s\n", material.error().message.c_str());
+		return false;
+	}
+	eos::world::Scene scene;
+	scene.camera.position = {0.0f, 0.0f, 5.0f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	const eos::world::Entity entity = scene.create();
+	// Bind pose sits outside the camera frustum; the morph delta moves it into
+	// view. The inflated bounds must keep the item visible.
+	scene.transforms().setLocal(entity, eos::math::translationMatrix({5.0f, 0.0f, 0.0f}));
+	scene.renderables().add(entity, {.mesh = *mesh, .material = *material});
+	eos::render::View view;
+	view.outputTransform = 0;
+	view.shadows = false;
+	if (auto result = harness.prepare(scene); !result) {
+		std::fprintf(stderr, "morph bounds prepare failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (!waitReady(harness, view, "morph bounds"))
+		return false;
+	renderer.beginFrame();
+	if (auto result = renderer.render(
+			scene, view, harness.targetView(), wgpu::TextureFormat::RGBA8Unorm, harness.width(), harness.height());
+		!result) {
+		std::fprintf(stderr, "morph bounds render failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (renderer.stats().forwardInstances != 1 || renderer.stats().culledItems != 0) {
+		std::fprintf(
+			stderr,
+			"morph bounds culling mismatch: forward=%u culled=%u\n",
+			renderer.stats().forwardInstances,
+			renderer.stats().culledItems);
+		return false;
+	}
+	return checkDeviceErrors(harness, "morph bounds");
+}
+
+bool testMeshDestroyInvalidatesSnapshot(eos::samples::HeadlessHarness& harness) {
+	eos::render::Renderer& renderer = harness.renderer();
+	const eos::samples::MeshData cube = eos::samples::makeCubeMesh();
+	auto mesh = eos::samples::addSampleMesh(renderer, cube);
+	if (!mesh) {
+		std::fprintf(stderr, "snapshot mesh failed: %s\n", mesh.error().message.c_str());
+		return false;
+	}
+	const uint8_t flat[4] = {255, 255, 255, 255};
+	const eos::render::TextureLevelView level{flat, 1, 1};
+	const eos::render::MaterialTexture texture{
+		"albedoTex", std::span<const eos::render::TextureLevelView>(&level, 1), true};
+	eos::render::MaterialDesc desc;
+	desc.definition = "lit_pbcel";
+	desc.baseColor = {1.0f, 0.6f, 0.45f, 1.0f};
+	desc.textures = std::span<const eos::render::MaterialTexture>(&texture, 1);
+	auto material = renderer.addMaterial(desc);
+	if (!material) {
+		std::fprintf(stderr, "snapshot material failed: %s\n", material.error().message.c_str());
+		return false;
+	}
+	eos::world::Scene scene;
+	scene.camera.position = {0.0f, 0.0f, 5.0f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	const eos::world::Entity entity = scene.create();
+	scene.renderables().add(entity, {.mesh = *mesh, .material = *material});
+	eos::render::View view;
+	view.outputTransform = 0;
+	view.shadows = false;
+	if (auto result = harness.prepare(scene); !result) {
+		std::fprintf(stderr, "snapshot prepare failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (!waitReady(harness, view, "snapshot"))
+		return false;
+	renderer.beginFrame();
+	if (auto result = renderer.render(
+			scene, view, harness.targetView(), wgpu::TextureFormat::RGBA8Unorm, harness.width(), harness.height());
+		!result) {
+		std::fprintf(stderr, "snapshot first render failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (renderer.stats().forwardInstances != 1) {
+		std::fprintf(stderr, "snapshot first render instances=%u\n", renderer.stats().forwardInstances);
+		return false;
+	}
+	if (auto result = renderer.destroyMesh(*mesh); !result) {
+		std::fprintf(stderr, "snapshot mesh destroy failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	// Same application frame, no beginFrame: the cached snapshot must have been
+	// invalidated so the stale mesh handle is skipped rather than dereferenced.
+	if (auto result = renderer.render(
+			scene, view, harness.targetView(), wgpu::TextureFormat::RGBA8Unorm, harness.width(), harness.height());
+		!result) {
+		std::fprintf(stderr, "snapshot stale render failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (renderer.stats().forwardInstances != 0 || renderer.stats().unresolvedItems != 1) {
+		std::fprintf(
+			stderr,
+			"snapshot stale counters mismatch: forward=%u unresolved=%u\n",
+			renderer.stats().forwardInstances,
+			renderer.stats().unresolvedItems);
+		return false;
+	}
+	return checkDeviceErrors(harness, "mesh destroy snapshot");
+}
+
 bool testMultiViewBloomBindGroups(eos::samples::HeadlessHarness& harness) {
 	eos::render::Renderer& renderer = harness.renderer();
 	const eos::samples::MeshData cube = eos::samples::makeCubeMesh();
@@ -1055,6 +1336,12 @@ int main() {
 	if (!testMultiViewPoolEpoch(harness))
 		return 1;
 	if (!testPerViewDrawDistanceCulling(harness))
+		return 1;
+	if (!testDepthPrepassFallbackAndEligibility(harness))
+		return 1;
+	if (!testMorphBoundsInflation(harness))
+		return 1;
+	if (!testMeshDestroyInvalidatesSnapshot(harness))
 		return 1;
 	if (!testMultiViewBloomBindGroups(harness))
 		return 1;

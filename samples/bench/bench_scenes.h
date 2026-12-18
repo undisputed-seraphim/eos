@@ -35,12 +35,13 @@ struct BenchScene {
 	eos::render::View view;
 	uint32_t instanceCount = 0;
 	bool characters = false;
+	bool cameraInside = false;
 
 	[[nodiscard]] eos::Result<void> update(double seconds);
 };
 
-// sceneName: "characters" or "scale". assetPath is the Seed-san VRM used by
-// the characters scene and ignored by scale.
+// sceneName: "characters", "scale" or "scale-inside". assetPath is the
+// Seed-san VRM used by the characters scene and ignored by scales.
 [[nodiscard]] eos::Result<BenchScene>
 createBenchScene(eos::render::Renderer& renderer, std::string_view sceneName, std::string_view assetPath);
 

@@ -174,6 +174,7 @@ struct MaterialParameterAddress {
 // enabled through Renderer::setTimingsEnabled(true); fields are zero otherwise.
 struct RendererTimings {
 	double prepareMs = 0.0;
+	double cullMs = 0.0;
 	double sortMs = 0.0;
 	double batchMs = 0.0;
 	double uploadMs = 0.0;
@@ -183,6 +184,7 @@ struct RendererTimings {
 
 	void reset() noexcept {
 		prepareMs = 0.0;
+		cullMs = 0.0;
 		sortMs = 0.0;
 		batchMs = 0.0;
 		uploadMs = 0.0;
@@ -202,7 +204,7 @@ public:
 	Result<void> initialize(const gpu::Context& context, const RendererConfig& config);
 	Result<void> prepare(eos::world::Scene& scene, wgpu::TextureFormat targetFormat);
 	[[nodiscard]] bool ready(wgpu::TextureFormat targetFormat) const;
-	[[nodiscard]] bool ready(const View& view, wgpu::TextureFormat targetFormat);
+	[[nodiscard]] bool ready(const View& view, wgpu::TextureFormat targetFormat) const;
 	[[nodiscard]] bool initialized() const noexcept { return device_ != nullptr; }
 
 	Result<MeshHandle> addMesh(std::span<const Vertex> vertices, std::span<const uint32_t> indices);
@@ -353,6 +355,7 @@ private:
 		const Mesh* mesh = nullptr;
 		bool transparent = false;
 		bool depthWrite = true;
+		float cullPadding = 0.0f;
 		uint32_t featureMask = 0;
 		uint32_t requiredFeatureMask = 0;
 		uint32_t specializationMask = 0;
@@ -360,6 +363,8 @@ private:
 	};
 
 	using ResolveMemo = boost::unordered_flat_map<ResolveMemoKey, ResolveMemoValue, ResolveMemoKeyHash>;
+	using ResolvedMaterialMap = FlatMap<uint32_t, FlatMap<PassVariantKey, PipelineRef>>;
+	using MaterialPassCache = FlatMap<uint32_t, std::vector<eos::material::PassKind>>;
 
 	[[nodiscard]] static bool transparent(const MaterialInstance& material) noexcept {
 		return material.renderState.blend != eos::material::BlendMode::Opaque;
@@ -374,7 +379,8 @@ private:
 		eos::material::PassKind kind,
 		uint32_t featureMask,
 		const Mesh* mesh = nullptr,
-		uint32_t meshIndex = UINT32_MAX);
+		uint32_t meshIndex = UINT32_MAX,
+		ForwardDepthMode depthMode = ForwardDepthMode::Default);
 	Result<void> validatePassRequirement(
 		const MaterialDefinition& definition,
 		eos::material::PassKind kind,
@@ -393,15 +399,7 @@ private:
 	[[nodiscard]] uint32_t resolvedStencilReference(const RenderItem& item) const noexcept;
 	[[nodiscard]] eos::math::AABB worldBoundsFor(const RenderItem& item, const Mesh* mesh) const noexcept;
 	Result<void> prepareScene(eos::world::Scene& scene, wgpu::TextureFormat format, bool failFast = true);
-	[[nodiscard]] Result<void> ensureDepthPrepassPipelines();
-	[[nodiscard]] bool depthPrepassPipelinesReady() const;
-	[[nodiscard]] static bool depthPrepassEligible(const MaterialInstance& material, uint32_t featureMask) noexcept;
-	[[nodiscard]] Result<PipelineRef> requestDepthPrepassPipeline(
-		MaterialInstance& material,
-		uint32_t featureMask,
-		const Mesh* mesh,
-		uint32_t meshIndex,
-		bool equalForward);
+	[[nodiscard]] static bool depthPrepassEligible(const MaterialInstance& material) noexcept;
 	Result<void> updateFrameData(const View& view, uint32_t width, uint32_t height);
 	Result<bool> resolveDrawItem(
 		const RenderItem& source,
@@ -493,7 +491,7 @@ private:
 	uint32_t rendersSincePostFrame_ = 0;
 	RendererTimings timings_;
 	bool timingsEnabled_ = false;
-	std::string depthPrepassError_;
+	bool debugDisableCulling_ = false;
 
 	wgpu::Buffer viewBuffer_;
 	wgpu::Buffer objectBuffer_;
@@ -546,7 +544,11 @@ private:
 	TextureRegistry textureRegistry_;
 	SceneExtractor sceneExtractor_;
 	std::vector<PreparedRequirement> preparedRequirements_;
+	ResolvedMaterialMap resolvedMaterialCache_;
+	MaterialPassCache materialPassCache_;
+	ResolveMemo resolveMemo_;
 	FlatSet<uint64_t> reportedInvalidPairs_;
+	FlatSet<uint64_t> reportedDepthPrepassErrors_;
 	FlatSet<uint32_t> reportedStaleRenderables_;
 	FlatSet<uint32_t> reportedStateBudget_;
 	int32_t debugInstanceMaterials_ = 0;

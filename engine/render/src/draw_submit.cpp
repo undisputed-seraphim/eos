@@ -67,20 +67,25 @@ void Renderer::drawBatches(
 			continue;
 		if (depthMode == ForwardDepthMode::DepthPrepass && kind != eos::material::PassKind::Forward)
 			continue;
-		const bool depthEligible = depthMode != ForwardDepthMode::Default && kind == eos::material::PassKind::Forward &&
-								   depthPrepassEligible(material, batch.featureMask);
-		if (depthMode == ForwardDepthMode::DepthPrepass && !depthEligible)
+		const auto depthPairReady = [&]() {
+			const PipelineRef& depth = batch.depthPrepassPipeline;
+			const PipelineRef& equal = batch.depthEqualForwardPipeline;
+			if (!depth || !equal)
+				return false;
+			if (pipelineRegistry_.generation(depth.pipelineId) != depth.generation ||
+				pipelineRegistry_.generation(equal.pipelineId) != equal.generation) {
+				return false;
+			}
+			return pipelines_.get(depth.pipelineId) && pipelines_.get(equal.pipelineId);
+		};
+		const bool depthActive = kind == eos::material::PassKind::Forward && depthPairReady();
+		if (depthMode == ForwardDepthMode::DepthPrepass && !depthActive)
 			continue;
 		const PipelineRef* runtime = &batch.pipeline;
-		if (depthEligible) {
-			const auto& cache = depthMode == ForwardDepthMode::DepthPrepass ? material.depthPrepassPipelines
-																			: material.depthEqualForwardPipelines;
-			const auto found = cache.find(batch.featureMask);
-			if (found == cache.end() || !found->second ||
-				pipelineRegistry_.generation(found->second.pipelineId) != found->second.generation) {
-				continue;
-			}
-			runtime = &found->second;
+		if (depthMode == ForwardDepthMode::DepthPrepass) {
+			runtime = &batch.depthPrepassPipeline;
+		} else if (depthMode == ForwardDepthMode::ForwardEqual && depthActive) {
+			runtime = &batch.depthEqualForwardPipeline;
 		} else if (!*runtime) {
 			runtime = pipelineFor(material, kind, batch.featureMask);
 		}
@@ -144,8 +149,8 @@ void Renderer::drawBatches(
 		if (depthMode == ForwardDepthMode::DepthPrepass) {
 			++filter.draws;
 			filter.instances += batch.instanceCount;
-			++filter.prepassDraws;
-			filter.prepassInstances += batch.instanceCount;
+			++filter.depthPrepassDraws;
+			filter.depthPrepassInstances += batch.instanceCount;
 			continue;
 		}
 		switch (kind) {

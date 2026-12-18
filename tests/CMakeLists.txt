@@ -674,6 +674,55 @@ if(TARGET eos_gltf_viewer_headless AND TARGET eos_vrm_viewer_headless AND TARGET
     ENVIRONMENT "EOS_LOG_LEVEL=info")
 endif()
 
+  add_test(NAME multi_material_depth_prepass_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/multi_material_${EOS_GOLDEN_BACKEND}_256.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/multi_material_depth_prepass_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -DHEIGHT=256
+      "-DEXTRA=--multi-material --depth-prepass"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(multi_material_depth_prepass_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME eyebrow_depth_prepass_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/eyebrow_${EOS_GOLDEN_BACKEND}_256.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/eyebrow_depth_prepass_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=256
+      -DHEIGHT=256
+      "-DEXTRA=--eyebrow --tonemap 0 --depth-prepass"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(eyebrow_depth_prepass_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
+  add_test(NAME deform_scene_depth_prepass_native
+    COMMAND ${CMAKE_COMMAND}
+      -DEXE=$<TARGET_FILE:eos_lit_cube_headless>
+      -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+      -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/image/golden/deform_scene_${EOS_GOLDEN_BACKEND}_512.png
+      -DOUT=${CMAKE_BINARY_DIR}/tests/deform_scene_depth_prepass_native.png
+      -DICD=${EOS_TEST_ICD}
+      -DWIDTH=512
+      -DHEIGHT=512
+      -DMAX_DELTA=8
+      "-DEXTRA=--deform --tonemap 0 --depth-prepass"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/image/run_native_test.cmake")
+  set_tests_properties(deform_scene_depth_prepass_native PROPERTIES
+    LABELS "image;native"
+    TIMEOUT 120
+    ENVIRONMENT "EOS_LOG_LEVEL=info")
+
 # Native-only synthetic scale scene: manager path plus instanced draw stats.
 if(TARGET eos_lit_cube_headless AND TARGET eos-imgdiff)
   add_subdirectory(scale_scene)

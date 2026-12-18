@@ -29,6 +29,7 @@ struct Options {
 	std::string machine;
 	std::string driver;
 	std::string browser;
+	std::string gpuClockPolicy = "default";
 	uint32_t width = 1920;
 	uint32_t height = 1080;
 	uint32_t warmup = 120;
@@ -62,6 +63,8 @@ bool parseArgs(int argc, char** argv, Options& options) {
 			options.driver = argv[++i];
 		} else if (arg == "--browser" && i + 1 < argc) {
 			options.browser = argv[++i];
+		} else if (arg == "--gpu-clock-policy" && i + 1 < argc) {
+			options.gpuClockPolicy = argv[++i];
 		} else if (arg == "--width" && i + 1 < argc) {
 			if (!eos::samples::parseU32Arg(argv[++i], options.width))
 				return false;
@@ -102,9 +105,10 @@ int main(int argc, char** argv) {
 	if (!parseArgs(argc, argv, options)) {
 		std::fprintf(
 			stderr,
-			"usage: eos_bench [--scene characters|scale] [--frames N] [--warmup N] "
+			"usage: eos_bench [--scene characters|scale|scale-inside] [--frames N] [--warmup N] "
 			"[--width N] [--height N] [--asset FILE] [--output FILE] "
-			"[--machine NAME] [--driver VERSION] [--browser VERSION] [--pace-ms MS] [--depth-prepass]\n");
+			"[--machine NAME] [--driver VERSION] [--browser VERSION] [--gpu-clock-policy NAME] "
+			"[--pace-ms MS] [--depth-prepass]\n");
 		return 2;
 	}
 	if (!eos::bench::isValidBenchSceneName(options.scene)) {
@@ -167,6 +171,7 @@ int main(int argc, char** argv) {
 	}
 	accumulator.setPacing(options.paceMs > 0.0 ? "waitany-paced" : "waitany", 2u, options.paceMs);
 	accumulator.setMetadata(options.machine, options.driver, options.browser);
+	accumulator.setGpuClockPolicy(options.gpuClockPolicy);
 
 	uint64_t lastGpuFrame = 0;
 	const auto drainGpu = [&]() {
@@ -295,6 +300,13 @@ int main(int argc, char** argv) {
 	}
 	accumulator.setStats(renderer.stats());
 	const std::string json = accumulator.toJson();
+	if (const std::optional<double> canary = accumulator.clockCanary(); canary && *canary > 1.3) {
+		std::fprintf(
+			stderr,
+			"warning: GPU clock canary %.3f exceeds 1.3; per-pass GPU timings from this run may be "
+			"confounded by clock ramp-down\n",
+			*canary);
+	}
 	if (options.output.empty()) {
 		std::fwrite(json.data(), 1, json.size(), stdout);
 	} else {

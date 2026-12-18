@@ -32,6 +32,7 @@ BOOST_AUTO_TEST_CASE(matc_enumerates_declared_feature_bits) {
 	BOOST_CHECK(pass->findVariant(0)->fragmentWgsl != pass->findVariant(8)->fragmentWgsl);
 	BOOST_CHECK(pass->findVariant(4)->fragmentWgsl != pass->findVariant(8)->fragmentWgsl);
 	BOOST_CHECK(pass->findVariant(4)->fragmentWgsl != pass->findVariant(12)->fragmentWgsl);
+	BOOST_CHECK(pass->findVariant(0)->vertexWgsl.find("@invariant @builtin(position)") != std::string::npos);
 
 	const auto& inputs = pass->findVariant(0)->inputs;
 	const auto hasSemantic = [&](std::string_view semantic) {
@@ -50,6 +51,7 @@ BOOST_AUTO_TEST_CASE(matc_enumerates_declared_feature_bits) {
 	BOOST_CHECK_EQUAL(prepass->variantMask, 0u);
 	BOOST_CHECK_EQUAL(prepass->variants.size(), 1u);
 	BOOST_CHECK(prepass->findVariant(0) != nullptr);
+	BOOST_CHECK(prepass->findVariant(0)->vertexWgsl.find("@invariant @builtin(position)") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

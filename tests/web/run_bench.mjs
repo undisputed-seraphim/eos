@@ -26,6 +26,7 @@ function parseArgs() {
     framesInFlight: null,
     machine: null,
     driver: null,
+    gpuClockPolicy: 'default',
   };
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; ++i) {
@@ -43,13 +44,14 @@ function parseArgs() {
     else if (argv[i] === '--frames-in-flight') args.framesInFlight = argv[++i];
     else if (argv[i] === '--machine') args.machine = argv[++i];
     else if (argv[i] === '--driver') args.driver = argv[++i];
+    else if (argv[i] === '--gpu-clock-policy') args.gpuClockPolicy = argv[++i];
     else throw new Error(`unknown argument: ${argv[i]}`);
   }
   if (!args.app || !args.root) {
     throw new Error(
-      'usage: run_bench.mjs --app FILE --root DIR [--out FILE] [--scene scale|characters] ' +
+      'usage: run_bench.mjs --app FILE --root DIR [--out FILE] [--scene scale|scale-inside|characters] ' +
         '[--frames N] [--warmup N] [--width N] [--height N] [--frames-in-flight N] ' +
-        '[--headful] [--machine NAME] [--driver VERSION]'
+        '[--headful] [--machine NAME] [--driver VERSION] [--gpu-clock-policy NAME]'
     );
   }
   if (args.out && (!args.machine || !args.driver)) {
@@ -113,6 +115,7 @@ async function main() {
     if (args.framesInFlight) query.set('frames_in_flight', args.framesInFlight);
     if (args.machine) query.set('machine', args.machine);
     if (args.driver) query.set('driver', args.driver);
+    if (args.gpuClockPolicy) query.set('gpu_clock_policy', args.gpuClockPolicy);
     await page.goto(`http://127.0.0.1:${port}/${relative}?${query.toString()}`);
     await page.waitForFunction(() => window.eosBenchDone === true, null, { timeout: 300000 });
     const error = await page.evaluate(() => window.eosBenchError ?? null);
@@ -138,6 +141,7 @@ async function main() {
       'renderMs',
       'frameTimeMs',
       'latencyMs',
+      'gpuClockPolicy',
       'pacing',
       'framesInFlight',
       'compiler',
@@ -172,6 +176,12 @@ async function main() {
     if (!result.pacing || result.pacing === 'raf') {
       console.error(`bench ran without the uncapped pacing mode (pacing=${result.pacing})`);
       return 1;
+    }
+    if (typeof result.gpuClockCanary === 'number' && result.gpuClockCanary > 1.3) {
+      console.error(
+        `warning: GPU clock canary ${result.gpuClockCanary.toFixed(3)} exceeds 1.3; ` +
+          'per-pass GPU timings from this run may be confounded by clock ramp-down'
+      );
     }
     const displayBound = displayBoundPeriod(result);
     if (displayBound) {

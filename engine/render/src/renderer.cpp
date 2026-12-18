@@ -403,6 +403,7 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 	queue_ = context.queue();
 	textureRegistry_.initialize(device_, queue_);
 	capabilities_ = context.capabilities();
+	debugDisableCulling_ = config.debugDisableCulling;
 	meshes_.initialize(device_, capabilities_.maxStorageBufferBindingSize);
 	const ForwardDepthStencilSelection depthSelection = selectForwardDepthStencilPath(capabilities_);
 	depthStencilFormat_ = depthSelection.format;
@@ -979,6 +980,7 @@ Result<MeshHandle> Renderer::addMesh(const MeshDesc& desc) {
 	auto added = meshes_.add(desc, upload_);
 	if (!added)
 		return makeError(added.error().message, added.error().code);
+	sceneSnapshotValid_ = false;
 	if (auto result = ensureDefaultVertexBuffer(static_cast<uint32_t>(desc.positions.size())); !result) {
 		(void)meshes_.destroy(*added);
 		return makeError(result.error().message, result.error().code);
@@ -989,6 +991,7 @@ Result<MeshHandle> Renderer::addMesh(const MeshDesc& desc) {
 Result<void> Renderer::destroyMesh(MeshHandle handle) {
 	if (!meshes_.destroy(handle))
 		return makeError("invalid mesh handle", "eos.render");
+	sceneSnapshotValid_ = false;
 	reportedInvalidPairs_.clear();
 	reportedStaleRenderables_.clear();
 	preparedRequirements_.clear();
@@ -1369,8 +1372,8 @@ Result<bool> Renderer::resolveDrawItem(
 	const RenderItem& source,
 	DrawListEntry& entry,
 	bool failFast,
-	FlatMap<uint32_t, FlatMap<PassVariantKey, PipelineRef>>& resolved,
-	FlatMap<uint32_t, std::vector<eos::material::PassKind>>& materialPasses,
+	ResolvedMaterialMap& resolved,
+	MaterialPassCache& materialPasses,
 	ResolveMemo& memo) {
 	const uint32_t stencil = resolvedStencilReference(source);
 	const ResolveMemoKey memoKey{
@@ -1387,6 +1390,7 @@ Result<bool> Renderer::resolveDrawItem(
 		entry.passes = value.passes;
 		entry.transparent = value.transparent;
 		entry.depthWrite = value.depthWrite;
+		entry.cullPadding = value.cullPadding;
 		RenderItem& item = entry.item;
 		item.featureMask = value.featureMask;
 		item.requiredFeatureMask = value.requiredFeatureMask;
@@ -1496,12 +1500,34 @@ Result<bool> Renderer::resolveDrawItem(
 		const bool transparentPass =
 			kind == eos::material::PassKind::Forward || kind == eos::material::PassKind::Outline;
 		fillState(kind, transparentPass, passMask, *ref);
+		if (kind == eos::material::PassKind::Forward && depthPrepassEligible(*material)) {
+			auto depthRef =
+				requestPassPipeline(*material, kind, passMask, mesh, meshIndex, ForwardDepthMode::DepthPrepass);
+			auto equalRef =
+				requestPassPipeline(*material, kind, passMask, mesh, meshIndex, ForwardDepthMode::ForwardEqual);
+			if (depthRef && equalRef) {
+				DrawPassState& forward = entry.pass(eos::material::PassKind::Forward);
+				forward.depthPrepassPipeline = *depthRef;
+				forward.depthEqualForwardPipeline = *equalRef;
+			} else if (failFast) {
+				const Error& error = !depthRef ? depthRef.error() : equalRef.error();
+				return makeError(error.message, error.code);
+			} else {
+				const Error& error = !depthRef ? depthRef.error() : equalRef.error();
+				const uint64_t pair = (static_cast<uint64_t>(materialIndex) << 32) | meshIndex;
+				if (reportedDepthPrepassErrors_.insert(pair).second)
+					EOS_LOG_WARN(kLogger, "depth prepass disabled for item: {}", error.message);
+			}
+		}
 	}
+	if (entry.pass(eos::material::PassKind::Outline).eligible)
+		entry.cullPadding = std::max(0.0f, material->outlineWidth);
 	ResolveMemoValue& value = memo[memoKey];
 	value.passes = entry.passes;
 	value.mesh = mesh;
 	value.transparent = entry.transparent;
 	value.depthWrite = entry.depthWrite;
+	value.cullPadding = entry.cullPadding;
 	value.featureMask = item.featureMask;
 	value.requiredFeatureMask = item.requiredFeatureMask;
 	value.specializationMask = item.specializationMask;
@@ -1568,13 +1594,13 @@ Result<void> Renderer::prepareScene(world::Scene& scene, wgpu::TextureFormat for
 	if (auto result = post_.requestPipelines(format, pipelineRegistry_, pipelines_); !result)
 		return result;
 	skinBoundsCache_.clear();
-	FlatMap<uint32_t, FlatMap<PassVariantKey, PipelineRef>> resolved;
-	FlatMap<uint32_t, std::vector<eos::material::PassKind>> materialPasses;
-	ResolveMemo memo;
-	memo.reserve(std::min<size_t>(sceneExtractor_.items().size(), 1024));
+	resolvedMaterialCache_.clear();
+	materialPassCache_.clear();
+	resolveMemo_.clear();
+	resolveMemo_.reserve(std::min<size_t>(sceneExtractor_.items().size(), 1024));
 	DrawListResolver resolver;
 	resolver.resolveItem = [&](const RenderItem& source, DrawListEntry& entry) -> Result<bool> {
-		return resolveDrawItem(source, entry, failFast, resolved, materialPasses, memo);
+		return resolveDrawItem(source, entry, failFast, resolvedMaterialCache_, materialPassCache_, resolveMemo_);
 	};
 	resolver.worldBounds = [this](const RenderItem& item, const Mesh* mesh) { return worldBoundsFor(item, mesh); };
 	resolver.stencilReference = [this](const RenderItem& item) { return resolvedStencilReference(item); };
@@ -1621,16 +1647,23 @@ bool Renderer::ready(wgpu::TextureFormat targetFormat) const {
 	return true;
 }
 
-bool Renderer::ready(const View& view, wgpu::TextureFormat targetFormat) {
+bool Renderer::ready(const View& view, wgpu::TextureFormat targetFormat) const {
 	if (!ready(targetFormat))
 		return false;
 	if (!post_.ready(view, targetFormat, pipelines_, edgeGroups_.anyEnabled()))
 		return false;
 	if (view.depthPrepass) {
-		if (auto result = ensureDepthPrepassPipelines(); !result)
-			return false;
-		if (!depthPrepassPipelinesReady())
-			return false;
+		for (const ForwardDraw& draw : drawList_.forwardDraws()) {
+			if (draw.kind != eos::material::PassKind::Forward || !draw.batch.depthPrepassPipeline)
+				continue;
+			const PipelineRef& depth = draw.batch.depthPrepassPipeline;
+			const PipelineRef& equal = draw.batch.depthEqualForwardPipeline;
+			if (pipelineRegistry_.generation(depth.pipelineId) != depth.generation ||
+				pipelineRegistry_.generation(equal.pipelineId) != equal.generation ||
+				!pipelines_.get(depth.pipelineId) || !pipelines_.get(equal.pipelineId)) {
+				return false;
+			}
+		}
 	}
 	return true;
 }

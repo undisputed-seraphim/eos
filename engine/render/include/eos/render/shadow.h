@@ -54,6 +54,18 @@ struct ShadowCascades {
 [[nodiscard]] std::array<float, kShadowCascadeCount>
 cascadeSplitDistances(float nearPlane, float farPlane, uint32_t cascadeCount = kShadowCascadeCount);
 
+// Precomputed affine clip-space rows for one cascade's orthographic light
+// projection. Transforming an AABB centre once and its half-extents with the
+// absolute rows gives the exact clip-space interval without corner transforms
+// or perspective divides.
+struct ShadowCascadeSliceTest {
+	eos::math::Vec4f rows[3]{};
+	eos::math::Vec3f absoluteRows[3]{};
+
+	void initialize(const ShadowCascade& cascade) noexcept;
+	[[nodiscard]] bool intersects(const eos::math::AABB& bounds) const noexcept;
+};
+
 // Tests a world-space caster AABB against one cascade's fitted light-space
 // slice box. The projection already spans the cascade sphere and the caster
 // reach toward the light, so overlap is a simple clip-space box test.
@@ -70,12 +82,16 @@ struct ShadowCameraCull {
 		float cameraMax = 0.0f;
 	};
 
+	eos::math::Frustum cameraFrustum{};
 	eos::math::Vec3f side{};
 	eos::math::Vec3f up{};
 	eos::math::Vec3f forward{};
+	eos::math::Vec3f absSide{};
+	eos::math::Vec3f absUp{};
+	eos::math::Vec3f absForward{};
 	float cameraMaxForward = 0.0f;
 	uint32_t axisCount = 0;
-	std::array<Axis, 64> axes{};
+	std::array<Axis, 48> axes{};
 
 	void initialize(
 		const eos::world::Camera& camera,

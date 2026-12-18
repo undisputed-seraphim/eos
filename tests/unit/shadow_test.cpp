@@ -1,6 +1,9 @@
 #include <boost/test/unit_test.hpp>
 
+#include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <vector>
 
 #include "eos/render/frame_data.h"
 #include "eos/render/shadow.h"
@@ -196,6 +199,170 @@ BOOST_AUTO_TEST_CASE(receiver_aware_extrusion_culls_casters_missing_the_camera) 
 	BOOST_CHECK(cull.extrusionHits(box({0.0f, 5.0f, 0.0f})));
 	BOOST_CHECK(!cull.extrusionHits(box({100.0f, 5.0f, 0.0f})));
 	BOOST_CHECK(!cull.extrusionHits(box({0.0f, 5.0f, 12.0f})));
+}
+
+BOOST_AUTO_TEST_CASE(cascade_slice_matches_brute_force_corner_clip) {
+	Camera camera;
+	camera.position = {0.0f, 0.0f, 10.0f};
+	camera.target = {0.0f, 0.0f, 0.0f};
+	camera.fovYRadians = eos::math::radians(45.0f);
+	camera.nearPlane = 0.1f;
+	camera.shadowDistance = 50.0f;
+	const DirectionalLight light{
+		eos::math::normalize(eos::math::Vec3f{0.4f, 0.8f, 0.5f}), {1.0f, 1.0f, 1.0f}, 100000.0f};
+	const eos::render::ShadowCascades cascades = eos::render::computeShadowCascades(camera, light, 1.0f, 4, 1024);
+	uint32_t state = 0xC0FFEEu;
+	const auto nextFloat = [&](float minimum, float maximum) {
+		state = state * 1664525u + 1013904223u;
+		const float unit = static_cast<float>(state >> 8) / static_cast<float>(0x00FFFFFFu);
+		return minimum + (maximum - minimum) * unit;
+	};
+	size_t hits = 0;
+	size_t misses = 0;
+	for (size_t sample = 0; sample < 512; ++sample) {
+		const eos::math::Vec3f center{nextFloat(-30.0f, 30.0f), nextFloat(-30.0f, 30.0f), nextFloat(-40.0f, 20.0f)};
+		const eos::math::Vec3f half{nextFloat(0.1f, 4.0f), nextFloat(0.1f, 4.0f), nextFloat(0.1f, 4.0f)};
+		const eos::math::AABB bounds{center - half, center + half};
+		for (uint32_t cascade = 0; cascade < cascades.count; ++cascade) {
+			const eos::math::Mat4f& matrix = cascades.cascades[cascade].lightViewProjection;
+			eos::math::Vec3f minimum{1.0e30f, 1.0e30f, 1.0e30f};
+			eos::math::Vec3f maximum{-1.0e30f, -1.0e30f, -1.0e30f};
+			for (int corner = 0; corner < 8; ++corner) {
+				const eos::math::Vec3f point{
+					(corner & 1) ? bounds.max.x : bounds.min.x,
+					(corner & 2) ? bounds.max.y : bounds.min.y,
+					(corner & 4) ? bounds.max.z : bounds.min.z,
+				};
+				const eos::math::Vec3f clip = eos::math::transformPoint(matrix, point);
+				minimum = eos::math::min(minimum, clip);
+				maximum = eos::math::max(maximum, clip);
+			}
+			const bool reference = maximum.x >= -1.0f && minimum.x <= 1.0f && maximum.y >= -1.0f && minimum.y <= 1.0f &&
+								   maximum.z >= 0.0f && minimum.z <= 1.0f;
+			eos::render::ShadowCascadeSliceTest test;
+			test.initialize(cascades.cascades[cascade]);
+			BOOST_CHECK_EQUAL(test.intersects(bounds), reference);
+			BOOST_CHECK_EQUAL(eos::render::casterIntersectsCascadeSlice(bounds, cascades.cascades[cascade]), reference);
+			if (reference)
+				++hits;
+			else
+				++misses;
+		}
+	}
+	BOOST_CHECK(hits > 0);
+	BOOST_CHECK(misses > 0);
+}
+
+BOOST_AUTO_TEST_CASE(camera_extrusion_fast_path_agrees_with_slow_reference) {
+	Camera camera;
+	camera.position = {0.0f, 2.0f, 10.0f};
+	camera.target = {0.0f, 0.0f, 0.0f};
+	camera.fovYRadians = eos::math::radians(45.0f);
+	camera.nearPlane = 0.1f;
+	camera.shadowDistance = 40.0f;
+	const DirectionalLight light{
+		eos::math::normalize(eos::math::Vec3f{0.35f, 0.8f, 0.55f}), {1.0f, 1.0f, 1.0f}, 100000.0f};
+	eos::render::ShadowCameraCull cull;
+	cull.initialize(camera, light, 16.0f / 9.0f, camera.shadowDistance);
+	BOOST_CHECK_LE(cull.axisCount, 27u);
+
+	uint32_t state = 0xBADC0DEu;
+	const auto nextFloat = [&](float minimum, float maximum) {
+		state = state * 1103515245u + 12345u;
+		const float unit = static_cast<float>((state >> 9) & 0x7FFFFFu) / static_cast<float>(0x7FFFFFu);
+		return minimum + (maximum - minimum) * unit;
+	};
+	const auto slow = [&](const eos::math::AABB& bounds) {
+		if (!bounds.valid())
+			return false;
+		const eos::math::Vec3f center = bounds.center();
+		const eos::math::Vec3f half = (bounds.max - bounds.min) * 0.5f;
+		const float sideExtent = eos::math::dot(half, cull.absSide);
+		const float upExtent = eos::math::dot(half, cull.absUp);
+		const float forwardExtent = eos::math::dot(half, cull.absForward);
+		const float centerSide = eos::math::dot(center, cull.side);
+		const float centerUp = eos::math::dot(center, cull.up);
+		const float minForward = eos::math::dot(center, cull.forward) - forwardExtent;
+		if (minForward > cull.cameraMaxForward + 1.0e-4f)
+			return false;
+		const std::array<float, 3> boxMin{{
+			centerSide - sideExtent,
+			centerUp - upExtent,
+			minForward,
+		}};
+		const std::array<float, 3> boxMax{{
+			centerSide + sideExtent,
+			centerUp + upExtent,
+			std::max(cull.cameraMaxForward, minForward),
+		}};
+		for (uint32_t index = 0; index < cull.axisCount; ++index) {
+			const auto& axis = cull.axes[index];
+			float boxMinimum = 0.0f;
+			float boxMaximum = 0.0f;
+			for (size_t component = 0; component < 3; ++component) {
+				const float value = axis.direction[component];
+				if (value >= 0.0f) {
+					boxMinimum += boxMin[component] * value;
+					boxMaximum += boxMax[component] * value;
+				} else {
+					boxMinimum += boxMax[component] * value;
+					boxMaximum += boxMin[component] * value;
+				}
+			}
+			if (axis.cameraMax < boxMinimum - 1.0e-4f || boxMaximum < axis.cameraMin - 1.0e-4f)
+				return false;
+		}
+		return true;
+	};
+	size_t culled = 0;
+	for (size_t sample = 0; sample < 512; ++sample) {
+		const eos::math::Vec3f center{nextFloat(-40.0f, 40.0f), nextFloat(-40.0f, 40.0f), nextFloat(-50.0f, 30.0f)};
+		const eos::math::Vec3f half{nextFloat(0.1f, 4.0f), nextFloat(0.1f, 4.0f), nextFloat(0.1f, 4.0f)};
+		const eos::math::AABB bounds{center - half, center + half};
+		if (cull.cameraFrustum.intersects(bounds))
+			BOOST_CHECK(cull.extrusionHits(bounds));
+		BOOST_CHECK_EQUAL(cull.extrusionHits(bounds), slow(bounds));
+		if (!cull.extrusionHits(bounds))
+			++culled;
+	}
+	BOOST_CHECK(culled > 0);
+}
+
+BOOST_AUTO_TEST_CASE(shadow_culling_ten_thousand_casters_stays_within_budget) {
+	Camera camera;
+	camera.position = {0.0f, 0.0f, 10.0f};
+	camera.target = {0.0f, 0.0f, 0.0f};
+	camera.fovYRadians = eos::math::radians(45.0f);
+	camera.nearPlane = 0.1f;
+	camera.shadowDistance = 50.0f;
+	const DirectionalLight light{
+		eos::math::normalize(eos::math::Vec3f{0.4f, 0.8f, 0.5f}), {1.0f, 1.0f, 1.0f}, 100000.0f};
+	const eos::render::ShadowCascades cascades = eos::render::computeShadowCascades(camera, light, 1.0f, 4, 1024);
+	eos::render::ShadowCameraCull cull;
+	cull.initialize(camera, light, 1.0f, camera.shadowDistance);
+	std::array<eos::render::ShadowCascadeSliceTest, 4> slices{};
+	for (uint32_t cascade = 0; cascade < 4; ++cascade)
+		slices[cascade].initialize(cascades.cascades[cascade]);
+	std::vector<eos::math::AABB> boxes;
+	boxes.reserve(10000);
+	for (uint32_t index = 0; index < 10000; ++index) {
+		const float x = static_cast<float>(index % 20) - 10.0f;
+		const float y = static_cast<float>((index / 20) % 20) - 10.0f;
+		const eos::math::Vec3f center{x * 1.1f, y * 1.1f, -static_cast<float>(index % 17)};
+		boxes.push_back({center - eos::math::Vec3f{0.4f, 0.4f, 0.4f}, center + eos::math::Vec3f{0.4f, 0.4f, 0.4f}});
+	}
+	const auto start = std::chrono::steady_clock::now();
+	size_t selected = 0;
+	for (const eos::math::AABB& bounds : boxes) {
+		if (!cull.extrusionHits(bounds))
+			continue;
+		for (uint32_t cascade = 0; cascade < 4; ++cascade)
+			selected += slices[cascade].intersects(bounds) ? 1u : 0u;
+	}
+	const double elapsedMs =
+		std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+	BOOST_CHECK(selected > 0);
+	BOOST_CHECK_LT(elapsedMs, 50.0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

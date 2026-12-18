@@ -36,6 +36,8 @@ struct BenchReport {
 	std::optional<TimingSummary> frameTimeMs;
 	// Latency from submit to the same frame's work-done completion.
 	std::optional<TimingSummary> latencyMs;
+	std::optional<double> gpuClockCanary;
+	std::optional<double> gpuBusyFraction;
 	uint64_t timestampResolutionNs = 0;
 	uint32_t droppedFrames = 0;
 	eos::gpu::FrameStats stats;
@@ -47,11 +49,13 @@ struct BenchReport {
 	uint32_t adapterDeviceId = 0;
 	std::string backend;
 	std::string pacing;
+	std::string gpuClockPolicy = "default";
 	uint32_t framesInFlight = 0;
 	double paceMs = 0.0;
 	std::string compiler;
 	std::string buildType;
 	std::string cxxFlags;
+	std::string linkerFlags;
 	std::string machine;
 	std::string driver;
 	std::string browser;
@@ -81,13 +85,15 @@ public:
 		uint32_t backend);
 	void setPacing(std::string pacing, uint32_t framesInFlight, double paceMs);
 	void setMetadata(std::string machine, std::string driver, std::string browser);
+	void setGpuClockPolicy(std::string policy);
+	[[nodiscard]] std::optional<double> clockCanary() const;
 	[[nodiscard]] std::string toJson() const;
 	[[nodiscard]] const BenchReport& report() const noexcept { return report_; }
 
 private:
 	BenchReport report_;
 	uint32_t measuredRecorded_ = 0;
-	std::array<std::vector<double>, 6> cpuSamples_;
+	std::array<std::vector<double>, 7> cpuSamples_;
 	std::map<std::string, std::vector<double>> gpuSamples_;
 	std::vector<double> renderSamples_;
 	std::vector<double> throughputSamples_;

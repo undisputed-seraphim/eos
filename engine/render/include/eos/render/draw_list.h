@@ -55,6 +55,11 @@ struct Batch {
 	uint32_t featureMask = 0;
 	uint32_t stencilReference = UINT32_MAX;
 	PipelineRef pipeline{};
+	// Optional depth-prepass pair for opaque forward batches. Both refs must
+	// be compiled and resident before the prepass and forward-at-Equal paths
+	// activate; otherwise forward falls back to the normal pipeline.
+	PipelineRef depthPrepassPipeline{};
+	PipelineRef depthEqualForwardPipeline{};
 };
 
 struct ForwardDraw {
@@ -69,6 +74,8 @@ struct DrawPassState {
 	bool eligible = false;
 	uint32_t featureMask = 0;
 	PipelineRef pipeline{};
+	PipelineRef depthPrepassPipeline{};
+	PipelineRef depthEqualForwardPipeline{};
 	uint32_t queue = 0;
 	uint32_t priority = 0;
 };
@@ -85,6 +92,9 @@ struct DrawListEntry {
 	bool staticItem = true;
 	bool transparent = false;
 	bool depthWrite = true;
+	// Conservative world-space pad for outline hulls that can extend beyond
+	// the mesh AABB.
+	float cullPadding = 0.0f;
 	// Per-view camera frustum result. Hidden entries stay in the resolved list
 	// so another view or cascade selection can re-evaluate them without
 	// re-extracting the scene snapshot.
@@ -107,6 +117,8 @@ struct DrawListResolver {
 	std::function<eos::math::AABB(const RenderItem&, const Mesh*)> worldBounds;
 	std::function<uint32_t(const RenderItem&)> stencilReference;
 	std::function<bool(const RenderItem&, const Mesh*)> isStatic;
+	// Optional conservative world-space bounds pad (for example outline hulls).
+	std::function<float(const DrawListEntry&)> cullPadding;
 	// Optional scene-level rejection hook: returning false drops the resolved
 	// entry before static slots or camera culling are evaluated. Null keeps
 	// every item.
@@ -118,6 +130,7 @@ struct DrawListStats {
 	uint32_t resolvedItems = 0;
 	uint32_t boundsQueries = 0;
 	uint32_t depthQueries = 0;
+	uint32_t unresolvedItems = 0;
 	uint32_t culledItems = 0;
 	uint32_t culledCasters = 0;
 	std::array<uint32_t, kShadowCascadeCount> culledCastersPerCascade{};
@@ -142,7 +155,9 @@ public:
 		const DrawListResolver& resolver,
 		bool failFast = true);
 	void sort();
-	void batch();
+	// buildPrepass=false skips building edge-prepass batches when no edge group
+	// is active; the frame graph would cull that pass anyway.
+	void batch(bool buildPrepass = true);
 	[[nodiscard]] Result<void> build(
 		std::span<const RenderItem> items,
 		const eos::world::Camera& camera,
@@ -152,13 +167,19 @@ public:
 
 	// Marks entries visible/invisible for a camera view using math::Frustum
 	// against world AABBs. A positive drawDistance replaces the disabled far
-	// plane of the infinite reverse-Z projection.
-	void cull(const eos::world::Camera& camera, float aspect, float drawDistance = 0.0f);
+	// plane of the infinite reverse-Z projection. cullingEnabled=false is a
+	// debug switch that leaves every item visible.
+	void cull(const eos::world::Camera& camera, float aspect, float drawDistance = 0.0f, bool cullingEnabled = true);
 
-	// Builds one batch list per shadow cascade. Casters are rejected when their
-	// light-space extrusion misses the camera or when they miss that cascade's
-	// fitted light-space slice box.
-	void buildShadowBatches(const ShadowCascades& cascades, const ShadowCameraCull& cameraCull, bool shadows);
+	// Builds one batch list per shadow cascade from a per-entry extrusion-hit
+	// scratch vector. Casters are rejected when their light-space extrusion
+	// misses the camera or when they miss that cascade's fitted light-space
+	// slice box. cullingEnabled=false includes every caster in every cascade.
+	void buildShadowBatches(
+		const ShadowCascades& cascades,
+		std::span<const uint8_t> extrusionHits,
+		bool shadows,
+		bool cullingEnabled = true);
 
 	void clear() noexcept;
 
@@ -208,9 +229,13 @@ private:
 		uint32_t stencil = UINT32_MAX;
 		uint32_t featureMask = 0;
 		uint64_t pipeline = 0;
+		uint32_t queue = 0;
+		uint32_t priority = 0;
 	};
 
-	void updateStaticSlots(uint64_t sceneKey, uint64_t frame);
+	bool updateStaticSlots(uint64_t sceneKey, uint64_t frame);
+	void updateShadowOrderCache(uint64_t sceneKey);
+	void rebuildShadowStaticOrder();
 	void rebuildShadowBatchStats() noexcept;
 
 	std::vector<DrawListEntry> entries_;
@@ -219,13 +244,19 @@ private:
 	std::vector<Sortable> transparent_;
 	std::map<uint64_t, StaticSegment> staticSegments_;
 	uint64_t frameCounter_ = 0;
-	float depthNear_ = 0.1f;
+	float depthNear_ = 0.5f;
 	float depthFar_ = 100.0f;
 	uint32_t baseCulledItems_ = 0;
 	uint32_t cameraCulledItems_ = 0;
+	uint64_t currentSceneKey_ = 0;
+	bool shadowOrderValid_ = false;
+	uint64_t shadowOrderHash_ = 0;
+	std::vector<uint32_t> shadowStaticOrder_;
+	std::vector<uint8_t> shadowCascadeMask_;
 	std::vector<StaticKey> activeStaticKeys_;
 	std::vector<uint32_t> indexScratch_;
 	std::vector<uint32_t> sortedScratch_;
+	std::vector<uint8_t> bitScratch_;
 	std::vector<Batch> batchScratch_;
 	std::vector<Batch> prepassBatches_;
 	std::array<std::vector<Batch>, kShadowCascadeCount> shadowBatches_;

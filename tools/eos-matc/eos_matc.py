@@ -134,6 +134,13 @@ def compile_stage(
     run(command)
 
     raw = wgsl_path.read_text(encoding="utf-8")
+    if stage == "vertex":
+        # Depth prepass and forward pipelines share this vertex stage. Mark the
+        # clip position invariant so the two pipelines cannot disagree by an
+        # ULP (which would break forward's Equal depth test).
+        raw = raw.replace("@invariant @builtin(position)", "@builtin(position)")
+        raw = re.sub(r"@builtin\(\s*position\s*\)", "@invariant @builtin(position)", raw)
+        wgsl_path.write_text(raw, encoding="utf-8")
     # Keep @id(N): WebGPU keys a pipeline override by its decimal id, and the
     # runtime sets the constant with std::to_string(id).
     run([args.tint, str(wgsl_path)])

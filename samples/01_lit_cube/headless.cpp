@@ -47,6 +47,7 @@ struct Options {
 	bool eyebrowDeepOccluder = false;
 	bool measureOutline = false;
 	bool bloom = false;
+	bool depthPrepass = false;
 	float illuminance = 100000.0f;
 	float ambientFraction = 0.05f;
 	std::string reloadMaterialPath;
@@ -114,6 +115,8 @@ bool parseArgs(int argc, char** argv, Options& options) {
 			options.measureOutline = true;
 		} else if (arg == "--bloom") {
 			options.bloom = true;
+		} else if (arg == "--depth-prepass") {
+			options.depthPrepass = true;
 		} else if (arg == "--illuminance" && i + 1 < argc) {
 			double value = 0.0;
 			if (!parseF64(argv[++i], value) || value < 0.0)
@@ -643,6 +646,7 @@ int main(int argc, char** argv) {
 	eos::render::View renderView;
 	renderView.outputTransform = options.tonemap;
 	renderView.bloom.enabled = options.bloom;
+	renderView.depthPrepass = options.depthPrepass;
 
 	if (!options.reloadMaterialPath.empty()) {
 		if (auto result = renderer.reloadMaterialPackFromFile(options.reloadMaterialPath); !result) {
@@ -669,10 +673,22 @@ int main(int argc, char** argv) {
 	}
 	if (options.multiMaterial) {
 		const eos::gpu::FrameStats& stats = renderer.stats();
-		// No edge groups are enabled, so the prepass is culled.
-		if (stats.draws != 3 || stats.instances != 4 || stats.prepassDraws != 0) {
+		// No edge groups are enabled, so the edge prepass is culled. Depth
+		// prepass skips the alpha-masked quad, leaving only the opaque cubes.
+		const uint32_t expectedDraws = options.depthPrepass ? 4u : 3u;
+		const uint32_t expectedInstances = options.depthPrepass ? 6u : 4u;
+		const uint32_t expectedDepthPrepassDraws = options.depthPrepass ? 1u : 0u;
+		const uint32_t expectedDepthPrepassInstances = options.depthPrepass ? 2u : 0u;
+		if (stats.draws != expectedDraws || stats.instances != expectedInstances || stats.prepassDraws != 0 ||
+			stats.depthPrepassDraws != expectedDepthPrepassDraws ||
+			stats.depthPrepassInstances != expectedDepthPrepassInstances) {
 			std::fprintf(
-				stderr, "multi-material stats mismatch: draws=%u instances=%u\n", stats.draws, stats.instances);
+				stderr,
+				"multi-material stats mismatch: draws=%u instances=%u depthPrepass=%u/%u\n",
+				stats.draws,
+				stats.instances,
+				stats.depthPrepassDraws,
+				stats.depthPrepassInstances);
 			return 1;
 		}
 	}

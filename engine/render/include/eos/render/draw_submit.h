@@ -44,6 +44,8 @@ struct DrawStateFilter {
 	uint32_t instances = 0;
 	uint32_t prepassDraws = 0;
 	uint32_t prepassInstances = 0;
+	uint32_t depthPrepassDraws = 0;
+	uint32_t depthPrepassInstances = 0;
 	uint32_t forwardDraws = 0;
 	uint32_t forwardInstances = 0;
 	uint32_t shadowDraws = 0;
@@ -58,6 +60,8 @@ struct DrawStateFilter {
 		stats.instances += instances;
 		stats.prepassDraws += prepassDraws;
 		stats.prepassInstances += prepassInstances;
+		stats.depthPrepassDraws += depthPrepassDraws;
+		stats.depthPrepassInstances += depthPrepassInstances;
 		stats.forwardDraws += forwardDraws;
 		stats.forwardInstances += forwardInstances;
 		stats.shadowDraws += shadowDraws;

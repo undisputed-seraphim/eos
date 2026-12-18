@@ -110,29 +110,39 @@ void ShadowSystem::release() noexcept {
 	shadowArrayView_ = {};
 	shadowTexture_ = {};
 	casterBounds_.clear();
+	extrusionHits_.clear();
 	cascadeDirty_ = {};
+	pendingCascadeDirty_ = {};
+	passesPending_ = false;
 	cascades_ = {};
 	device_ = nullptr;
 }
 
-void ShadowSystem::beginFrame() noexcept { casterBounds_.clear(); }
+void ShadowSystem::beginFrame() noexcept {
+	casterBounds_.clear();
+	passesPending_ = false;
+}
 
 void ShadowSystem::collectCasters(
 	std::span<const DrawListEntry> entries,
 	const ShadowCameraCull& cameraCull,
-	bool shadows) {
+	bool shadows,
+	bool cullingEnabled) {
 	casterBounds_.clear();
+	extrusionHits_.assign(entries.size(), 0);
 	if (!shadows)
 		return;
 	casterBounds_.reserve(entries.size());
-	for (const DrawListEntry& entry : entries) {
+	for (size_t index = 0; index < entries.size(); ++index) {
+		const DrawListEntry& entry = entries[index];
 		if (!entry.item.drawable || !entry.pass(eos::material::PassKind::Shadow).eligible)
 			continue;
 		if (!entry.bounds.valid())
 			continue;
-		if (!cameraCull.extrusionHits(entry.bounds))
-			continue;
-		casterBounds_.push_back(entry.bounds);
+		const bool hit = !cullingEnabled || cameraCull.extrusionHits(entry.bounds);
+		extrusionHits_[index] = hit ? 1u : 0u;
+		if (hit)
+			casterBounds_.push_back(entry.bounds);
 	}
 }
 
@@ -203,13 +213,19 @@ Result<void> ShadowSystem::addPasses(
 		inputs.batchesByCascade[cascade] = batches;
 		const bool hasCasters = !batches.empty();
 		inputs.addCascade[cascade] = hasCasters || cascadeDirty_[cascade];
-		if (hasCasters)
-			cascadeDirty_[cascade] = true;
-		else if (cascadeDirty_[cascade])
-			cascadeDirty_[cascade] = false;
+		pendingCascadeDirty_[cascade] =
+			hasCasters ? true : (inputs.addCascade[cascade] ? false : cascadeDirty_[cascade]);
 	}
+	passesPending_ = true;
 	ShadowPass{}.addToFrameGraph(graph, std::move(inputs));
 	return {};
+}
+
+void ShadowSystem::commitPasses() noexcept {
+	if (!passesPending_)
+		return;
+	cascadeDirty_ = pendingCascadeDirty_;
+	passesPending_ = false;
 }
 
 namespace {
@@ -388,8 +404,12 @@ ShadowCascades computeShadowCascades(
 			const eos::math::Vec3f& lightTrueUp) {
 			const float centerSide = eos::math::dot(center, lightSide);
 			const float centerUp = eos::math::dot(center, lightTrueUp);
-			const eos::math::Vec3f absSide{std::abs(lightSide.x), std::abs(lightSide.y), std::abs(lightSide.z)};
-			const eos::math::Vec3f absUp{std::abs(lightTrueUp.x), std::abs(lightTrueUp.y), std::abs(lightTrueUp.z)};
+			const auto absVector = [](const eos::math::Vec3f& value) {
+				return eos::math::Vec3f{std::abs(value.x), std::abs(value.y), std::abs(value.z)};
+			};
+			const eos::math::Vec3f absSide = absVector(lightSide);
+			const eos::math::Vec3f absUp = absVector(lightTrueUp);
+			const eos::math::Vec3f absForward = absVector(lightForward);
 			float reach = 0.0f;
 			for (const eos::math::AABB& bounds : casterBounds) {
 				if (!bounds.valid())
@@ -404,36 +424,52 @@ ShadowCascades computeShadowCascades(
 					up + upRadius < centerUp - radius || up - upRadius > centerUp + radius) {
 					continue;
 				}
-				float minAlong = 3.402823466e+38f;
-				for (int corner = 0; corner < 8; ++corner) {
-					const eos::math::Vec3f point{
-						(corner & 1) ? bounds.max.x : bounds.min.x,
-						(corner & 2) ? bounds.max.y : bounds.min.y,
-						(corner & 4) ? bounds.max.z : bounds.min.z,
-					};
-					minAlong = std::min(minAlong, eos::math::dot(point - center, lightForward));
-				}
+				const float minAlong =
+					eos::math::dot(boundsCenter - center, lightForward) - eos::math::dot(boundsHalf, absForward);
 				reach = std::max(reach, -minAlong - radius);
 			}
 			return reach;
 		});
 }
 
-bool casterIntersectsCascadeSlice(const eos::math::AABB& bounds, const ShadowCascade& cascade) noexcept {
+void ShadowCascadeSliceTest::initialize(const ShadowCascade& cascade) noexcept {
+	for (size_t row = 0; row < 3; ++row) {
+		const eos::math::Vec4f coefficients{
+			cascade.lightViewProjection(0, row),
+			cascade.lightViewProjection(1, row),
+			cascade.lightViewProjection(2, row),
+			cascade.lightViewProjection(3, row),
+		};
+		rows[row] = coefficients;
+		absoluteRows[row] = {std::abs(coefficients.x), std::abs(coefficients.y), std::abs(coefficients.z)};
+	}
+}
+
+bool ShadowCascadeSliceTest::intersects(const eos::math::AABB& bounds) const noexcept {
 	if (!bounds.valid())
 		return false;
-	eos::math::AABB clip = eos::math::AABB::empty();
-	for (int corner = 0; corner < 8; ++corner) {
-		const eos::math::Vec3f point{
-			(corner & 1) ? bounds.max.x : bounds.min.x,
-			(corner & 2) ? bounds.max.y : bounds.min.y,
-			(corner & 4) ? bounds.max.z : bounds.min.z,
-		};
-		const eos::math::Vec3f ndc = eos::math::transformPoint(cascade.lightViewProjection, point);
-		clip = clip.merged({ndc, ndc});
+	const eos::math::Vec3f center = bounds.center();
+	const eos::math::Vec3f half = (bounds.max - bounds.min) * 0.5f;
+	for (size_t row = 0; row < 3; ++row) {
+		const float clipCenter = rows[row].x * center.x + rows[row].y * center.y + rows[row].z * center.z + rows[row].w;
+		const float clipHalf =
+			absoluteRows[row].x * half.x + absoluteRows[row].y * half.y + absoluteRows[row].z * half.z;
+		const float minimum = clipCenter - clipHalf;
+		const float maximum = clipCenter + clipHalf;
+		if (row < 2) {
+			if (maximum < -1.0f || minimum > 1.0f)
+				return false;
+		} else if (maximum < 0.0f || minimum > 1.0f) {
+			return false;
+		}
 	}
-	return clip.max.x >= -1.0f && clip.min.x <= 1.0f && clip.max.y >= -1.0f && clip.min.y <= 1.0f &&
-		   clip.max.z >= 0.0f && clip.min.z <= 1.0f;
+	return true;
+}
+
+bool casterIntersectsCascadeSlice(const eos::math::AABB& bounds, const ShadowCascade& cascade) noexcept {
+	ShadowCascadeSliceTest test;
+	test.initialize(cascade);
+	return test.intersects(bounds);
 }
 
 void ShadowCameraCull::initialize(
@@ -449,6 +485,12 @@ void ShadowCameraCull::initialize(
 	const eos::math::Vec3f lightUp = chooseUp(forward);
 	side = eos::math::normalize(eos::math::cross(forward, lightUp));
 	up = eos::math::cross(side, forward);
+	const auto absVector = [](const eos::math::Vec3f& value) {
+		return eos::math::Vec3f{std::abs(value.x), std::abs(value.y), std::abs(value.z)};
+	};
+	absSide = absVector(side);
+	absUp = absVector(up);
+	absForward = absVector(forward);
 
 	float nearPlane = std::max(camera.nearPlane, 1.0e-4f);
 	float farPlane = receiverDistance > 0.0f ? receiverDistance : camera.shadowDistance;
@@ -486,10 +528,10 @@ void ShadowCameraCull::initialize(
 
 	// Camera frustum face normals transformed into light space. The infinite
 	// reverse-Z far plane is replaced by the finite receiver slice.
-	eos::math::Frustum frustum = eos::math::Frustum::fromViewProj(camera.projection(aspect) * camera.view());
+	cameraFrustum = eos::math::Frustum::fromViewProj(camera.projection(aspect) * camera.view());
 	const eos::math::Vec3f viewForward = cameraForward(camera);
-	frustum.planes[5] = {-viewForward, eos::math::dot(viewForward, camera.position) + farPlane};
-	for (const eos::math::Plane& plane : frustum.planes) {
+	cameraFrustum.planes[5] = {-viewForward, eos::math::dot(viewForward, camera.position) + farPlane};
+	for (const eos::math::Plane& plane : cameraFrustum.planes) {
 		addAxis({
 			eos::math::dot(plane.normal, side),
 			eos::math::dot(plane.normal, up),
@@ -499,15 +541,11 @@ void ShadowCameraCull::initialize(
 
 	// Cross products of the frustum edge directions with the light-space box
 	// axes complete the separating-axis set.
-	constexpr std::array<std::pair<int, int>, 12> kEdges{{
+	// Six unique frustum edge directions: near/far rectangle edges share the
+	// camera right/up axes, and the four side edges share the four corner rays.
+	constexpr std::array<std::pair<int, int>, 6> kEdges{{
 		{0, 1},
 		{0, 2},
-		{1, 3},
-		{2, 3},
-		{4, 5},
-		{4, 6},
-		{5, 7},
-		{6, 7},
 		{0, 4},
 		{1, 5},
 		{2, 6},
@@ -524,14 +562,15 @@ void ShadowCameraCull::initialize(
 bool ShadowCameraCull::extrusionHits(const eos::math::AABB& bounds) const noexcept {
 	if (!bounds.valid() || axisCount == 0)
 		return false;
+	// A caster already intersecting the camera frustum trivially hits because
+	// its own AABB is part of its extrusion.
+	if (cameraFrustum.intersects(bounds))
+		return true;
 	const eos::math::Vec3f center = bounds.center();
 	const eos::math::Vec3f half = (bounds.max - bounds.min) * 0.5f;
-	const auto absVector = [](const eos::math::Vec3f& value) {
-		return eos::math::Vec3f{std::abs(value.x), std::abs(value.y), std::abs(value.z)};
-	};
-	const auto sideExtent = eos::math::dot(half, absVector(side));
-	const auto upExtent = eos::math::dot(half, absVector(up));
-	const auto forwardExtent = eos::math::dot(half, absVector(forward));
+	const auto sideExtent = eos::math::dot(half, absSide);
+	const auto upExtent = eos::math::dot(half, absUp);
+	const auto forwardExtent = eos::math::dot(half, absForward);
 	const float centerSide = eos::math::dot(center, side);
 	const float centerUp = eos::math::dot(center, up);
 	const float centerForward = eos::math::dot(center, forward);

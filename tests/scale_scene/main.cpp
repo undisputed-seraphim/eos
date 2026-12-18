@@ -30,6 +30,7 @@ struct Options {
 	uint32_t height = 512;
 	bool cameraInside = false;
 	bool depthPrepass = false;
+	bool debugDisableCulling = false;
 };
 
 bool parseU32(std::string_view text, uint32_t& out) {
@@ -54,6 +55,8 @@ bool parseArgs(int argc, char** argv, Options& options) {
 			options.cameraInside = true;
 		} else if (arg == "--depth-prepass") {
 			options.depthPrepass = true;
+		} else if (arg == "--debug-disable-culling") {
+			options.debugDisableCulling = true;
 		} else {
 			std::fprintf(stderr, "unknown argument: %.*s\n", static_cast<int>(arg.size()), arg.data());
 			return false;
@@ -100,7 +103,12 @@ void buildScene(
 	}
 }
 
-bool checkStats(const eos::gpu::FrameStats& stats, uint32_t itemCount, bool cameraInside, bool depthPrepass) {
+bool checkStats(
+	const eos::gpu::FrameStats& stats,
+	uint32_t itemCount,
+	bool cameraInside,
+	bool depthPrepass,
+	bool cullingDisabled) {
 	// The whole grid shares one mesh and one material, so the outside view
 	// collapses the forward pass to one instanced draw. No edge group is
 	// enabled, so the prepass is culled and only forward and output render
@@ -109,26 +117,32 @@ bool checkStats(const eos::gpu::FrameStats& stats, uint32_t itemCount, bool came
 	// instances, and the inside view must reject more than half the scene.
 	const uint32_t shadowPairs = itemCount * 4;
 	const bool forwardMatches =
-		cameraInside ? stats.forwardInstances * 2 < itemCount : stats.forwardInstances == itemCount;
-	const bool culledMatches = cameraInside ? stats.culledItems > itemCount / 2 : stats.culledItems == 0;
-	const bool shadowMatches = stats.shadowInstances > 0 && stats.shadowInstances < shadowPairs &&
-							   stats.culledCasters == shadowPairs - stats.shadowInstances && stats.shadowDraws > 0;
+		cullingDisabled ? stats.forwardInstances == itemCount
+						: (cameraInside ? stats.forwardInstances * 2 < itemCount : stats.forwardInstances == itemCount);
+	const bool culledMatches = cullingDisabled
+								   ? stats.culledItems == 0
+								   : (cameraInside ? stats.culledItems > itemCount / 2 : stats.culledItems == 0);
+	const bool shadowMatches =
+		cullingDisabled ? (stats.shadowInstances == shadowPairs && stats.culledCasters == 0 && stats.shadowDraws == 4)
+						: (stats.shadowInstances > 0 && stats.shadowInstances <= shadowPairs &&
+						   stats.culledCasters > 0 && stats.culledCasters < shadowPairs && stats.shadowDraws > 0);
 	const uint32_t expectedPasses = depthPrepass ? 3u : 2u;
-	const uint32_t expectedPrepassDraws = depthPrepass ? stats.forwardDraws : 0u;
-	const uint32_t expectedPrepassInstances = depthPrepass ? stats.forwardInstances : 0u;
-	const bool prepassMatches = stats.prepassDraws == expectedPrepassDraws &&
-								stats.prepassInstances == expectedPrepassInstances &&
-								(!depthPrepass || expectedPrepassDraws > 0);
-	const bool drawCountsMatch = stats.draws == stats.forwardDraws + expectedPrepassDraws + 1 &&
-								 stats.instances == stats.forwardInstances + expectedPrepassInstances;
+	const uint32_t expectedDepthPrepassDraws = depthPrepass ? stats.forwardDraws : 0u;
+	const uint32_t expectedDepthPrepassInstances = depthPrepass ? stats.forwardInstances : 0u;
+	const bool prepassMatches = stats.prepassDraws == 0 && stats.prepassInstances == 0 &&
+								stats.depthPrepassDraws == expectedDepthPrepassDraws &&
+								stats.depthPrepassInstances == expectedDepthPrepassInstances &&
+								(!depthPrepass || expectedDepthPrepassDraws > 0);
+	const bool drawCountsMatch = stats.draws == stats.forwardDraws + expectedDepthPrepassDraws + 1 &&
+								 stats.instances == stats.forwardInstances + expectedDepthPrepassInstances;
 	const bool ok = stats.passes == expectedPasses && drawCountsMatch && prepassMatches && forwardMatches &&
 					stats.forwardDraws > 0 && culledMatches && shadowMatches && stats.preparedItems == itemCount &&
-					stats.preparedRequirements <= 8;
+					stats.preparedRequirements <= 8 && (cullingDisabled ? stats.unresolvedItems == 0 : true);
 	if (!ok) {
 		std::fprintf(
 			stderr,
 			"scale stats mismatch: passes=%u draws=%u instances=%u forwardDraws=%u/forwardInstances=%u "
-			"(expected %u) prepass=%u/%u shadow=%u/%u culled=%u/%u bindGroups=%u pipelineBinds=%u "
+			"(expected %u) prepass=%u/%u depthPrepass=%u/%u shadow=%u/%u culled=%u/%u bindGroups=%u pipelineBinds=%u "
 			"prepared=%u/%u\n",
 			stats.passes,
 			stats.draws,
@@ -138,6 +152,8 @@ bool checkStats(const eos::gpu::FrameStats& stats, uint32_t itemCount, bool came
 			itemCount,
 			stats.prepassDraws,
 			stats.prepassInstances,
+			stats.depthPrepassDraws,
+			stats.depthPrepassInstances,
 			stats.shadowDraws,
 			stats.shadowInstances,
 			stats.culledItems,
@@ -158,7 +174,7 @@ int main(int argc, char** argv) {
 		std::fprintf(
 			stderr,
 			"usage: eos_scale_scene_test [--output FILE] [--width N] [--height N] [--camera-inside] "
-			"[--depth-prepass]\n");
+			"[--depth-prepass] [--debug-disable-culling]\n");
 		return 2;
 	}
 
@@ -185,6 +201,7 @@ int main(int argc, char** argv) {
 	wgpu::TextureView view = target.CreateView();
 
 	eos::render::RendererConfig config;
+	config.debugDisableCulling = options.debugDisableCulling;
 
 	eos::render::Renderer renderer;
 	if (auto result = renderer.initialize(context, config); !result) {
@@ -245,7 +262,8 @@ int main(int argc, char** argv) {
 			renderer.stats(),
 			static_cast<uint32_t>(scene.renderables().size()),
 			options.cameraInside,
-			options.depthPrepass))
+			options.depthPrepass,
+			options.debugDisableCulling))
 		return 1;
 	if (context.errorCount() != 0) {
 		std::fprintf(stderr, "WebGPU reported %u error(s)\n", context.errorCount());

@@ -88,15 +88,15 @@ struct SortKey {
 	uint32_t priority = 0;
 	uint64_t pipeline = 0;
 	uint32_t material = 0;
-	uint32_t depthBucket = 0;
 	uint32_t mesh = 0;
+	uint32_t depthBucket = 0;
 	float depth = 0.0f;
 };
 
-// Opaque order: queue, priority, pipeline, material, coarse front-to-back depth
-// bucket, then mesh. Lower queues sort first; higher priorities sort first.
-// Keeping state and mesh together before the depth bucket keeps state changes
-// rare while early-Z still gets useful front-to-back groups.
+// Opaque order: queue, priority, pipeline, material, mesh, then the coarse
+// depth bucket. Instanced static batches keep their persistent slot order and
+// state grouping; the optional depth prepass is the tool for instanced
+// overdraw. Buckets still give single-mesh/dynamic front-to-back grouping.
 [[nodiscard]] constexpr bool opaqueLess(const SortKey& a, const SortKey& b) noexcept {
 	if (a.queue != b.queue)
 		return a.queue < b.queue;
@@ -106,9 +106,9 @@ struct SortKey {
 		return a.pipeline < b.pipeline;
 	if (a.material != b.material)
 		return a.material < b.material;
-	if (a.depthBucket != b.depthBucket)
-		return a.depthBucket < b.depthBucket;
-	return a.mesh < b.mesh;
+	if (a.mesh != b.mesh)
+		return a.mesh < b.mesh;
+	return a.depthBucket < b.depthBucket;
 }
 
 // Transparent order: queue, priority, back-to-front depth, pipeline, material

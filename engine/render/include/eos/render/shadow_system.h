@@ -34,8 +34,13 @@ public:
 
 	// Clears the per-frame caster list. Call once per view before collectCasters.
 	void beginFrame() noexcept;
-	void collectCasters(std::span<const DrawListEntry> entries, const ShadowCameraCull& cameraCull, bool shadows);
+	void collectCasters(
+		std::span<const DrawListEntry> entries,
+		const ShadowCameraCull& cameraCull,
+		bool shadows,
+		bool cullingEnabled = true);
 	[[nodiscard]] std::span<const eos::math::AABB> casterBounds() const noexcept { return casterBounds_; }
+	[[nodiscard]] std::span<const uint8_t> extrusionHits() const noexcept { return extrusionHits_; }
 
 	// Fits cascades from the collected casters. ViewDataBuilder packs the view
 	// uniform and view-pass slots; the shadow system uploads only cascade slots.
@@ -65,6 +70,8 @@ public:
 		std::span<const std::span<const Batch>> cascadeBatches,
 		DrawRecorder* drawRecorder,
 		eos::gpu::FrameStats* stats);
+	// Commits the per-cascade clear state only after a successful submit.
+	void commitPasses() noexcept;
 
 	[[nodiscard]] wgpu::Texture arrayTexture() const noexcept { return shadowTexture_; }
 	[[nodiscard]] wgpu::TextureView arrayView() const noexcept { return shadowArrayView_; }
@@ -82,7 +89,10 @@ private:
 	wgpu::Sampler shadowSampler_;
 	wgpu::BindGroup shadowCastingBindGroup_;
 	std::vector<eos::math::AABB> casterBounds_;
+	std::vector<uint8_t> extrusionHits_;
 	std::array<bool, kShadowCascadeCount> cascadeDirty_{};
+	std::array<bool, kShadowCascadeCount> pendingCascadeDirty_{};
+	bool passesPending_ = false;
 	ShadowCascades cascades_;
 };
 

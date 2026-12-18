@@ -19,9 +19,10 @@ constexpr uint32_t kScaleGridZ = 25;
 constexpr float kScaleSpacing = 1.25f;
 constexpr float kScaleCube = 0.8f;
 
-eos::Result<BenchScene> buildScaleScene(eos::render::Renderer& renderer) {
+eos::Result<BenchScene> buildScaleScene(eos::render::Renderer& renderer, bool inside) {
 	BenchScene result;
-	result.name = "scale";
+	result.name = inside ? "scale-inside" : "scale";
+	result.cameraInside = inside;
 
 	const eos::samples::MeshData cube = eos::samples::makeCubeMesh();
 	auto mesh = eos::samples::addSampleMesh(renderer, cube);
@@ -41,8 +42,13 @@ eos::Result<BenchScene> buildScaleScene(eos::render::Renderer& renderer) {
 		return eos::makeError(materialHandle.error().message, materialHandle.error().code);
 
 	eos::world::Scene& scene = *result.scene;
-	scene.camera.position = {27.0f, 18.0f, 31.0f};
-	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	if (inside) {
+		scene.camera.position = {0.0f, 0.0f, 0.0f};
+		scene.camera.target = {0.0f, 0.12f, -1.0f};
+	} else {
+		scene.camera.position = {27.0f, 18.0f, 31.0f};
+		scene.camera.target = {0.0f, 0.0f, 0.0f};
+	}
 	scene.camera.fovYRadians = eos::math::radians(45.0f);
 	scene.camera.ev100 = 14.0f;
 	scene.camera.nearPlane = 0.1f;
@@ -177,12 +183,16 @@ eos::Result<BenchScene> buildCharactersScene(eos::render::Renderer& renderer, st
 
 } // namespace
 
-bool isValidBenchSceneName(std::string_view name) noexcept { return name == "scale" || name == "characters"; }
+bool isValidBenchSceneName(std::string_view name) noexcept {
+	return name == "scale" || name == "scale-inside" || name == "characters";
+}
 
 eos::Result<BenchScene>
 createBenchScene(eos::render::Renderer& renderer, std::string_view sceneName, std::string_view assetPath) {
 	if (sceneName == "scale")
-		return buildScaleScene(renderer);
+		return buildScaleScene(renderer, false);
+	if (sceneName == "scale-inside")
+		return buildScaleScene(renderer, true);
 	if (sceneName == "characters")
 		return buildCharactersScene(renderer, assetPath);
 	return eos::makeError("unknown bench scene: " + std::string(sceneName), "eos.bench");
@@ -190,9 +200,16 @@ createBenchScene(eos::render::Renderer& renderer, std::string_view sceneName, st
 
 eos::Result<void> BenchScene::update(double seconds) {
 	if (!characters) {
+		const float t = static_cast<float>(seconds);
+		if (cameraInside) {
+			// The scale-inside variant sits in the gap at the grid centre and
+			// slowly sweeps its aim so camera culling is exercised heavily.
+			scene->camera.position = {0.0f, 0.0f, 0.0f};
+			scene->camera.target = {std::sin(t * 0.2f) * 0.3f, 0.12f, -1.0f};
+			return {};
+		}
 		// Fixed deterministic camera path: a slow orbit with a gentle vertical
 		// drift so culling/lighting stay exercised without random input.
-		const float t = static_cast<float>(seconds);
 		const float angle = 0.15f * t;
 		const float radius = 36.0f;
 		scene->camera.position = {

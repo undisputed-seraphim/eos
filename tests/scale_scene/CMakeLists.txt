@@ -51,3 +51,19 @@ set_tests_properties(scale_scene_depth_prepass_native PROPERTIES
   LABELS "image;native"
   TIMEOUT 120
   ENVIRONMENT "EOS_LOG_LEVEL=info")
+add_test(NAME scale_scene_inside_nocull_native
+  COMMAND ${CMAKE_COMMAND}
+    -DEXE=$<TARGET_FILE:eos_scale_scene_test>
+    -DIMDIFF=$<TARGET_FILE:eos-imgdiff>
+    -DGOLDEN=${CMAKE_SOURCE_DIR}/tests/image/golden/scale_scene_inside_${EOS_GOLDEN_BACKEND}_512.png
+    -DOUT=${CMAKE_BINARY_DIR}/tests/scale_scene_inside_nocull_native.png
+    -DICD=${EOS_TEST_ICD}
+    -DWIDTH=512
+    -DHEIGHT=512
+    "-DEXTRA=--camera-inside --debug-disable-culling"
+    -P "${CMAKE_SOURCE_DIR}/tests/image/run_native_test.cmake")
+
+set_tests_properties(scale_scene_inside_nocull_native PROPERTIES
+  LABELS "image;native"
+  TIMEOUT 120
+  ENVIRONMENT "EOS_LOG_LEVEL=info")

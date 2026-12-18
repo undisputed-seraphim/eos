@@ -14,8 +14,9 @@ GPU per-pass timings where the adapter exposes `timestamp-query`, and
   steady-state work-done completions. It is not submit-to-completion latency.
   The Chrome budget is defined on this throughput metric.
 - `latencyMs`: submit-to-work-done completion latency for the same frame.
-- `cpuMs`: per-phase CPU timings (`prepare`, `sort`, `batch`, `upload`,
-  `encode`, `submit`), median/p95/max.
+- `cpuMs`: per-phase CPU timings (`prepare`, `cull`, `sort`, `batch`,
+  `upload`, `encode`, `submit`), median/p95/max. `cull` covers camera and shadow
+  caster culling plus cascade fitting; `upload` covers GPU buffer uploads.
 - `gpuMsPerPass`: GPU timestamp-query milliseconds per frame-graph pass
   (duplicate pass names are summed per frame), plus a `frame` span. Pass
   `--depth-prepass` to native `eos_bench` to compare the optional 4x MSAA
@@ -23,8 +24,15 @@ GPU per-pass timings where the adapter exposes `timestamp-query`, and
 - `timestampResolutionNs`: observed timestamp resolution (GCD of raw timestamp
   deltas in nanoseconds). Native benchmarks request a Dawn device with
   `timestamp_quantization` disabled (and `allow_unsafe_apis`) so per-pass
-  timings are not quantized to 65,536 ns. Chrome developer features are enabled
-  by `benchChromeArgs`.
+  timings are not quantized to 65,536 ns; the actual resolution remains
+  backend-dependent (for example D3D12 reports 1024 ns on the Windows host).
+  Chrome developer features are enabled by `benchChromeArgs`.
+- `gpuClockPolicy`: caller-recorded clock policy (`--gpu-clock-policy`), for
+  example `locked` or `max-performance`; use it for A/B and regression runs.
+- `gpuClockCanary`: `output` pass median divided by the 1920x1080 reference
+  output median. Values above about 1.3 warn that clock ramp-down likely
+  contaminated per-pass GPU timings; `gpuBusyFraction` reports GPU frame span
+  over throughput gap.
 - `backend`: adapter backend name (`vulkan`, `d3d12`, `webgpu`, ...). On
   Windows native baselines use `d3d12` (`EOS_GPU_BACKEND=d3d12`) to match
   Chrome's Windows WebGPU backend; the browser reports `webgpu`.
@@ -33,11 +41,14 @@ GPU per-pass timings where the adapter exposes `timestamp-query`, and
   switches to `waitany-paced`); the web bench uses `setimmediate` and submits
   from work-done callbacks. `run_bench.mjs` rejects runs whose throughput lands
   on a display refresh period while the GPU frame is below half of it.
-- `compiler`, `buildType`, `cxxFlags`: compiler identity, CMake build type and
-  the flags active for the benchmark target.
-- `stats.culledItems` / `stats.culledCasters`: per-view scene items rejected by
-  frustum culling and per-cascade shadow casters rejected by slice/receiver
-  culling (also broken out in `stats.culledCastersPerCascade`).
+- `compiler`, `buildType`, `cxxFlags`, `linkerFlags`: compiler identity, active
+  CMake build type, compile flags and link flags for the benchmark target.
+- `stats.unresolvedItems`, `stats.culledItems` / `stats.culledCasters`: items
+  that failed scene resolution, per-view scene items rejected by frustum
+  culling, and per-cascade shadow casters rejected by slice/receiver culling
+  (also broken out in `stats.culledCastersPerCascade`).
+- `stats.depthPrepassDraws` / `stats.depthPrepassInstances`: draws/instances in
+  the optional 4x MSAA depth prepass, separate from the 1x edge prepass.
 - `machine`, `driver`, `browser`: host/GPU driver/browser identifiers. Pass
   `--machine` and `--driver` to both native `eos_bench` and `run_bench.mjs` so
   the fields are populated; `run_bench.mjs` refuses `--out` without them.
@@ -53,12 +64,17 @@ For the `mixed` scene at 1920x1080 on the owner's Windows GPU:
 - native CPU `renderMs` ≤ 2.0 ms (median);
 - Chrome `frameTimeMs` (throughput gap) ≤ 12.0 ms (median).
 
-The M3.0 baseline files cover the `characters` and `scale` scenes; the `mixed`
-scene joins the benchmark suite in M3.11 and is measured against the same
-ratified budget. If a later baseline exceeds a budget, scale the budget once
-and record the reason in the tracking notes. Windows baselines are recorded
-with the default NVIDIA driver power management (dynamic clocks, no manual
-clock locking or overclock).
+The existing baseline files cover the `characters` and `scale` scenes; the
+`mixed` scene joins the benchmark suite later and is measured against the same
+ratified budget. The Chrome baseline host is headless Edge 159 (Chromium); it
+uses the same Chromium WebGPU engine as Chrome. If a later baseline exceeds a budget, scale the budget once
+and record the reason in the tracking notes. For A/B, regression and prepass
+decision runs, pin GPU clocks (for example `nvidia-smi --lock-gpu-clocks` or a
+"Prefer maximum performance" profile), pass `--gpu-clock-policy locked`, and
+check `gpuClockCanary <= 1.3`; otherwise a CPU-bound change can idle the GPU into
+clock ramp-down and inflate every per-pass GPU timing. Default-power runs are
+kept for the budget numbers if they are meant to reflect user conditions, but
+compare them only with canary-aware caution.
 
 ## Reproducing baselines
 
@@ -71,7 +87,17 @@ $bench = "build/windows-release/tools/eos_bench/RelWithDebInfo/eos_bench.exe"
 & $bench --scene characters --machine windows-desktop --driver <version> `
   --output tests/bench/baselines/windows-desktop-native.json
 & $bench --scene scale --machine windows-desktop --driver <version> `
+  --gpu-clock-policy locked `
   --output tests/bench/baselines/windows-desktop-native-scale.json
+& $bench --scene scale-inside --frames 600 --warmup 120 --gpu-clock-policy locked `
+  --machine windows-desktop --driver <version> `
+  --output tests/bench/baselines/windows-desktop-native-scale-inside.json
+& $bench --scene scale --depth-prepass --gpu-clock-policy locked `
+  --machine windows-desktop --driver <version> `
+  --output tests/bench/baselines/windows-desktop-native-scale-depth-prepass.json
+& $bench --scene characters --depth-prepass --gpu-clock-policy locked `
+  --machine windows-desktop --driver <version> `
+  --output tests/bench/baselines/windows-desktop-native-characters-depth-prepass.json
 
 $env:EOS_CHROME_EXECUTABLE = "C:\Program Files\Google\Chrome\Application\chrome.exe"
 node tests/web/run_bench.mjs --app build/wasm-release/samples/03_bench/eos_bench_web.html `

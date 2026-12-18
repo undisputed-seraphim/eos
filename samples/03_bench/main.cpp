@@ -28,6 +28,10 @@ EM_JS(int, eos_scene_is_characters, (), {
   return new URLSearchParams(location.search).get('scene') === 'characters' ? 1 : 0;
 });
 
+EM_JS(int, eos_scene_is_inside, (), {
+  return new URLSearchParams(location.search).get('scene') === 'scale-inside' ? 1 : 0;
+});
+
 EM_JS(int, eos_param_flag, (const char* name), {
   return new URLSearchParams(location.search).get(UTF8ToString(name)) === '1' ? 1 : 0;
 });
@@ -38,6 +42,7 @@ EM_JS(void, eos_publish_bench, (const char* data), {
   parsed.browser = navigator.userAgent;
   if (params.has('machine')) parsed.machine = params.get('machine');
   if (params.has('driver')) parsed.driver = params.get('driver');
+  if (params.has('gpu_clock_policy')) parsed.gpuClockPolicy = params.get('gpu_clock_policy');
   window.eosBenchResult = parsed;
   window.eosBenchDone = true;
 });
@@ -69,13 +74,15 @@ public:
 	}
 
 	void start() {
-		options_.scene = eos_scene_is_characters() != 0 ? "characters" : "scale";
+		options_.scene =
+			eos_scene_is_characters() != 0 ? "characters" : (eos_scene_is_inside() != 0 ? "scale-inside" : "scale");
 		options_.allowSwiftShader = eos_param_flag("allow_swiftshader") != 0;
 		options_.width = static_cast<uint32_t>(std::max(1, eos_param_int("width", 1920)));
 		options_.height = static_cast<uint32_t>(std::max(1, eos_param_int("height", 1080)));
 		options_.warmup = static_cast<uint32_t>(std::max(0, eos_param_int("warmup", 120)));
 		options_.frames = static_cast<uint32_t>(std::max(1, eos_param_int("frames", 600)));
-		options_.framesInFlight = static_cast<uint32_t>(std::clamp(eos_param_int("frames_in_flight", 2), 1, 8));
+		options_.framesInFlight = static_cast<uint32_t>(
+			std::clamp(eos_param_int("frames_in_flight", 2), 1, static_cast<int>(eos::gpu::TimestampRing::kSlotCount)));
 
 		eos::log::initFromEnvironment();
 		instance_ = eos::gpu::Context::createInstance("eos-bench-web");
@@ -181,8 +188,12 @@ private:
 			if (!submitFrame())
 				break;
 		}
-		if (!finished_ && frame_ >= totalFrames)
+		if (!finished_ && frame_ >= totalFrames) {
 			finishing_ = true;
+			// Stop spinning at setImmediate while waiting for final work-done
+			// callbacks and timestamp readbacks.
+			emscripten_set_main_loop_timing(EM_TIMING_SETTIMEOUT, 10);
+		}
 		pumping_ = false;
 	}
 

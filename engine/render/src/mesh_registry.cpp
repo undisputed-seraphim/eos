@@ -181,6 +181,21 @@ Result<MeshRegistry::Handle> MeshRegistry::add(const MeshDesc& desc, eos::gpu::U
 	mesh.bounds = eos::math::AABB::empty();
 	for (const eos::math::Vec3f& position : desc.positions)
 		mesh.bounds = mesh.bounds.merged({position, position});
+	// Morph-only meshes are culled with the same AABB in M3.2 until GPU
+	// reduced bounds land; inflate it by the extreme morph deltas so an
+	// unskinned morph mesh cannot pop out at the frustum edge.
+	if (!desc.morphTargets.empty()) {
+		eos::math::Vec3f minimumDelta{0.0f, 0.0f, 0.0f};
+		eos::math::Vec3f maximumDelta{0.0f, 0.0f, 0.0f};
+		for (const MorphTargetDesc& target : desc.morphTargets) {
+			for (const eos::math::Vec3f& delta : target.positions) {
+				minimumDelta = eos::math::min(minimumDelta, delta);
+				maximumDelta = eos::math::max(maximumDelta, delta);
+			}
+		}
+		mesh.bounds.min += minimumDelta;
+		mesh.bounds.max += maximumDelta;
+	}
 
 	if (!desc.morphTargets.empty()) {
 		mesh.morphVertexCount = static_cast<uint32_t>(vertexCount);

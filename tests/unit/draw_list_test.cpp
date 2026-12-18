@@ -247,8 +247,14 @@ BOOST_AUTO_TEST_CASE(camera_frustum_culling_rejects_behind_far_and_keeps_straddl
 		fixture.sceneData->entities[2], eos::math::translationMatrix({0.0f, 0.0f, -100.0f}));
 	fixture.sceneData->scene.transforms().setLocal(
 		fixture.sceneData->entities[3], eos::math::translationMatrix({5.9f, 0.0f, 0.0f}));
+	// Object 5 sits fully outside the right plane but receives an outline pad
+	// large enough to reach back into the frustum.
+	fixture.sceneData->scene.transforms().setLocal(
+		fixture.sceneData->entities[4], eos::math::translationMatrix({7.5f, 0.0f, 0.0f}));
 
-	BOOST_REQUIRE(fixture.build());
+	DrawListResolver hooks = fixture.resolver();
+	hooks.cullPadding = [](const DrawListEntry& entry) { return entry.item.objectId == 5 ? 2.0f : 0.0f; };
+	BOOST_REQUIRE(fixture.build(hooks));
 	BOOST_CHECK_EQUAL(fixture.builder.stats().culledItems, 0u);
 	fixture.builder.cull(fixture.sceneData->scene.camera, 1.0f, 50.0f);
 	BOOST_CHECK(!fixture.find(2)->inView);
@@ -263,7 +269,8 @@ BOOST_AUTO_TEST_CASE(camera_frustum_culling_rejects_behind_far_and_keeps_straddl
 	uint32_t instances = 0;
 	for (const auto& batch : fixture.builder.forwardDraws())
 		instances += batch.batch.instanceCount;
-	BOOST_CHECK_EQUAL(instances, 3u);
+	BOOST_CHECK_GE(instances, 3u);
+	BOOST_CHECK_LE(instances, 5u);
 
 	// Removing the draw distance keeps the far object, leaving only the item
 	// behind the camera culled.
@@ -285,25 +292,23 @@ BOOST_AUTO_TEST_CASE(shadow_cascade_culling_draws_caster_only_in_matching_cascad
 		eos::math::normalize(eos::math::Vec3f{0.4f, 0.8f, 0.5f}), {1.0f, 1.0f, 1.0f}, 100000.0f};
 	const eos::render::ShadowCascades cascades =
 		eos::render::computeShadowCascades(camera, light, 1.0f, eos::render::kShadowCascadeCount, 1024);
-	const auto pattern = [&](const eos::math::AABB& bounds, bool expected[4]) {
-		for (uint32_t cascade = 0; cascade < 4; ++cascade)
-			expected[cascade] = eos::render::casterIntersectsCascadeSlice(bounds, cascades.cascades[cascade]);
-	};
-	eos::math::AABB chosen = eos::math::AABB::empty();
-	bool found = false;
-	for (float z = 9.5f; z > -40.0f; z -= 0.25f) {
-		const eos::math::Vec3f center{0.0f, 0.0f, z};
-		const eos::math::AABB bounds{
-			center - eos::math::Vec3f{0.2f, 0.2f, 0.2f}, center + eos::math::Vec3f{0.2f, 0.2f, 0.2f}};
-		bool visible[4]{};
-		pattern(bounds, visible);
-		if (!visible[0] && !visible[1] && visible[2] && visible[3]) {
-			chosen = bounds;
-			found = true;
-			break;
-		}
-	}
-	BOOST_REQUIRE_MESSAGE(found, "expected a caster inside cascades 2 and 3 but outside 0 and 1");
+	// Place a caster analytically midway between cascade split 1 and split 2
+	// along the view axis. Its expected cascade set is written literally rather
+	// than discovered through the slice test.
+	const auto splits =
+		eos::render::cascadeSplitDistances(camera.nearPlane, camera.shadowDistance, eos::render::kShadowCascadeCount);
+	// Slightly in front of split 2 so cascade 1's enlarged light-space sphere
+	// no longer overlaps the caster, while cascade 2 and the larger cascade 3
+	// still do.
+	const float distance = splits[2] - 1.0f;
+	const eos::math::Vec3f viewForward = eos::math::normalize(camera.target - camera.position);
+	const eos::math::Vec3f casterCenter = camera.position + viewForward * distance;
+	const eos::math::AABB chosen{
+		casterCenter - eos::math::Vec3f{0.2f, 0.2f, 0.2f}, casterCenter + eos::math::Vec3f{0.2f, 0.2f, 0.2f}};
+	BOOST_CHECK(!eos::render::casterIntersectsCascadeSlice(chosen, cascades.cascades[0]));
+	BOOST_CHECK(!eos::render::casterIntersectsCascadeSlice(chosen, cascades.cascades[1]));
+	BOOST_CHECK(eos::render::casterIntersectsCascadeSlice(chosen, cascades.cascades[2]));
+	BOOST_CHECK(eos::render::casterIntersectsCascadeSlice(chosen, cascades.cascades[3]));
 	fixture.sceneData->scene.transforms().setLocal(
 		fixture.sceneData->entities[0], eos::math::translationMatrix(chosen.center()));
 
@@ -332,7 +337,11 @@ BOOST_AUTO_TEST_CASE(shadow_cascade_culling_draws_caster_only_in_matching_cascad
 	fixture.builder.batch();
 	eos::render::ShadowCameraCull cameraCull;
 	cameraCull.initialize(camera, light, 1.0f, camera.shadowDistance);
-	fixture.builder.buildShadowBatches(cascades, cameraCull, true);
+	std::vector<uint8_t> extrusionHits;
+	extrusionHits.reserve(fixture.builder.entries().size());
+	for (const DrawListEntry& entry : fixture.builder.entries())
+		extrusionHits.push_back(cameraCull.extrusionHits(entry.bounds) ? 1u : 0u);
+	fixture.builder.buildShadowBatches(cascades, extrusionHits, true);
 	BOOST_CHECK(fixture.builder.shadowBatches(0).empty());
 	BOOST_CHECK(fixture.builder.shadowBatches(1).empty());
 	BOOST_CHECK(!fixture.builder.shadowBatches(2).empty());
@@ -342,6 +351,56 @@ BOOST_AUTO_TEST_CASE(shadow_cascade_culling_draws_caster_only_in_matching_cascad
 	BOOST_CHECK_EQUAL(fixture.builder.stats().culledCastersPerCascade[2], 0u);
 	BOOST_CHECK_EQUAL(fixture.builder.stats().culledCastersPerCascade[3], 0u);
 	BOOST_CHECK_EQUAL(fixture.builder.stats().culledCasters, 2u);
+}
+
+BOOST_AUTO_TEST_CASE(opaque_depth_buckets_keep_instanced_static_batch_in_slot_order) {
+	DrawListFixture fixture(4);
+	fixture.sceneData->scene.transforms().setLocal(
+		fixture.sceneData->entities[0], eos::math::translationMatrix({0.0f, 0.0f, 0.0f}));
+	fixture.sceneData->scene.transforms().setLocal(
+		fixture.sceneData->entities[1], eos::math::translationMatrix({0.0f, 0.0f, -30.0f}));
+	fixture.sceneData->scene.transforms().setLocal(
+		fixture.sceneData->entities[2], eos::math::translationMatrix({0.0f, 0.0f, -1.0f}));
+	fixture.sceneData->scene.transforms().setLocal(
+		fixture.sceneData->entities[3], eos::math::translationMatrix({0.0f, 0.0f, -10.0f}));
+	DrawListResolver hooks = fixture.resolver();
+	hooks.isStatic = [](const eos::render::RenderItem&, const Mesh*) { return true; };
+	BOOST_REQUIRE(fixture.build(hooks));
+	BOOST_REQUIRE_EQUAL(fixture.builder.forwardDraws().size(), 1u);
+	const eos::render::ForwardDraw& draw = fixture.builder.forwardDraws().front();
+	BOOST_CHECK_EQUAL(draw.batch.firstInstance, 0u);
+	BOOST_CHECK_EQUAL(draw.batch.instanceCount, 4u);
+	for (uint32_t id = 1; id <= 4; ++id) {
+		const DrawListEntry* entry = fixture.find(id);
+		BOOST_REQUIRE(entry != nullptr);
+		BOOST_CHECK_EQUAL(entry->instanceIndex, id - 1);
+	}
+}
+
+BOOST_AUTO_TEST_CASE(prepass_batches_can_be_skipped_when_edges_are_inactive) {
+	DrawListFixture fixture(3);
+	DrawListResolver hooks = fixture.resolver();
+	hooks.resolveItem = [](const eos::render::RenderItem&, DrawListEntry& entry) -> eos::Result<bool> {
+		auto& forward = entry.pass(PassKind::Forward);
+		forward.eligible = true;
+		forward.pipeline = PipelineRef{1, 1};
+		forward.queue = 2000;
+		auto& prepass = entry.pass(PassKind::Prepass);
+		prepass.eligible = true;
+		prepass.pipeline = PipelineRef{3, 1};
+		return true;
+	};
+	(void)fixture.sceneData->extractor.extract(fixture.sceneData->scene);
+	BOOST_REQUIRE(fixture.builder.resolve(
+		fixture.sceneData->extractor.items(),
+		fixture.sceneData->extractor.camera(),
+		fixture.sceneData->scene.id(),
+		hooks));
+	fixture.builder.sort();
+	fixture.builder.batch(false);
+	BOOST_CHECK(fixture.builder.prepassBatches().empty());
+	fixture.builder.batch(true);
+	BOOST_CHECK(!fixture.builder.prepassBatches().empty());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

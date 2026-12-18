@@ -165,7 +165,7 @@ BOOST_AUTO_TEST_CASE(opaque_sort_ordering) {
 	const auto key =
 		[](uint32_t queue, uint32_t priority, uint64_t pipeline, uint32_t material, uint32_t mesh, float depth) {
 			const uint32_t bucket = depth >= 15.0f ? 1u : 0u;
-			return SortKey{queue, priority, pipeline, material, bucket, mesh, depth};
+			return SortKey{queue, priority, pipeline, material, mesh, bucket, depth};
 		};
 	// Queue dominates; a material queue above 255 is representable.
 	BOOST_CHECK(opaqueLess(key(0, 0, 0, 0, 0, 100.0f), key(1, 0, 0, 0, 0, 0.0f)));
@@ -177,7 +177,9 @@ BOOST_AUTO_TEST_CASE(opaque_sort_ordering) {
 	// Material and mesh grouping.
 	BOOST_CHECK(opaqueLess(key(0, 0, 0, 1, 0, 0.0f), key(0, 0, 0, 2, 0, 0.0f)));
 	BOOST_CHECK(opaqueLess(key(0, 0, 0, 1, 1, 0.0f), key(0, 0, 0, 1, 2, 0.0f)));
-	// Coarse front-to-back depth bucket.
+	// Mesh grouping precedes the coarse depth bucket.
+	BOOST_CHECK(opaqueLess(key(0, 0, 0, 0, 1, 20.0f), key(0, 0, 0, 0, 2, 10.0f)));
+	// Coarse front-to-back depth bucket within one mesh.
 	BOOST_CHECK(opaqueLess(key(0, 0, 0, 0, 0, 10.0f), key(0, 0, 0, 0, 0, 20.0f)));
 	BOOST_CHECK_EQUAL(opaqueDepthBucket(0.05f, 0.1f, 100.0f), 0u);
 	BOOST_CHECK_EQUAL(opaqueDepthBucket(1000.0f, 0.1f, 100.0f), kOpaqueDepthBuckets - 1u);
@@ -193,7 +195,7 @@ BOOST_AUTO_TEST_CASE(opaque_sort_ordering) {
 BOOST_AUTO_TEST_CASE(transparent_sort_ordering) {
 	const auto key =
 		[](uint32_t queue, uint32_t priority, uint32_t pipeline, float depth, uint32_t material, uint32_t mesh) {
-			return SortKey{queue, priority, pipeline, material, 0, mesh, depth};
+			return SortKey{queue, priority, pipeline, material, mesh, 0, depth};
 		};
 	// Queue and priority dominate.
 	BOOST_CHECK(transparentLess(key(0, 0, 0, 100.0f, 0, 0), key(1, 0, 0, 0.0f, 0, 0)));

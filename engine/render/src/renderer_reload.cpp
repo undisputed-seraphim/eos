@@ -264,6 +264,7 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 	}
 	preparedRequirements_ = std::move(nextRequirements);
 	reportedInvalidPairs_.clear();
+	reportedDepthPrepassErrors_.clear();
 	reportedStaleRenderables_.clear();
 	return requestPreparedPipelines();
 }
