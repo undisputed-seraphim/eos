@@ -5,18 +5,24 @@
   "warmupFrames": 120,
   "measuredFrames": 600,
   "timestampQuery": true,
-  "timestampResolutionNs": 1024,
+  "timestampResolutionNs": 32,
   "gpuMsPerPass": {
+    "deform bounds": {
+      "median": 0.0276,
+      "p95": 0.0297,
+      "max": 0.0307,
+      "samples": 600
+    },
     "forward": {
-      "median": 0.2355,
-      "p95": 0.257,
-      "max": 0.2632,
+      "median": 0.2191,
+      "p95": 0.2397,
+      "max": 0.2447,
       "samples": 600
     },
     "frame": {
-      "median": 0.4311,
-      "p95": 0.468,
-      "max": 0.4833,
+      "median": 0.4601,
+      "p95": 0.495,
+      "max": 0.5329,
       "samples": 600
     },
     "output": {
@@ -25,28 +31,28 @@
       "max": 0.0195,
       "samples": 600
     },
-    "shadow 0": {
-      "median": 0.001,
-      "p95": 0.002,
-      "max": 0.0031,
-      "samples": 484
+    "pre-deform": {
+      "median": 0.0379,
+      "p95": 0.0411,
+      "max": 0.0448,
+      "samples": 600
     },
     "shadow 1": {
-      "median": 0.0256,
-      "p95": 0.0317,
-      "max": 0.0328,
+      "median": 0.0174,
+      "p95": 0.0225,
+      "max": 0.0246,
       "samples": 600
     },
     "shadow 2": {
-      "median": 0.0236,
-      "p95": 0.0256,
-      "max": 0.0266,
+      "median": 0.0164,
+      "p95": 0.0174,
+      "max": 0.0184,
       "samples": 600
     },
     "shadow 3": {
-      "median": 0.0225,
-      "p95": 0.0246,
-      "max": 0.0256,
+      "median": 0.0174,
+      "p95": 0.0195,
+      "max": 0.0195,
       "samples": 600
     }
   },
@@ -54,97 +60,97 @@
     "batch": {
       "median": 0.005,
       "p95": 0.01,
-      "max": 0.015,
+      "max": 0.025,
       "samples": 600
     },
     "cull": {
-      "median": 0.03,
+      "median": 0.025,
       "p95": 0.035,
-      "max": 0.045,
-      "samples": 600
-    },
-    "encode": {
-      "median": 0.215,
-      "p95": 0.2502,
-      "max": 4.15,
-      "samples": 600
-    },
-    "prepare": {
-      "median": 0.275,
-      "p95": 0.29,
-      "max": 0.36,
-      "samples": 600
-    },
-    "sort": {
-      "median": 0.005,
-      "p95": 0.01,
-      "max": 0.015,
-      "samples": 600
-    },
-    "submit": {
-      "median": 0.02,
-      "p95": 0.025,
       "max": 0.07,
       "samples": 600
     },
-    "upload": {
-      "median": 0.04,
-      "p95": 0.075,
+    "encode": {
+      "median": 0.29,
+      "p95": 0.36,
+      "max": 0.68,
+      "samples": 600
+    },
+    "prepare": {
+      "median": 0.06,
+      "p95": 0.0802,
+      "max": 0.15,
+      "samples": 600
+    },
+    "sort": {
+      "median": 0.01,
+      "p95": 0.015,
       "max": 0.11,
+      "samples": 600
+    },
+    "submit": {
+      "median": 0.025,
+      "p95": 0.035,
+      "max": 0.34,
+      "samples": 600
+    },
+    "upload": {
+      "median": 0.0675,
+      "p95": 0.13,
+      "max": 0.17,
       "samples": 600
     }
   },
   "renderMs": {
-    "median": 0.59,
-    "p95": 0.67,
-    "max": 4.545,
+    "median": 0.495,
+    "p95": 0.635,
+    "max": 1.21,
     "samples": 600
   },
   "frameTimeMs": {
-    "median": 0.99,
-    "p95": 1.235,
-    "max": 4.85,
+    "median": 0.985,
+    "p95": 1.345,
+    "max": 4.425,
     "samples": 600
   },
   "latencyMs": {
-    "median": 1.875,
-    "p95": 2.27,
-    "max": 6.21,
+    "median": 1.975,
+    "p95": 2.295,
+    "max": 5.54,
     "samples": 600
   },
   "gpuClockCanary": 0.849,
-  "gpuBusyFraction": 0.435,
+  "gpuBusyFraction": 0.467,
   "stats": {
     "passes": 2,
-    "draws": 38,
+    "draws": 125,
     "instances": 124,
     "prepassDraws": 0,
     "prepassInstances": 0,
     "depthPrepassDraws": 0,
     "depthPrepassInstances": 0,
-    "forwardDraws": 37,
+    "forwardDraws": 124,
     "forwardInstances": 124,
-    "shadowDraws": 58,
-    "shadowInstances": 212,
-    "bindGroups": 98,
+    "shadowDraws": 57,
+    "shadowInstances": 208,
+    "bindGroups": 89,
     "bindGroupsCreated": 0,
-    "pipelineBinds": 24,
-    "wgpuCalls": 643,
-    "skippedPipelineBinds": 72,
-    "skippedBindGroups": 14,
-    "skippedStencilReferences": 90,
-    "skippedVertexStreams": 0,
-    "skippedIndexBindings": 0,
-    "bufferWrites": 15,
-    "bytesUploaded": 51444,
+    "pipelineBinds": 18,
+    "wgpuCalls": 870,
+    "skippedPipelineBinds": 164,
+    "skippedBindGroups": 106,
+    "skippedStencilReferences": 177,
+    "skippedVertexStreams": 87,
+    "skippedIndexBindings": 87,
+    "bufferWrites": 19,
+    "bytesUploaded": 52128,
     "preparedItems": 84,
-    "preparedRequirements": 58,
+    "preparedRequirements": 54,
     "unresolvedItems": 0,
     "culledItems": 0,
-    "culledCasters": 92,
+    "culledCasters": 96,
     "culledCastersPerCascade": [
-      75,
-      17,
+      76,
+      20,
       0,
       0
     ]
