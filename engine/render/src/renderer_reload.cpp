@@ -31,6 +31,7 @@ constexpr const char* kLogger = "eos.render";
 Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 	if (!device_)
 		return makeError("renderer is not initialized", "eos.render");
+	sceneSnapshotValid_ = false;
 
 	auto library = eos::material::Library::fromJson(json);
 	if (!library)

@@ -37,21 +37,22 @@ public:
 	void collectCasters(std::span<const DrawListEntry> entries, bool shadows);
 	[[nodiscard]] std::span<const eos::math::AABB> casterBounds() const noexcept { return casterBounds_; }
 
-	// Fits cascades from the collected casters, packs ViewParams and all PassParams
-	// slots (0-3 view passes, 4-7 shadow cascades) and uploads them through the
-	// upload ring.
-	[[nodiscard]] Result<void> update(
+	// Fits cascades from the collected casters. ViewDataBuilder packs the view
+	// uniform and view-pass slots; the shadow system uploads only cascade slots.
+	[[nodiscard]] ShadowCascades fitCascades(
+		const eos::world::Camera& camera,
+		const eos::world::DirectionalLight& light,
+		float aspect,
+		bool shadows);
+	[[nodiscard]] Result<void> uploadCascadeParams(
 		eos::gpu::UploadRing& upload,
-		wgpu::Buffer viewBuffer,
 		wgpu::Buffer passParamsBuffer,
 		std::span<const uint32_t> passParamsOffsets,
 		const eos::world::Camera& camera,
-		const eos::world::DirectionalLight& light,
-		float ambientFraction,
 		float aspect,
 		uint32_t width,
 		uint32_t height,
-		bool shadows);
+		const ShadowCascades& cascades);
 
 	// Declares the four cascade passes with an explicit write edge on the
 	// imported CSM array resource.

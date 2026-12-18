@@ -32,7 +32,11 @@ struct BenchReport {
 	std::optional<std::map<std::string, TimingSummary>> gpuMsPerPass;
 	std::map<std::string, TimingSummary> cpuMs;
 	std::optional<TimingSummary> renderMs;
+	// Throughput: median gap between consecutive steady-state work-done completions.
 	std::optional<TimingSummary> frameTimeMs;
+	// Latency from submit to the same frame's work-done completion.
+	std::optional<TimingSummary> latencyMs;
+	uint64_t timestampResolutionNs = 0;
 	uint32_t droppedFrames = 0;
 	eos::gpu::FrameStats stats;
 	std::string adapterVendor;
@@ -59,7 +63,7 @@ public:
 
 	void recordFrame(uint32_t frameIndex, const eos::render::RendererTimings& timings);
 	void recordGpu(const eos::gpu::FrameTiming& timing);
-	void recordFrameTime(double milliseconds);
+	void recordFrameCompletion(uint32_t frameIndex, double completionMs, double latencyMs);
 	void setStats(const eos::gpu::FrameStats& stats);
 	void setAdapter(
 		const std::string& vendor,
@@ -79,7 +83,10 @@ private:
 	std::array<std::vector<double>, 6> cpuSamples_;
 	std::map<std::string, std::vector<double>> gpuSamples_;
 	std::vector<double> renderSamples_;
-	std::vector<double> frameTimeSamples_;
+	std::vector<double> throughputSamples_;
+	std::vector<double> latencySamples_;
+	bool havePreviousCompletion_ = false;
+	double previousCompletionMs_ = 0.0;
 	uint32_t observedGpuFrames_ = 0;
 };
 

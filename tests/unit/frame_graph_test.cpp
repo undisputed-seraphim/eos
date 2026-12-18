@@ -101,6 +101,7 @@ BOOST_AUTO_TEST_CASE(compute_pass_writes_ordered_before_render_read) {
 	BOOST_REQUIRE_EQUAL(order.size(), 2u);
 	BOOST_CHECK_EQUAL(order[0], "compute");
 	BOOST_CHECK_EQUAL(order[1], "render");
+	BOOST_CHECK(graph.validationMessages().empty());
 	const std::string json = graph.dumpJson();
 	BOOST_CHECK(json.find("\"name\": \"compute\"") != std::string::npos);
 	BOOST_CHECK(json.find("\"kind\": \"compute\"") != std::string::npos);
@@ -218,6 +219,64 @@ BOOST_AUTO_TEST_CASE(prepass_culled_when_edges_are_off) {
 		graph.compile();
 		BOOST_CHECK_EQUAL(graph.live(0), edgesEnabled);
 	}
+}
+
+BOOST_AUTO_TEST_CASE(validation_reports_live_read_with_no_writer) {
+	FrameGraph graph;
+	graph.beginFrame();
+	const FrameTextureHandle texture = graph.createTexture(colorTarget("orphan read"));
+	graph.addPass("reader").read(texture).sideEffect().execute([](auto&) {});
+	graph.compile();
+	bool found = false;
+	for (const std::string& message : graph.validationMessages())
+		found = found || message.find("no earlier writer") != std::string::npos;
+	BOOST_CHECK(found);
+}
+
+BOOST_AUTO_TEST_CASE(validation_reports_unread_unpreserved_write) {
+	FrameGraph graph;
+	graph.beginFrame();
+	const FrameTextureHandle texture = graph.createTexture(colorTarget("unused output"));
+	const FrameBufferHandle buffer = graph.createBuffer({64, wgpu::BufferUsage::Storage, "unused buffer"});
+	graph.addPass("writer").write(texture).write(buffer).sideEffect().execute([](auto&) {});
+	graph.compile();
+	bool textureFound = false;
+	bool bufferFound = false;
+	for (const std::string& message : graph.validationMessages()) {
+		textureFound = textureFound || message.find("'unused output' is written but never read") != std::string::npos;
+		bufferFound = bufferFound || message.find("'unused buffer' is written but never read") != std::string::npos;
+	}
+	BOOST_CHECK(textureFound);
+	BOOST_CHECK(bufferFound);
+}
+
+BOOST_AUTO_TEST_CASE(validation_reports_imported_resources_without_edges) {
+	FrameGraph graph;
+	graph.beginFrame();
+	(void)graph.importTexture({}, {}, "orphan import");
+	(void)graph.importBuffer({}, "orphan buffer");
+	graph.compile();
+	bool textureFound = false;
+	bool bufferFound = false;
+	for (const std::string& message : graph.validationMessages()) {
+		textureFound = textureFound || message.find("imported texture 'orphan import'") != std::string::npos;
+		bufferFound = bufferFound || message.find("imported buffer 'orphan buffer'") != std::string::npos;
+	}
+	BOOST_CHECK(textureFound);
+	BOOST_CHECK(bufferFound);
+}
+
+BOOST_AUTO_TEST_CASE(dump_json_includes_cull_reasons) {
+	FrameGraph graph;
+	graph.beginFrame();
+	const FrameTextureHandle imported = graph.importTexture({}, {}, "final2");
+	const FrameTextureHandle unused = graph.createTexture(colorTarget("dead target"));
+	graph.addPass("live").write(imported).execute([](auto&) {});
+	graph.addPass("dead").write(unused).execute([](auto&) {});
+	graph.compile();
+	const std::string json = graph.dumpJson();
+	BOOST_CHECK(json.find("\"cullReason\": \"live\"") != std::string::npos);
+	BOOST_CHECK(json.find("\"cullReason\": \"no live consumers\"") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

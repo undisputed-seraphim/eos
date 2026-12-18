@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <string>
 #include <string_view>
@@ -98,7 +99,7 @@ int main(int argc, char** argv) {
 		eos::log::setGlobalLevel(eos::log::Level::Warn);
 	}
 
-	eos::samples::HeadlessHarness harness("eos-bench", options.width, options.height);
+	eos::samples::HeadlessHarness harness("eos-bench", options.width, options.height, true);
 	if (auto result = harness.initialize(); !result) {
 		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
@@ -161,37 +162,59 @@ int main(int argc, char** argv) {
 	};
 
 	const uint32_t totalFrames = options.warmup + options.frames;
-	uint32_t framesInFlight = 0;
-	const auto waitForFlightSlot = [&]() {
-		while (framesInFlight >= 2) {
+	const auto startTime = std::chrono::steady_clock::now();
+	const auto nowMs = [&]() {
+		return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - startTime).count();
+	};
+	std::deque<wgpu::Future> pending;
+	const auto waitOldest = [&]() -> bool {
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+		while (!pending.empty()) {
+			wgpu::FutureWaitInfo info{pending.front(), false};
+			const wgpu::WaitStatus status = harness.context().instance().WaitAny(1, &info, 100'000'000ull);
+			if (status == wgpu::WaitStatus::Success) {
+				if (!info.completed)
+					return false;
+				pending.pop_front();
+				drainGpu();
+				return true;
+			}
+			if (status == wgpu::WaitStatus::Error)
+				return false;
 			pump();
-			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			if (std::chrono::steady_clock::now() >= deadline)
+				return false;
 		}
+		return true;
 	};
 	for (uint32_t frame = 0; frame < totalFrames; ++frame) {
-		waitForFlightSlot();
+		while (pending.size() >= 2) {
+			if (!waitOldest()) {
+				std::fprintf(stderr, "timed out waiting for submitted GPU work\n");
+				return 1;
+			}
+		}
 		if (auto result = scene->update(static_cast<double>(frame) / 60.0); !result) {
 			std::fprintf(stderr, "bench scene update failed: %s\n", result.error().message.c_str());
 			return 1;
 		}
-		const auto submitStart = std::chrono::steady_clock::now();
+		const double submitStartMs = nowMs();
 		if (auto result = harness.render(*scene->scene, scene->view); !result) {
 			std::fprintf(stderr, "%s\n", result.error().message.c_str());
 			return 1;
 		}
-		++framesInFlight;
-		harness.context().queue().OnSubmittedWorkDone(
-			eos::gpu::callbackMode(),
-			[&accumulator, &framesInFlight, submitStart, frame, warmup = options.warmup](
+		const uint32_t renderedFrame = frame;
+		wgpu::Future future = harness.context().queue().OnSubmittedWorkDone(
+			wgpu::CallbackMode::WaitAnyOnly,
+			[&accumulator, &startTime, renderedFrame, submitStartMs](
 				wgpu::QueueWorkDoneStatus status, wgpu::StringView) {
-				--framesInFlight;
 				if (status != wgpu::QueueWorkDoneStatus::Success)
 					return;
-				const double milliseconds =
-					std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submitStart).count();
-				if (frame >= warmup)
-					accumulator.recordFrameTime(milliseconds);
+				const double completionMs =
+					std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - startTime).count();
+				accumulator.recordFrameCompletion(renderedFrame, completionMs, completionMs - submitStartMs);
 			});
+		pending.push_back(future);
 		pump();
 		if (frame >= options.warmup)
 			accumulator.recordFrame(frame, renderer.timings());
@@ -201,9 +224,9 @@ int main(int argc, char** argv) {
 		}
 	}
 	const auto drainDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-	while (framesInFlight != 0 && std::chrono::steady_clock::now() < drainDeadline) {
-		pump();
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	while (!pending.empty() && std::chrono::steady_clock::now() < drainDeadline) {
+		if (!waitOldest())
+			break;
 	}
 	// Let the last timestamp readbacks complete after measurement without
 	// blocking the measured loop.

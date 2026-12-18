@@ -13,7 +13,6 @@ void ShadowPass::addToFrameGraph(FrameGraph& graph, ShadowPassInputs inputs) {
 		single.cascade = cascade;
 		graph.addPass("shadow " + std::to_string(cascade))
 			.write(inputs.csm)
-			.sideEffect()
 			.execute([single = std::move(single)](PassContext& context) { ShadowPass{}.record(single, context); });
 	}
 }
@@ -94,22 +93,18 @@ void ShadowPass::record(const ShadowPassInputs& inputs, PassContext& context) {
 
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
 	DrawStateFilter filter(pass);
-	if (inputs.stats != nullptr)
-		++inputs.stats->wgpuCalls;
+	++filter.wgpuCalls;
 	pass.SetBindGroup(0, inputs.shadowCastingBindGroup);
 	pass.SetBindGroup(1, inputs.passParamsBindGroup, 1, &inputs.passParamsOffsets[4 + cascade]);
 	pass.SetBindGroup(3, inputs.objectBindGroup);
-	if (inputs.stats != nullptr) {
-		inputs.stats->wgpuCalls += 3;
-		inputs.stats->bindGroups += 3;
-	}
+	filter.wgpuCalls += 3;
+	filter.bindGroups += 3;
 	if (inputs.drawRecorder != nullptr)
 		inputs.drawRecorder->drawBatches(inputs.batches, eos::material::PassKind::Shadow, filter);
 	pass.End();
-	if (inputs.stats != nullptr) {
-		++inputs.stats->wgpuCalls;
+	++filter.wgpuCalls;
+	if (inputs.stats != nullptr)
 		filter.commit(*inputs.stats);
-	}
 }
 
 void PrepassPass::record(const PrepassPassInputs& inputs, PassContext& context) {
@@ -141,24 +136,19 @@ void PrepassPass::record(const PrepassPassInputs& inputs, PassContext& context) 
 
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
 	DrawStateFilter filter(pass);
-	if (inputs.stats != nullptr) {
-		++inputs.stats->passes;
-		++inputs.stats->wgpuCalls;
-	}
+	++filter.passes;
+	++filter.wgpuCalls;
 	pass.SetBindGroup(0, inputs.viewBindGroup);
 	pass.SetBindGroup(1, inputs.passParamsBindGroup, 1, &inputs.passParamsOffsets[0]);
 	pass.SetBindGroup(3, inputs.objectBindGroup);
-	if (inputs.stats != nullptr) {
-		inputs.stats->wgpuCalls += 3;
-		inputs.stats->bindGroups += 3;
-	}
+	filter.wgpuCalls += 3;
+	filter.bindGroups += 3;
 	if (inputs.drawRecorder != nullptr)
 		inputs.drawRecorder->drawBatches(inputs.batches, eos::material::PassKind::Prepass, filter);
 	pass.End();
-	if (inputs.stats != nullptr) {
-		++inputs.stats->wgpuCalls;
+	++filter.wgpuCalls;
+	if (inputs.stats != nullptr)
 		filter.commit(*inputs.stats);
-	}
 }
 
 void ForwardPass::record(const ForwardPassInputs& inputs, PassContext& context) {
@@ -193,27 +183,22 @@ void ForwardPass::record(const ForwardPassInputs& inputs, PassContext& context) 
 
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
 	DrawStateFilter filter(pass);
-	if (inputs.stats != nullptr) {
-		++inputs.stats->passes;
-		++inputs.stats->wgpuCalls;
-	}
+	++filter.passes;
+	++filter.wgpuCalls;
 	pass.SetBindGroup(0, inputs.viewBindGroup);
 	pass.SetBindGroup(1, inputs.passParamsBindGroup, 1, &inputs.passParamsOffsets[1]);
 	pass.SetBindGroup(3, inputs.objectBindGroup);
-	if (inputs.stats != nullptr) {
-		inputs.stats->wgpuCalls += 3;
-		inputs.stats->bindGroups += 3;
-	}
+	filter.wgpuCalls += 3;
+	filter.bindGroups += 3;
 	for (const ForwardDraw& draw : inputs.forwardDraws) {
 		const std::span<const Batch> batch(&draw.batch, 1);
 		if (inputs.drawRecorder != nullptr)
 			inputs.drawRecorder->drawBatches(batch, draw.kind, filter);
 	}
 	pass.End();
-	if (inputs.stats != nullptr) {
-		++inputs.stats->wgpuCalls;
+	++filter.wgpuCalls;
+	if (inputs.stats != nullptr)
 		filter.commit(*inputs.stats);
-	}
 }
 
 void EdgeMaskPass::record(const EdgeMaskPassInputs& inputs, PassContext& context) {
@@ -229,7 +214,8 @@ void EdgeMaskPass::record(const EdgeMaskPassInputs& inputs, PassContext& context
 	descriptor.colorAttachmentCount = 1;
 	descriptor.colorAttachments = &colorAttachment;
 
-	if (!inputs.pipeline || !inputs.bindGroup) {
+	const wgpu::BindGroup bindGroup = inputs.resolveBindGroup ? inputs.resolveBindGroup(context) : wgpu::BindGroup{};
+	if (!inputs.pipeline || !bindGroup) {
 		if (inputs.stats != nullptr)
 			++inputs.stats->passes;
 		return;
@@ -238,18 +224,18 @@ void EdgeMaskPass::record(const EdgeMaskPassInputs& inputs, PassContext& context
 	if (timestamp.querySet)
 		descriptor.timestampWrites = &timestamp;
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
+	DrawStateFilter filter(pass);
+	filter.passes = 1;
+	filter.draws = 1;
+	filter.bindGroups = 1;
+	filter.pipelineBinds = 1;
+	filter.wgpuCalls = 5;
 	pass.SetPipeline(inputs.pipeline);
-	pass.SetBindGroup(0, inputs.bindGroup);
+	pass.SetBindGroup(0, bindGroup);
 	pass.Draw(3);
 	pass.End();
-
-	if (inputs.stats != nullptr) {
-		++inputs.stats->passes;
-		++inputs.stats->draws;
-		inputs.stats->bindGroups += 1;
-		++inputs.stats->pipelineBinds;
-		inputs.stats->wgpuCalls += 5;
-	}
+	if (inputs.stats != nullptr)
+		filter.commit(*inputs.stats);
 }
 
 void EdgePass::record(const EdgePassInputs& inputs, PassContext& context) {
@@ -264,7 +250,8 @@ void EdgePass::record(const EdgePassInputs& inputs, PassContext& context) {
 	descriptor.colorAttachmentCount = 1;
 	descriptor.colorAttachments = &colorAttachment;
 
-	if (!inputs.pipeline || !inputs.bindGroup) {
+	const wgpu::BindGroup bindGroup = inputs.resolveBindGroup ? inputs.resolveBindGroup(context) : wgpu::BindGroup{};
+	if (!inputs.pipeline || !bindGroup) {
 		if (inputs.stats != nullptr)
 			++inputs.stats->passes;
 		return;
@@ -273,18 +260,18 @@ void EdgePass::record(const EdgePassInputs& inputs, PassContext& context) {
 	if (timestamp.querySet)
 		descriptor.timestampWrites = &timestamp;
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
+	DrawStateFilter filter(pass);
+	filter.passes = 1;
+	filter.draws = 1;
+	filter.bindGroups = 1;
+	filter.pipelineBinds = 1;
+	filter.wgpuCalls = 5;
 	pass.SetPipeline(inputs.pipeline);
-	pass.SetBindGroup(0, inputs.bindGroup);
+	pass.SetBindGroup(0, bindGroup);
 	pass.Draw(3);
 	pass.End();
-
-	if (inputs.stats != nullptr) {
-		++inputs.stats->passes;
-		++inputs.stats->draws;
-		inputs.stats->bindGroups += 1;
-		++inputs.stats->pipelineBinds;
-		inputs.stats->wgpuCalls += 5;
-	}
+	if (inputs.stats != nullptr)
+		filter.commit(*inputs.stats);
 }
 
 void BloomDownPass::record(const BloomDownPassInputs& inputs, PassContext& context) {
@@ -300,7 +287,8 @@ void BloomDownPass::record(const BloomDownPassInputs& inputs, PassContext& conte
 	descriptor.colorAttachmentCount = 1;
 	descriptor.colorAttachments = &colorAttachment;
 
-	if (!inputs.pipeline || !inputs.bindGroup) {
+	const wgpu::BindGroup bindGroup = inputs.resolveBindGroup ? inputs.resolveBindGroup(context) : wgpu::BindGroup{};
+	if (!inputs.pipeline || !bindGroup) {
 		if (inputs.stats != nullptr)
 			++inputs.stats->passes;
 		return;
@@ -309,18 +297,18 @@ void BloomDownPass::record(const BloomDownPassInputs& inputs, PassContext& conte
 	if (timestamp.querySet)
 		descriptor.timestampWrites = &timestamp;
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
+	DrawStateFilter filter(pass);
+	filter.passes = 1;
+	filter.draws = 1;
+	filter.bindGroups = 1;
+	filter.pipelineBinds = 1;
+	filter.wgpuCalls = 5;
 	pass.SetPipeline(inputs.pipeline);
-	pass.SetBindGroup(0, inputs.bindGroup);
+	pass.SetBindGroup(0, bindGroup);
 	pass.Draw(3);
 	pass.End();
-
-	if (inputs.stats != nullptr) {
-		++inputs.stats->passes;
-		++inputs.stats->draws;
-		inputs.stats->bindGroups += 1;
-		++inputs.stats->pipelineBinds;
-		inputs.stats->wgpuCalls += 5;
-	}
+	if (inputs.stats != nullptr)
+		filter.commit(*inputs.stats);
 }
 
 void BloomUpPass::record(const BloomUpPassInputs& inputs, PassContext& context) {
@@ -335,7 +323,8 @@ void BloomUpPass::record(const BloomUpPassInputs& inputs, PassContext& context) 
 	descriptor.colorAttachmentCount = 1;
 	descriptor.colorAttachments = &colorAttachment;
 
-	if (!inputs.pipeline || !inputs.bindGroup) {
+	const wgpu::BindGroup bindGroup = inputs.resolveBindGroup ? inputs.resolveBindGroup(context) : wgpu::BindGroup{};
+	if (!inputs.pipeline || !bindGroup) {
 		if (inputs.stats != nullptr)
 			++inputs.stats->passes;
 		return;
@@ -344,18 +333,18 @@ void BloomUpPass::record(const BloomUpPassInputs& inputs, PassContext& context) 
 	if (timestamp.querySet)
 		descriptor.timestampWrites = &timestamp;
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
+	DrawStateFilter filter(pass);
+	filter.passes = 1;
+	filter.draws = 1;
+	filter.bindGroups = 1;
+	filter.pipelineBinds = 1;
+	filter.wgpuCalls = 5;
 	pass.SetPipeline(inputs.pipeline);
-	pass.SetBindGroup(0, inputs.bindGroup);
+	pass.SetBindGroup(0, bindGroup);
 	pass.Draw(3);
 	pass.End();
-
-	if (inputs.stats != nullptr) {
-		++inputs.stats->passes;
-		++inputs.stats->draws;
-		inputs.stats->bindGroups += 1;
-		++inputs.stats->pipelineBinds;
-		inputs.stats->wgpuCalls += 5;
-	}
+	if (inputs.stats != nullptr)
+		filter.commit(*inputs.stats);
 }
 
 void OutputPass::record(const OutputPassInputs& inputs, PassContext& context) {
@@ -374,20 +363,29 @@ void OutputPass::record(const OutputPassInputs& inputs, PassContext& context) {
 	if (timestamp.querySet)
 		descriptor.timestampWrites = &timestamp;
 
+	const wgpu::BindGroup hdrBindGroup =
+		inputs.resolveHdrBindGroup ? inputs.resolveHdrBindGroup(context) : wgpu::BindGroup{};
+	const wgpu::BindGroup paramsBindGroup =
+		inputs.resolveOutputParamsBindGroup ? inputs.resolveOutputParamsBindGroup(context) : wgpu::BindGroup{};
+	if (!hdrBindGroup || !paramsBindGroup) {
+		if (inputs.stats != nullptr)
+			++inputs.stats->passes;
+		return;
+	}
 	wgpu::RenderPassEncoder pass = context.encoder.BeginRenderPass(&descriptor);
+	DrawStateFilter filter(pass);
+	filter.passes = 1;
+	filter.draws = 1;
+	filter.bindGroups = 2;
+	filter.pipelineBinds = 1;
+	filter.wgpuCalls = 6;
 	pass.SetPipeline(inputs.pipeline);
-	pass.SetBindGroup(0, inputs.hdrBindGroup);
-	pass.SetBindGroup(1, inputs.outputParamsBindGroup);
+	pass.SetBindGroup(0, hdrBindGroup);
+	pass.SetBindGroup(1, paramsBindGroup);
 	pass.Draw(3);
 	pass.End();
-
-	if (inputs.stats != nullptr) {
-		++inputs.stats->passes;
-		++inputs.stats->draws;
-		inputs.stats->bindGroups += 2;
-		++inputs.stats->pipelineBinds;
-		inputs.stats->wgpuCalls += 6;
-	}
+	if (inputs.stats != nullptr)
+		filter.commit(*inputs.stats);
 }
 
 } // namespace eos::render

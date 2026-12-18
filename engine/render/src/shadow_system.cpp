@@ -10,43 +10,6 @@
 
 namespace eos::render {
 
-ViewParams packViewParams(
-	const world::Camera& camera,
-	const world::DirectionalLight& light,
-	float ambientFraction,
-	const ShadowCascades& cascades,
-	uint32_t width,
-	uint32_t height) {
-	const eos::math::Vec3f lightDirection = eos::math::normalize(light.direction);
-	const float aspect = height != 0 ? static_cast<float>(width) / static_cast<float>(height) : 1.0f;
-
-	ViewParams viewParams{};
-	viewParams.viewProj = camera.projection(aspect) * camera.view();
-	viewParams.view = camera.view();
-	viewParams.lightDirIntensity = {lightDirection, light.illuminance};
-	viewParams.lightColor = {light.color, 1.0f};
-	viewParams.cameraPosExposure = {camera.position, camera.exposure()};
-	viewParams.ambient = {light.color * (light.illuminance * ambientFraction), 0.0f};
-
-	const uint32_t active = std::clamp(cascades.count, 1u, kShadowCascadeCount);
-	for (uint32_t index = 0; index < kShadowCascadeCount; ++index) {
-		// Unused cascades repeat the last active entry so the shader's
-		// cascadeSplits.w far-distance check stays valid for count < 4.
-		const uint32_t source = std::min(index, active - 1);
-		viewParams.shadowMatrices[index] = cascades.cascades[source].lightViewProjection;
-		viewParams.cascadeSplits[index] = cascades.cascades[source].splitDistance;
-		viewParams.cascadeTexelSize[index] = cascades.cascades[source].texelWorldSize;
-		viewParams.cascadeDepthScale[index] = cascades.cascades[source].depthScale;
-	}
-	viewParams.shadowParams = {
-		kShadowDepthBiasTexels,
-		kShadowNormalOffsetTexels,
-		static_cast<float>(cascades.count),
-		1.0f / static_cast<float>(cascades.mapSize),
-	};
-	return viewParams;
-}
-
 Result<void> ShadowSystem::initialize(wgpu::Device device, wgpu::BindGroupLayout viewLayout, wgpu::Buffer viewBuffer) {
 	device_ = std::move(device);
 	wgpu::TextureDescriptor descriptor{};
@@ -166,27 +129,31 @@ void ShadowSystem::collectCasters(std::span<const DrawListEntry> entries, bool s
 	}
 }
 
-Result<void> ShadowSystem::update(
+ShadowCascades ShadowSystem::fitCascades(
+	const eos::world::Camera& camera,
+	const eos::world::DirectionalLight& light,
+	float aspect,
+	bool shadows) {
+	if (!shadows)
+		casterBounds_.clear();
+	cascades_ = computeShadowCascades(camera, light, aspect, kShadowCascadeCount, kShadowMapSize, casterBounds_);
+	return cascades_;
+}
+
+Result<void> ShadowSystem::uploadCascadeParams(
 	eos::gpu::UploadRing& upload,
-	wgpu::Buffer viewBuffer,
 	wgpu::Buffer passParamsBuffer,
 	std::span<const uint32_t> passParamsOffsets,
 	const eos::world::Camera& camera,
-	const eos::world::DirectionalLight& light,
-	float ambientFraction,
 	float aspect,
 	uint32_t width,
 	uint32_t height,
-	bool shadows) {
-	cascades_ = computeShadowCascades(camera, light, aspect, kShadowCascadeCount, kShadowMapSize, casterBounds_);
-	ViewParams viewParams = packViewParams(camera, light, ambientFraction, cascades_, width, height);
-	if (!shadows)
-		viewParams.shadowParams.z = 0.0f;
-	if (auto result = upload.write(viewBuffer, 0, &viewParams, sizeof(viewParams)); !result)
-		return result;
-
+	const ShadowCascades& cascades) {
 	const float proj11 = camera.projection(aspect)(1, 1);
-	const auto writePassParams = [&](uint32_t slot, const eos::math::Mat4f& viewProj, uint32_t cascade) {
+	const auto writePassParams =
+		[&](uint32_t slot, const eos::math::Mat4f& viewProj, uint32_t cascade) -> Result<void> {
+		if (slot >= passParamsOffsets.size())
+			return makeError("shadow cascade pass parameter slots are incomplete", "eos.render");
 		PassParams params{};
 		params.passViewProj = viewProj;
 		params.viewport = {
@@ -198,16 +165,8 @@ Result<void> ShadowSystem::update(
 		params.cascadeIndex = cascade;
 		return upload.write(passParamsBuffer, passParamsOffsets[slot], &params, sizeof(params));
 	};
-	for (uint32_t slot = 0; slot < 4; ++slot) {
-		if (slot >= passParamsOffsets.size())
-			return makeError("shadow pass parameter slots are incomplete", "eos.render");
-		if (auto result = writePassParams(slot, viewParams.viewProj, 0); !result)
-			return result;
-	}
 	for (uint32_t index = 0; index < kShadowCascadeCount; ++index) {
-		if (4 + index >= passParamsOffsets.size())
-			return makeError("shadow cascade pass parameter slots are incomplete", "eos.render");
-		if (auto result = writePassParams(4 + index, cascades_.cascades[index].lightViewProjection, index); !result)
+		if (auto result = writePassParams(4 + index, cascades.cascades[index].lightViewProjection, index); !result)
 			return result;
 	}
 	return {};

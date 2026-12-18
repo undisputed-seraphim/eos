@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <numeric>
 #include <utility>
 
 #include "eos/gpu/callback.h"
@@ -115,6 +116,14 @@ void TimestampRing::completeFrame(uint32_t slot, uint64_t frame, std::span<const
 		else
 			timing.passes.push_back({name, milliseconds});
 	}
+	uint64_t resolution = 0;
+	for (size_t index = 1; index < static_cast<size_t>(entry.passCount) * 2; ++index) {
+		const uint64_t first = timestamps[0];
+		const uint64_t delta = timestamps[index] > first ? timestamps[index] - first : first - timestamps[index];
+		if (delta != 0)
+			resolution = resolution == 0 ? delta : std::gcd(resolution, delta);
+	}
+	timing.timestampResolutionNs = resolution;
 	// Whole-frame span from the first pass begin to the last pass end.
 	const uint64_t frameBegin = timestamps[0];
 	const uint64_t frameEnd = timestamps[static_cast<size_t>(entry.passCount) * 2 - 1];
@@ -126,6 +135,10 @@ void TimestampRing::completeFrame(uint32_t slot, uint64_t frame, std::span<const
 		});
 	if (insertAt == completed_.end() || insertAt->frame != frame)
 		completed_.insert(insertAt, std::move(timing));
+	if (completed_.size() > kMaxCompletedFrames) {
+		completed_.erase(completed_.begin());
+		++droppedFrames_;
+	}
 	entry.inUse = false;
 	entry.frame = 0;
 	entry.passCount = 0;

@@ -1407,8 +1407,6 @@ Result<bool> Renderer::resolveDrawItem(
 	entry.item = item;
 	entry.transparent = transparent(*material);
 	entry.depthWrite = material->renderState.depthWrite;
-	entry.staticItem = (mesh->featureMask & (eos::material::featureBit(eos::material::Feature::Skinning) |
-											 eos::material::featureBit(eos::material::Feature::Morph))) == 0;
 
 	const auto fillState = [&](eos::material::PassKind kind, bool transparentPass, uint32_t passMask, PipelineRef ref) {
 		DrawPassState& state = entry.pass(kind);
@@ -1519,10 +1517,14 @@ void Renderer::eraseOwnerPipelines(PipelineOwner owner) {
 
 Result<void> Renderer::prepareScene(world::Scene& scene, wgpu::TextureFormat format, bool failFast) {
 	preparedFormat_ = format;
-	const auto extracted = drawList_.extract(scene);
-	if (!extracted)
-		return makeError(extracted.error().message, extracted.error().code);
-	for (const world::SkeletonUpdate& update : drawList_.skeletonUpdates()) {
+	if (applicationFrameCaching_ && sceneSnapshotValid_ && sceneSnapshotFrame_ == applicationFrame_ &&
+		sceneSnapshotScene_ == &scene && sceneSnapshotFormat_ == format) {
+		stats_.preparedItems = static_cast<uint32_t>(drawList_.entries().size());
+		stats_.preparedRequirements = static_cast<uint32_t>(preparedRequirements_.size());
+		return {};
+	}
+	(void)sceneExtractor_.extract(scene);
+	for (const world::SkeletonUpdate& update : sceneExtractor_.skeletonUpdates()) {
 		if (auto result = setSkinPalette(update.skin, update.palette); !result)
 			return makeError(result.error().message, result.error().code);
 	}
@@ -1545,12 +1547,18 @@ Result<void> Renderer::prepareScene(world::Scene& scene, wgpu::TextureFormat for
 		return (mesh->featureMask & (eos::material::featureBit(eos::material::Feature::Skinning) |
 									 eos::material::featureBit(eos::material::Feature::Morph))) == 0;
 	};
-	if (auto result = drawList_.resolve(resolver, failFast); !result)
+	if (auto result = drawList_.resolve(sceneExtractor_.items(), sceneExtractor_.camera(), &scene, resolver, failFast);
+		!result) {
 		return result;
+	}
 	if (auto result = reportPipelineBudgets(); !result)
 		return result;
 	stats_.preparedItems = static_cast<uint32_t>(drawList_.entries().size());
 	stats_.preparedRequirements = static_cast<uint32_t>(preparedRequirements_.size());
+	sceneSnapshotFrame_ = applicationFrame_;
+	sceneSnapshotScene_ = &scene;
+	sceneSnapshotFormat_ = format;
+	sceneSnapshotValid_ = true;
 	return {};
 }
 
@@ -1693,6 +1701,10 @@ void Renderer::shutdown() {
 	debugInstanceEdgeGroups_ = 0;
 	stats_.reset();
 	timestamps_.release();
+	sceneExtractor_ = SceneExtractor{};
+	sceneSnapshotValid_ = false;
+	sceneSnapshotScene_ = nullptr;
+	applicationFrameCaching_ = false;
 	upload_ = {};
 	queue_ = nullptr;
 	device_ = nullptr;

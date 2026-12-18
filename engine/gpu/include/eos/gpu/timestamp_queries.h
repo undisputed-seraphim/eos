@@ -22,6 +22,9 @@ struct PassTiming {
 struct FrameTiming {
 	uint64_t frame = 0;
 	std::vector<PassTiming> passes;
+	// Greatest common divisor of observed raw timestamp deltas, in nanoseconds.
+	// 0 means the frame had no usable timestamp delta.
+	uint64_t timestampResolutionNs = 0;
 };
 
 // Pure state machine for a frame-late timestamp readback ring. The WebGPU
@@ -31,6 +34,7 @@ class TimestampRing {
 public:
 	static constexpr uint32_t kSlotCount = 3;
 	static constexpr uint32_t kDefaultMaxPasses = 64;
+	static constexpr uint32_t kMaxCompletedFrames = 256;
 	static constexpr uint32_t kInvalidSlot = UINT32_MAX;
 
 	void configure(uint32_t maxPasses, bool enabled) noexcept;

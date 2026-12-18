@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <span>
 #include <vector>
 
@@ -12,7 +13,7 @@
 #include "eos/material/package.h"
 #include "eos/render/material_registry.h"
 #include "eos/render/render_item.h"
-#include "eos/render/scene_extractor.h"
+#include "eos/world/camera.h"
 
 namespace eos::render {
 
@@ -111,16 +112,30 @@ struct DrawListStats {
 	uint32_t forwardDraws = 0;
 };
 
-// Per-view draw-list builder: extract, (future) cull, resolve once, sort and
-// batch. Static non-deforming renderables own a persistent segment of the
-// instance-index map; dynamic items occupy the per-frame segment after it.
+// Per-view draw-list builder: resolve once, cull, sort and batch. Static
+// non-deforming renderables own a persistent segment of the instance-index map,
+// keyed per scene snapshot and assigned from the pre-cull static set, so
+// visibility/sort changes do not renumber it. Culled static items leave gaps in
+// that segment; dynamic items occupy the per-frame segment after it.
 class DrawListBuilder {
 public:
-	[[nodiscard]] Result<std::span<const RenderItem>> extract(eos::world::Scene& scene);
-	[[nodiscard]] Result<void> resolve(const DrawListResolver& resolver, bool failFast = true);
+	// Resolve a scene snapshot once: bounds/depth/feature masks/pipelines are
+	// cached in the entries. sceneKey selects the persistent static-segment
+	// state, so alternating scenes or views keep independent stable ranges.
+	[[nodiscard]] Result<void> resolve(
+		std::span<const RenderItem> items,
+		const eos::world::Camera& camera,
+		const void* sceneKey,
+		const DrawListResolver& resolver,
+		bool failFast = true);
 	void sort();
 	void batch();
-	[[nodiscard]] Result<void> build(eos::world::Scene& scene, const DrawListResolver& resolver, bool failFast = true);
+	[[nodiscard]] Result<void> build(
+		std::span<const RenderItem> items,
+		const eos::world::Camera& camera,
+		const void* sceneKey,
+		const DrawListResolver& resolver,
+		bool failFast = true);
 
 	void clear() noexcept;
 
@@ -133,12 +148,6 @@ public:
 	[[nodiscard]] uint32_t staticInstanceCount() const noexcept { return staticCount_; }
 	[[nodiscard]] uint32_t dynamicInstanceStart() const noexcept { return staticCount_; }
 	[[nodiscard]] uint32_t instanceCount() const noexcept { return instanceCount_; }
-
-	[[nodiscard]] const eos::world::Camera& camera() const noexcept { return sceneExtractor_.camera(); }
-	[[nodiscard]] const eos::world::LightManager& lights() const noexcept { return sceneExtractor_.lights(); }
-	[[nodiscard]] std::span<const eos::world::SkeletonUpdate> skeletonUpdates() const noexcept {
-		return sceneExtractor_.skeletonUpdates();
-	}
 
 private:
 	struct Sortable {
@@ -154,17 +163,22 @@ private:
 		uint32_t stencil = UINT32_MAX;
 		uint32_t objectId = 0;
 	};
+	struct StaticSegment {
+		std::vector<StaticKey> keys;
+		FlatMap<uint32_t, uint32_t> indexByObjectId;
+	};
 
-	void updateStaticSlots();
+	void updateStaticSlots(uintptr_t sceneKey);
 
-	SceneExtractor sceneExtractor_;
 	std::vector<DrawListEntry> entries_;
 	std::vector<uint32_t> sortedIndices_;
 	std::vector<Sortable> opaque_;
 	std::vector<Sortable> transparent_;
-	std::vector<StaticKey> staticKeys_;
+	std::map<uintptr_t, StaticSegment> staticSegments_;
 	std::vector<StaticKey> activeStaticKeys_;
-	FlatMap<uint32_t, uint32_t> staticIndexByObjectId_;
+	std::vector<uint32_t> indexScratch_;
+	std::vector<uint32_t> sortedScratch_;
+	std::vector<Batch> batchScratch_;
 	std::vector<Batch> prepassBatches_;
 	std::vector<Batch> shadowBatches_;
 	std::vector<ForwardDraw> forwardDraws_;

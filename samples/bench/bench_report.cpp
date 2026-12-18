@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <iomanip>
+#include <numeric>
 #include <sstream>
 
 namespace eos::bench {
@@ -109,14 +110,28 @@ void BenchAccumulator::recordGpu(const eos::gpu::FrameTiming& timing) {
 		return;
 	report_.timestampsObserved = true;
 	++observedGpuFrames_;
+	if (timing.timestampResolutionNs != 0) {
+		report_.timestampResolutionNs = report_.timestampResolutionNs == 0
+											? timing.timestampResolutionNs
+											: std::gcd(report_.timestampResolutionNs, timing.timestampResolutionNs);
+	}
 	for (const eos::gpu::PassTiming& pass : timing.passes)
 		gpuSamples_[pass.name].push_back(pass.milliseconds);
 }
 
-void BenchAccumulator::recordFrameTime(double milliseconds) {
-	if (!std::isfinite(milliseconds) || milliseconds < 0.0)
+void BenchAccumulator::recordFrameCompletion(uint32_t frameIndex, double completionMs, double latencyMs) {
+	if (!std::isfinite(completionMs) || completionMs < 0.0)
 		return;
-	frameTimeSamples_.push_back(milliseconds);
+	if (havePreviousCompletion_ && completionMs >= previousCompletionMs_) {
+		if (frameIndex >= report_.warmupFrames && frameIndex < report_.warmupFrames + report_.measuredFrames)
+			throughputSamples_.push_back(completionMs - previousCompletionMs_);
+	}
+	previousCompletionMs_ = completionMs;
+	havePreviousCompletion_ = true;
+	if (std::isfinite(latencyMs) && latencyMs >= 0.0 && frameIndex >= report_.warmupFrames &&
+		frameIndex < report_.warmupFrames + report_.measuredFrames) {
+		latencySamples_.push_back(latencyMs);
+	}
 }
 
 void BenchAccumulator::setStats(const eos::gpu::FrameStats& stats) { report_.stats = stats; }
@@ -158,8 +173,10 @@ std::string BenchAccumulator::toJson() const {
 	}
 	if (!renderSamples_.empty())
 		finalReport.renderMs = summarize(renderSamples_);
-	if (!frameTimeSamples_.empty())
-		finalReport.frameTimeMs = summarize(frameTimeSamples_);
+	if (!throughputSamples_.empty())
+		finalReport.frameTimeMs = summarize(throughputSamples_);
+	if (!latencySamples_.empty())
+		finalReport.latencyMs = summarize(latencySamples_);
 	if (report_.timestampSupported && observedGpuFrames_ < report_.measuredFrames)
 		finalReport.droppedFrames = report_.measuredFrames - observedGpuFrames_;
 	return benchReportJson(finalReport);
@@ -172,7 +189,8 @@ std::string benchReportJson(const BenchReport& report) {
 	writeJsonString(out, report.scene);
 	out << ",\n  \"width\": " << report.width << ",\n  \"height\": " << report.height
 		<< ",\n  \"warmupFrames\": " << report.warmupFrames << ",\n  \"measuredFrames\": " << report.measuredFrames
-		<< ",\n  \"timestampQuery\": " << (report.timestampSupported ? "true" : "false") << ",\n  \"gpuMsPerPass\": ";
+		<< ",\n  \"timestampQuery\": " << (report.timestampSupported ? "true" : "false")
+		<< ",\n  \"timestampResolutionNs\": " << report.timestampResolutionNs << ",\n  \"gpuMsPerPass\": ";
 	if (!report.gpuMsPerPass.has_value()) {
 		out << "null";
 	} else {
@@ -207,6 +225,11 @@ std::string benchReportJson(const BenchReport& report) {
 	out << ",\n  \"frameTimeMs\": ";
 	if (report.frameTimeMs.has_value())
 		writeTiming(out, *report.frameTimeMs, 3);
+	else
+		out << "null";
+	out << ",\n  \"latencyMs\": ";
+	if (report.latencyMs.has_value())
+		writeTiming(out, *report.latencyMs, 3);
 	else
 		out << "null";
 	const eos::gpu::FrameStats& stats = report.stats;

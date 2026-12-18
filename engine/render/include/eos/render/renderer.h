@@ -42,6 +42,7 @@
 #include "eos/render/shadow_system.h"
 #include "eos/render/texture_registry.h"
 #include "eos/render/view.h"
+#include "eos/render/view_data.h"
 #include "eos/world/scene.h"
 
 namespace eos::render {
@@ -309,6 +310,10 @@ public:
 	[[nodiscard]] size_t postBindGroupCacheSize(FullscreenPassId id, uint32_t group) const noexcept {
 		return post_.bindGroupCacheSize(id, group);
 	}
+	[[nodiscard]] uint32_t postBindGroupCacheCapacity(FullscreenPassId id) const noexcept {
+		return post_.bindGroupCacheCapacity(id);
+	}
+	[[nodiscard]] uint64_t frameGraphTextureCreations() const noexcept { return frameGraph_.textureCreations(); }
 	[[nodiscard]] std::string frameGraphJson() const { return frameGraph_.dumpJson(); }
 	[[nodiscard]] std::vector<DefinitionPipelineSummary> pipelineSummaries() const;
 
@@ -430,6 +435,12 @@ private:
 	eos::gpu::FrameStats stats_;
 	eos::gpu::TimestampQueries timestamps_;
 	uint64_t renderFrame_ = 0;
+	uint64_t applicationFrame_ = 0;
+	uint64_t sceneSnapshotFrame_ = 0;
+	const void* sceneSnapshotScene_ = nullptr;
+	wgpu::TextureFormat sceneSnapshotFormat_ = wgpu::TextureFormat::Undefined;
+	bool sceneSnapshotValid_ = false;
+	bool applicationFrameCaching_ = false;
 	uint32_t rendersSincePostFrame_ = 0;
 	RendererTimings timings_;
 	bool timingsEnabled_ = false;
@@ -468,6 +479,7 @@ private:
 	eos::render::FrameGraph frameGraph_;
 	PostStack post_;
 	ShadowSystem shadowSystem_;
+	ViewDataBuilder viewData_{};
 	DrawListBuilder drawList_;
 	std::vector<wgpu::TextureFormat> requestedOutputFormats_;
 
@@ -482,6 +494,7 @@ private:
 	CharacterRegistry characters_;
 	EdgeGroupRegistry edgeGroups_;
 	TextureRegistry textureRegistry_;
+	SceneExtractor sceneExtractor_;
 	std::vector<PreparedRequirement> preparedRequirements_;
 	FlatSet<uint64_t> reportedInvalidPairs_;
 	FlatSet<uint32_t> reportedStaleRenderables_;

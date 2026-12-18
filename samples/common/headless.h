@@ -35,7 +35,11 @@ struct HeadlessStatsExpectation {
 // construction.
 class HeadlessHarness {
 public:
-	HeadlessHarness(std::string_view appName, uint32_t width, uint32_t height);
+	HeadlessHarness(
+		std::string_view appName,
+		uint32_t width,
+		uint32_t height,
+		bool disableTimestampQuantization = false);
 	~HeadlessHarness();
 	HeadlessHarness(const HeadlessHarness&) = delete;
 	HeadlessHarness& operator=(const HeadlessHarness&) = delete;
@@ -76,6 +80,7 @@ private:
 	wgpu::TextureView targetView_;
 	bool contextInitialized_ = false;
 	bool rendererInitialized_ = false;
+	bool disableTimestampQuantization_ = false;
 	eos::render::Renderer renderer_;
 };
 

@@ -40,6 +40,9 @@ public:
 		// Adapter selection can be constrained to a surface so hybrid/multi-GPU
 		// systems pick a device that can actually present to it.
 		wgpu::Surface compatibleSurface = nullptr;
+		// Native benchmark path: disable Dawn's timestamp quantization (and allow
+		// the unsafe API needed by the toggle) for GPU profiling.
+		bool disableTimestampQuantization = false;
 	};
 
 	Context() = default;
@@ -70,6 +73,7 @@ public:
 	[[nodiscard]] bool failed() const noexcept { return state_ == ContextState::Failed; }
 	[[nodiscard]] const std::optional<Error>& error() const noexcept { return error_; }
 
+	[[nodiscard]] const wgpu::Instance& instance() const noexcept { return instance_; }
 	[[nodiscard]] const wgpu::Adapter& adapter() const noexcept { return adapter_; }
 	[[nodiscard]] const wgpu::Device& device() const noexcept { return device_; }
 	[[nodiscard]] const wgpu::Queue& queue() const noexcept { return queue_; }

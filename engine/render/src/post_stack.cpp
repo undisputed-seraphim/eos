@@ -140,6 +140,7 @@ Result<void> PostStack::initialize(wgpu::Device device, const RendererConfig& co
 		bloomDownConfig.blend = eos::material::BlendMode::Opaque;
 		bloomDownConfig.materialName = std::string(config.bloomDownName);
 		bloomDownConfig.groupCount = 1;
+		bloomDownConfig.maxCachedBindGroupsPerGroup = kBloomMaxLevels * 4;
 		bloomDownConfig.groups[0] =
 			makeGroup({uniformBinding(0, 0, sizeof(BloomParams)), textureBinding(1, 0), samplerBinding(2)});
 		if (auto result = initPostPass(FullscreenPassId::BloomDown, bloomDownJson, std::move(bloomDownConfig));
@@ -154,6 +155,7 @@ Result<void> PostStack::initialize(wgpu::Device device, const RendererConfig& co
 		bloomUpConfig.blend = eos::material::BlendMode::Additive;
 		bloomUpConfig.materialName = std::string(config.bloomUpName);
 		bloomUpConfig.groupCount = 1;
+		bloomUpConfig.maxCachedBindGroupsPerGroup = kBloomMaxLevels * 4;
 		bloomUpConfig.groups[0] =
 			makeGroup({uniformBinding(0, 0, sizeof(BloomParams)), textureBinding(1, 0), samplerBinding(2)});
 		if (auto result = initPostPass(FullscreenPassId::BloomUp, bloomUpJson, std::move(bloomUpConfig)); !result)
@@ -489,8 +491,61 @@ Result<wgpu::BindGroup> PostStack::configuredBindGroup(
 	return *result;
 }
 
-Result<void>
-PostStack::addPasses(FrameGraph& graph, const PostFrameInputs& inputs, const eos::gpu::PipelineCache& pipelines) {
+Result<PostFramePasses> PostStack::addPrepassPasses(
+	FrameGraph& graph,
+	const PostFrameInputs& inputs,
+	const eos::gpu::PipelineCache& pipelines) {
+	PostFramePasses result;
+	const bool edgesActive = edgesConfigured() && inputs.edgeGroups != nullptr && inputs.edgeGroups->anyEnabled();
+	if (!edgesActive)
+		return result;
+	auto edgeMaskPipeline = requirePipeline(FullscreenPassId::EdgeMask, "edge mask", pipelines);
+	if (!edgeMaskPipeline)
+		return makeError(edgeMaskPipeline.error().message, edgeMaskPipeline.error().code);
+
+	TextureDesc descriptor{};
+	descriptor.label = "edge mask";
+	descriptor.format = wgpu::TextureFormat::R32Uint;
+	descriptor.width = inputs.width;
+	descriptor.height = inputs.height;
+	descriptor.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding;
+	result.edgeMask = graph.createTexture(descriptor);
+
+	const auto resolveGroup =
+		[this, stats = inputs.stats](
+			FullscreenPassId id, uint32_t group, const FullscreenPassBindings& bindings) -> wgpu::BindGroup {
+		auto created = configuredBindGroup(id, group, bindings, stats);
+		if (!created) {
+			EOS_LOG_ERROR("eos.render", "{}", created.error().message);
+			return {};
+		}
+		return *created;
+	};
+	EdgeMaskPassInputs maskInputs;
+	maskInputs.depth = inputs.prepassDepth;
+	maskInputs.normal = inputs.prepassNormal;
+	maskInputs.id = inputs.prepassId;
+	maskInputs.target = result.edgeMask;
+	maskInputs.resolveBindGroup = [this, resolveGroup, inputs](PassContext& context) {
+		FullscreenPassBindings bindings;
+		bindings.views[0] = context.view(inputs.prepassDepth);
+		bindings.views[1] = context.view(inputs.prepassNormal);
+		bindings.views[2] = context.view(inputs.prepassId);
+		bindings.buffers[0] = edgeParamsBuffer_;
+		bindings.buffers[1] = edgeGroupBuffer_;
+		return resolveGroup(FullscreenPassId::EdgeMask, 0, bindings);
+	};
+	maskInputs.pipeline = *edgeMaskPipeline;
+	maskInputs.stats = inputs.stats;
+	EdgeMaskPass{}.addToFrameGraph(graph, std::move(maskInputs));
+	return result;
+}
+
+Result<void> PostStack::addPasses(
+	FrameGraph& graph,
+	const PostFrameInputs& inputs,
+	const PostFramePasses& passes,
+	const eos::gpu::PipelineCache& pipelines) {
 	const View& view = *inputs.view;
 	const uint32_t width = inputs.width;
 	const uint32_t height = inputs.height;
@@ -502,16 +557,11 @@ PostStack::addPasses(FrameGraph& graph, const PostFrameInputs& inputs, const eos
 
 	const bool edgesActive = edgesConfigured() && inputs.edgeGroups != nullptr && inputs.edgeGroups->anyEnabled();
 	wgpu::RenderPipeline edgePipeline;
-	wgpu::RenderPipeline edgeMaskPipeline;
 	if (edgesActive) {
 		auto edge = requirePipeline(FullscreenPassId::Edges, "edge", pipelines);
 		if (!edge)
 			return makeError(edge.error().message, edge.error().code);
-		auto mask = requirePipeline(FullscreenPassId::EdgeMask, "edge mask", pipelines);
-		if (!mask)
-			return makeError(mask.error().message, mask.error().code);
 		edgePipeline = *edge;
-		edgeMaskPipeline = *mask;
 	}
 
 	const uint32_t requestedBloomLevels = view.bloom.enabled ? bloomLevelCount(width, height) : 0;
@@ -533,152 +583,75 @@ PostStack::addPasses(FrameGraph& graph, const PostFrameInputs& inputs, const eos
 		bloomUpPipeline = *up;
 	}
 
-	graph.prepareTexture(inputs.hdrResolved);
-	FullscreenPassBindings outputBindings;
-	outputBindings.views[0] = graph.textureView(inputs.hdrResolved);
-	outputBindings.sampler = hdrSampler_;
-	auto hdrGroup = configuredBindGroup(FullscreenPassId::Output, 0, outputBindings, inputs.stats);
-	if (!hdrGroup)
-		return makeError(hdrGroup.error().message, hdrGroup.error().code);
-	FullscreenPassBindings outputParamBindings;
-	outputParamBindings.buffers[0] = outputBuffer_;
-	auto paramsGroup = configuredBindGroup(FullscreenPassId::Output, 1, outputParamBindings, inputs.stats);
-	if (!paramsGroup)
-		return makeError(paramsGroup.error().message, paramsGroup.error().code);
-
-	const auto createTexture = [&](wgpu::TextureFormat format,
-								   uint32_t textureWidth,
-								   uint32_t textureHeight,
-								   wgpu::TextureUsage usage,
-								   const char* label) {
-		TextureDesc descriptor{};
-		descriptor.label = label;
-		descriptor.format = format;
-		descriptor.width = textureWidth;
-		descriptor.height = textureHeight;
-		descriptor.usage = usage;
-		return graph.createTexture(descriptor);
+	const auto resolveGroup =
+		[this, stats = inputs.stats](
+			FullscreenPassId id, uint32_t group, const FullscreenPassBindings& bindings) -> wgpu::BindGroup {
+		auto created = configuredBindGroup(id, group, bindings, stats);
+		if (!created) {
+			EOS_LOG_ERROR("eos.render", "{}", created.error().message);
+			return {};
+		}
+		return *created;
 	};
-
-	FrameTextureHandle edgeMask;
-	wgpu::BindGroup edgeMaskBindGroup;
-	wgpu::BindGroup edgeBindGroup;
-	if (edgesActive) {
-		edgeMask = createTexture(
-			wgpu::TextureFormat::R32Uint,
-			width,
-			height,
-			wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
-			"edge mask");
-		graph.prepareTexture(inputs.prepassDepth);
-		graph.prepareTexture(inputs.prepassNormal);
-		graph.prepareTexture(inputs.prepassId);
-		graph.prepareTexture(edgeMask);
-		FullscreenPassBindings maskBindings;
-		maskBindings.views[0] = graph.textureView(inputs.prepassDepth);
-		maskBindings.views[1] = graph.textureView(inputs.prepassNormal);
-		maskBindings.views[2] = graph.textureView(inputs.prepassId);
-		maskBindings.buffers[0] = edgeParamsBuffer_;
-		maskBindings.buffers[1] = edgeGroupBuffer_;
-		auto maskGroup = configuredBindGroup(FullscreenPassId::EdgeMask, 0, maskBindings, inputs.stats);
-		if (!maskGroup)
-			return makeError(maskGroup.error().message, maskGroup.error().code);
-		edgeMaskBindGroup = *maskGroup;
-
-		FullscreenPassBindings edgeBindings;
-		edgeBindings.views[0] = graph.textureView(edgeMask);
-		edgeBindings.buffers[0] = edgeParamsBuffer_;
-		edgeBindings.buffers[1] = edgeGroupBuffer_;
-		auto edgeGroup = configuredBindGroup(FullscreenPassId::Edges, 0, edgeBindings, inputs.stats);
-		if (!edgeGroup)
-			return makeError(edgeGroup.error().message, edgeGroup.error().code);
-		edgeBindGroup = *edgeGroup;
-	}
 
 	const uint32_t bloomLevels = bloomRequested ? requestedBloomLevels : 0;
 	const bool bloomActive = bloomLevels > 0;
 	std::array<FrameTextureHandle, kBloomMaxLevels> bloomHandles{};
-	std::array<uint32_t, kBloomMaxLevels> bloomWidths{};
-	std::array<uint32_t, kBloomMaxLevels> bloomHeights{};
-	std::array<wgpu::BindGroup, kBloomMaxLevels> bloomDownGroups{};
-	std::array<wgpu::BindGroup, kBloomMaxLevels> bloomUpGroups{};
 	if (bloomActive) {
 		uint32_t bloomWidth = width / 2;
 		uint32_t bloomHeight = height / 2;
 		for (uint32_t level = 0; level < bloomLevels; ++level) {
-			bloomWidths[level] = std::max(1u, bloomWidth);
-			bloomHeights[level] = std::max(1u, bloomHeight);
-			bloomHandles[level] = createTexture(
-				wgpu::TextureFormat::RGBA16Float,
-				bloomWidths[level],
-				bloomHeights[level],
-				wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
-				"bloom level");
+			const uint32_t levelWidth = std::max(1u, bloomWidth);
+			const uint32_t levelHeight = std::max(1u, bloomHeight);
+			TextureDesc descriptor{};
+			descriptor.label = "bloom level";
+			descriptor.format = wgpu::TextureFormat::RGBA16Float;
+			descriptor.width = levelWidth;
+			descriptor.height = levelHeight;
+			descriptor.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding;
+			bloomHandles[level] = graph.createTexture(descriptor);
 			bloomWidth = std::max(1u, bloomWidth / 2);
 			bloomHeight = std::max(1u, bloomHeight / 2);
-		}
-		for (uint32_t level = 0; level < bloomLevels; ++level)
-			graph.prepareTexture(bloomHandles[level]);
-		for (uint32_t level = 0; level < bloomLevels; ++level) {
-			const FrameTextureHandle sourceHandle = level == 0 ? inputs.hdrResolved : bloomHandles[level - 1];
-			FullscreenPassBindings bindings;
-			bindings.views[0] = graph.textureView(sourceHandle);
-			bindings.buffers[0] = bloomParamsBuffer_;
-			bindings.bufferOffsets[0] = static_cast<uint64_t>(level) * bloomParamsStride_;
-			bindings.sampler = hdrSampler_;
-			auto group = configuredBindGroup(FullscreenPassId::BloomDown, 0, bindings, inputs.stats);
-			if (!group)
-				return makeError(group.error().message, group.error().code);
-			bloomDownGroups[level] = *group;
-		}
-		for (uint32_t index = 0; index < bloomLevels; ++index) {
-			const uint32_t sourceIndex = bloomLevels - 1 - index;
-			const uint32_t slot = kBloomMaxLevels + index;
-			graph.prepareTexture(bloomHandles[sourceIndex]);
-			FullscreenPassBindings bindings;
-			bindings.views[0] = graph.textureView(bloomHandles[sourceIndex]);
-			bindings.buffers[0] = bloomParamsBuffer_;
-			bindings.bufferOffsets[0] = static_cast<uint64_t>(slot) * bloomParamsStride_;
-			bindings.sampler = hdrSampler_;
-			auto group = configuredBindGroup(FullscreenPassId::BloomUp, 0, bindings, inputs.stats);
-			if (!group)
-				return makeError(group.error().message, group.error().code);
-			bloomUpGroups[index] = *group;
 		}
 	}
 
 	if (edgesActive) {
-		EdgeMaskPassInputs maskInputs;
-		maskInputs.depth = inputs.prepassDepth;
-		maskInputs.normal = inputs.prepassNormal;
-		maskInputs.id = inputs.prepassId;
-		maskInputs.target = edgeMask;
-		maskInputs.bindGroup = edgeMaskBindGroup;
-		maskInputs.pipeline = edgeMaskPipeline;
-		maskInputs.stats = inputs.stats;
-		EdgeMaskPass{}.addToFrameGraph(graph, std::move(maskInputs));
-
 		EdgePassInputs edgeInputs;
 		edgeInputs.target = inputs.hdrResolved;
-		edgeInputs.mask = edgeMask;
-		edgeInputs.bindGroup = edgeBindGroup;
+		edgeInputs.mask = passes.edgeMask;
+		edgeInputs.resolveBindGroup = [this, resolveGroup, edgeMask = passes.edgeMask](PassContext& context) {
+			FullscreenPassBindings bindings;
+			bindings.views[0] = context.view(edgeMask);
+			bindings.buffers[0] = edgeParamsBuffer_;
+			bindings.buffers[1] = edgeGroupBuffer_;
+			return resolveGroup(FullscreenPassId::Edges, 0, bindings);
+		};
 		edgeInputs.pipeline = edgePipeline;
 		edgeInputs.stats = inputs.stats;
 		EdgePass{}.addToFrameGraph(graph, std::move(edgeInputs));
 	}
 	if (bloomActive) {
 		for (uint32_t level = 0; level < bloomLevels; ++level) {
+			const FrameTextureHandle source = level == 0 ? inputs.hdrResolved : bloomHandles[level - 1];
 			BloomDownPassInputs passInputs;
 			passInputs.index = level;
-			passInputs.source = level == 0 ? inputs.hdrResolved : bloomHandles[level - 1];
+			passInputs.source = source;
 			passInputs.target = bloomHandles[level];
-			passInputs.bindGroup = bloomDownGroups[level];
+			passInputs.resolveBindGroup = [this, resolveGroup, source, level](PassContext& context) {
+				FullscreenPassBindings bindings;
+				bindings.views[0] = context.view(source);
+				bindings.buffers[0] = bloomParamsBuffer_;
+				bindings.bufferOffsets[0] = static_cast<uint64_t>(level) * bloomParamsStride_;
+				bindings.sampler = hdrSampler_;
+				return resolveGroup(FullscreenPassId::BloomDown, 0, bindings);
+			};
 			passInputs.pipeline = bloomDownPipeline;
 			passInputs.stats = inputs.stats;
 			BloomDownPass{}.addToFrameGraph(graph, std::move(passInputs));
 		}
 		for (uint32_t index = 0; index < bloomLevels; ++index) {
 			const uint32_t sourceIndex = bloomLevels - 1 - index;
+			const uint32_t slot = kBloomMaxLevels + index;
 			const FrameTextureHandle source = bloomHandles[sourceIndex];
 			const FrameTextureHandle bloomTarget =
 				index == bloomLevels - 1 ? inputs.hdrResolved : bloomHandles[sourceIndex - 1];
@@ -686,7 +659,14 @@ PostStack::addPasses(FrameGraph& graph, const PostFrameInputs& inputs, const eos
 			passInputs.index = index;
 			passInputs.source = source;
 			passInputs.target = bloomTarget;
-			passInputs.bindGroup = bloomUpGroups[index];
+			passInputs.resolveBindGroup = [this, resolveGroup, source, slot](PassContext& context) {
+				FullscreenPassBindings bindings;
+				bindings.views[0] = context.view(source);
+				bindings.buffers[0] = bloomParamsBuffer_;
+				bindings.bufferOffsets[0] = static_cast<uint64_t>(slot) * bloomParamsStride_;
+				bindings.sampler = hdrSampler_;
+				return resolveGroup(FullscreenPassId::BloomUp, 0, bindings);
+			};
 			passInputs.pipeline = bloomUpPipeline;
 			passInputs.stats = inputs.stats;
 			BloomUpPass{}.addToFrameGraph(graph, std::move(passInputs));
@@ -695,8 +675,18 @@ PostStack::addPasses(FrameGraph& graph, const PostFrameInputs& inputs, const eos
 	OutputPassInputs outputInputs;
 	outputInputs.resolved = inputs.hdrResolved;
 	outputInputs.target = inputs.finalTarget;
-	outputInputs.hdrBindGroup = *hdrGroup;
-	outputInputs.outputParamsBindGroup = *paramsGroup;
+	outputInputs.resolveHdrBindGroup = [this, resolveGroup, resolved = inputs.hdrResolved](PassContext& context) {
+		FullscreenPassBindings bindings;
+		bindings.views[0] = context.view(resolved);
+		bindings.sampler = hdrSampler_;
+		return resolveGroup(FullscreenPassId::Output, 0, bindings);
+	};
+	outputInputs.resolveOutputParamsBindGroup = [this, resolveGroup](PassContext& context) {
+		(void)context;
+		FullscreenPassBindings bindings;
+		bindings.buffers[0] = outputBuffer_;
+		return resolveGroup(FullscreenPassId::Output, 1, bindings);
+	};
 	outputInputs.pipeline = outputPipeline;
 	outputInputs.stats = inputs.stats;
 	OutputPass{}.addToFrameGraph(graph, std::move(outputInputs));

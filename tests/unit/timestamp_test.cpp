@@ -177,6 +177,44 @@ BOOST_AUTO_TEST_CASE(drains_multiple_completed_frames_in_order) {
 	BOOST_CHECK(ring.takeResults().empty());
 }
 
+BOOST_AUTO_TEST_CASE(completed_results_are_bounded_and_resolution_is_observed) {
+	TimestampRing ring;
+	ring.configure(4, true);
+	for (uint64_t frame = 1; frame <= 300; ++frame) {
+		BOOST_REQUIRE(ring.beginFrame(frame));
+		BOOST_CHECK_EQUAL(ring.beginPass("pass"), 0u);
+		const uint32_t slot = ring.finishFrame();
+		BOOST_REQUIRE(slot != TimestampRing::kInvalidSlot);
+		if (frame == 1) {
+			const std::array<uint64_t, 2> values{0, 65536};
+			ring.completeFrame(slot, frame, values);
+		} else {
+			const std::array<uint64_t, 2> values{0, 131072};
+			ring.completeFrame(slot, frame, values);
+		}
+	}
+	const std::vector<FrameTiming> results = ring.takeResults();
+	BOOST_REQUIRE_EQUAL(results.size(), TimestampRing::kMaxCompletedFrames);
+	BOOST_CHECK_EQUAL(results.front().frame, 45u);
+	BOOST_CHECK_EQUAL(results.back().frame, 300u);
+	BOOST_CHECK_EQUAL(ring.droppedFrames(), 44u);
+}
+
+BOOST_AUTO_TEST_CASE(timestamp_resolution_is_gcd_of_raw_deltas) {
+	TimestampRing ring;
+	ring.configure(4, true);
+	BOOST_REQUIRE(ring.beginFrame(1));
+	BOOST_CHECK_EQUAL(ring.beginPass("first"), 0u);
+	BOOST_CHECK_EQUAL(ring.beginPass("second"), 2u);
+	const uint32_t slot = ring.finishFrame();
+	BOOST_REQUIRE(slot != TimestampRing::kInvalidSlot);
+	const std::array<uint64_t, 4> values{0, 65536, 65536, 131072};
+	ring.completeFrame(slot, 1, values);
+	const std::vector<FrameTiming> results = ring.takeResults();
+	BOOST_REQUIRE_EQUAL(results.size(), 1u);
+	BOOST_CHECK_EQUAL(results[0].timestampResolutionNs, 65536u);
+}
+
 BOOST_AUTO_TEST_CASE(scoped_timer_handles_disabled_and_enabled_paths) {
 	double disabled = 123.0;
 	{

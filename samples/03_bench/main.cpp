@@ -34,7 +34,10 @@ EM_JS(int, eos_param_flag, (const char* name), {
 
 EM_JS(void, eos_publish_bench, (const char* data), {
   const parsed = JSON.parse(UTF8ToString(data));
+  const params = new URLSearchParams(location.search);
   parsed.browser = navigator.userAgent;
+  if (params.has('machine')) parsed.machine = params.get('machine');
+  if (params.has('driver')) parsed.driver = params.get('driver');
   window.eosBenchResult = parsed;
   window.eosBenchDone = true;
 });
@@ -227,9 +230,8 @@ private:
 					--framesInFlight_;
 					if (status != wgpu::QueueWorkDoneStatus::Success)
 						return;
-					const double milliseconds = eos_now_ms() - submitStart;
-					if (renderedFrame >= options_.warmup)
-						accumulator_->recordFrameTime(milliseconds);
+					const double completionMs = eos_now_ms();
+					accumulator_->recordFrameCompletion(renderedFrame, completionMs, completionMs - submitStart);
 				});
 			if (renderedFrame >= options_.warmup)
 				accumulator_->recordFrame(renderedFrame, renderer_.timings());

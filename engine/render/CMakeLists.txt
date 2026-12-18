@@ -16,7 +16,8 @@ add_library(eos_render STATIC
   src/renderer_reload.cpp
   src/scene_extractor.cpp
   src/shadow_system.cpp
-  src/texture_registry.cpp)
+  src/texture_registry.cpp
+  src/view_data.cpp)
 
 eos_target_defaults(eos_render)
 target_include_directories(eos_render PUBLIC include)

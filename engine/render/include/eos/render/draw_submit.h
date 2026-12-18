@@ -39,8 +39,32 @@ struct DrawStateFilter {
 	uint32_t skippedStencilReferences = 0;
 	uint32_t skippedVertexStreams = 0;
 	uint32_t skippedIndexBindings = 0;
+	uint32_t passes = 0;
+	uint32_t draws = 0;
+	uint32_t instances = 0;
+	uint32_t prepassDraws = 0;
+	uint32_t prepassInstances = 0;
+	uint32_t forwardDraws = 0;
+	uint32_t forwardInstances = 0;
+	uint32_t shadowDraws = 0;
+	uint32_t shadowInstances = 0;
+	uint32_t bindGroups = 0;
+	uint32_t pipelineBinds = 0;
+	uint32_t wgpuCalls = 0;
 
 	void commit(eos::gpu::FrameStats& stats) noexcept {
+		stats.passes += passes;
+		stats.draws += draws;
+		stats.instances += instances;
+		stats.prepassDraws += prepassDraws;
+		stats.prepassInstances += prepassInstances;
+		stats.forwardDraws += forwardDraws;
+		stats.forwardInstances += forwardInstances;
+		stats.shadowDraws += shadowDraws;
+		stats.shadowInstances += shadowInstances;
+		stats.bindGroups += bindGroups;
+		stats.pipelineBinds += pipelineBinds;
+		stats.wgpuCalls += wgpuCalls;
 		stats.skippedPipelineBinds += skippedPipelineBinds;
 		stats.skippedBindGroups += skippedBindGroups;
 		stats.skippedStencilReferences += skippedStencilReferences;

@@ -2,7 +2,8 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <numeric>
+#include <cstdint>
+#include <utility>
 
 namespace eos::render {
 
@@ -23,42 +24,37 @@ bool forwardSortLess(const ForwardSortKey& a, const ForwardSortKey& b) noexcept 
 	return false;
 }
 
-Result<std::span<const RenderItem>> DrawListBuilder::extract(eos::world::Scene& scene) {
-	const std::span<const RenderItem> items = sceneExtractor_.extract(scene);
-	stats_ = {};
-	stats_.extractedItems = static_cast<uint32_t>(items.size());
-	return items;
-}
-
-void DrawListBuilder::updateStaticSlots() {
-	activeStaticKeys_.clear();
+void DrawListBuilder::updateStaticSlots(uintptr_t sceneKey) {
+	auto& segment = staticSegments_[sceneKey];
+	bool membershipChanged = false;
+	size_t staticCount = 0;
 	for (const DrawListEntry& entry : entries_) {
 		if (!entry.staticItem)
 			continue;
-		const DrawPassState& forward = entry.pass(eos::material::PassKind::Forward);
-		StaticKey key;
-		key.queue = forward.queue;
-		key.priority = forward.priority;
-		key.pipeline = forward.pipeline.pipelineId;
-		key.material = entry.item.material.index;
-		key.mesh = entry.item.mesh.index;
-		key.stencil = entry.stencilReference;
-		key.objectId = entry.item.objectId;
-		activeStaticKeys_.push_back(key);
+		++staticCount;
+		if (segment.indexByObjectId.find(entry.item.objectId) == segment.indexByObjectId.end())
+			membershipChanged = true;
 	}
+	if (staticCount != segment.keys.size())
+		membershipChanged = true;
 
-	std::vector<uint32_t> oldIds;
-	std::vector<uint32_t> newIds;
-	oldIds.reserve(staticKeys_.size());
-	newIds.reserve(activeStaticKeys_.size());
-	for (const StaticKey& key : staticKeys_)
-		oldIds.push_back(key.objectId);
-	for (const StaticKey& key : activeStaticKeys_)
-		newIds.push_back(key.objectId);
-	std::sort(oldIds.begin(), oldIds.end());
-	std::sort(newIds.begin(), newIds.end());
-
-	if (oldIds != newIds) {
+	if (membershipChanged) {
+		activeStaticKeys_.clear();
+		activeStaticKeys_.reserve(staticCount);
+		for (const DrawListEntry& entry : entries_) {
+			if (!entry.staticItem)
+				continue;
+			const DrawPassState& forward = entry.pass(eos::material::PassKind::Forward);
+			StaticKey key;
+			key.queue = forward.queue;
+			key.priority = forward.priority;
+			key.pipeline = forward.pipeline.pipelineId;
+			key.material = entry.item.material.index;
+			key.mesh = entry.item.mesh.index;
+			key.stencil = entry.stencilReference;
+			key.objectId = entry.item.objectId;
+			activeStaticKeys_.push_back(key);
+		}
 		std::sort(activeStaticKeys_.begin(), activeStaticKeys_.end(), [](const StaticKey& a, const StaticKey& b) {
 			if (a.queue != b.queue)
 				return a.queue < b.queue;
@@ -74,24 +70,27 @@ void DrawListBuilder::updateStaticSlots() {
 				return a.stencil < b.stencil;
 			return a.objectId < b.objectId;
 		});
-		staticKeys_ = activeStaticKeys_;
-		staticIndexByObjectId_.clear();
-		for (size_t index = 0; index < staticKeys_.size(); ++index)
-			staticIndexByObjectId_.emplace(staticKeys_[index].objectId, static_cast<uint32_t>(index));
+		segment.keys = activeStaticKeys_;
+		segment.indexByObjectId.clear();
+		for (size_t index = 0; index < segment.keys.size(); ++index)
+			segment.indexByObjectId.emplace(segment.keys[index].objectId, static_cast<uint32_t>(index));
 	}
-	staticCount_ = static_cast<uint32_t>(staticKeys_.size());
-
+	staticCount_ = static_cast<uint32_t>(segment.keys.size());
 	for (DrawListEntry& entry : entries_) {
 		if (!entry.staticItem)
 			continue;
-		const auto found = staticIndexByObjectId_.find(entry.item.objectId);
-		if (found != staticIndexByObjectId_.end())
+		const auto found = segment.indexByObjectId.find(entry.item.objectId);
+		if (found != segment.indexByObjectId.end())
 			entry.instanceIndex = found->second;
 	}
 }
 
-Result<void> DrawListBuilder::resolve(const DrawListResolver& resolver, bool failFast) {
-	(void)failFast;
+Result<void> DrawListBuilder::resolve(
+	std::span<const RenderItem> items,
+	const eos::world::Camera& camera,
+	const void* sceneKey,
+	const DrawListResolver& resolver,
+	bool failFast) {
 	if (!resolver.resolveItem || !resolver.worldBounds)
 		return makeError("draw-list resolver hooks are incomplete", "eos.render");
 	entries_.clear();
@@ -99,13 +98,13 @@ Result<void> DrawListBuilder::resolve(const DrawListResolver& resolver, bool fai
 	prepassBatches_.clear();
 	shadowBatches_.clear();
 	forwardDraws_.clear();
-	const std::span<const RenderItem> items = sceneExtractor_.items();
 	entries_.reserve(items.size());
+	stats_ = {};
+	stats_.extractedItems = static_cast<uint32_t>(items.size());
 	stats_.resolvedItems = 0;
 	stats_.boundsQueries = 0;
 	stats_.depthQueries = 0;
 	stats_.culledItems = 0;
-	const eos::world::Camera& camera = sceneExtractor_.camera();
 	for (const RenderItem& source : items) {
 		DrawListEntry entry;
 		entry.item = source;
@@ -128,15 +127,26 @@ Result<void> DrawListBuilder::resolve(const DrawListResolver& resolver, bool fai
 			entry.stencilReference = resolver.stencilReference(source);
 		if (resolver.isStatic)
 			entry.staticItem = resolver.isStatic(source);
-		if (resolver.cull && !resolver.cull(entry)) {
-			++stats_.culledItems;
-			continue;
-		}
 		entries_.push_back(std::move(entry));
-		++stats_.resolvedItems;
 	}
-	updateStaticSlots();
+	updateStaticSlots(reinterpret_cast<uintptr_t>(sceneKey));
+
+	if (resolver.cull) {
+		std::vector<DrawListEntry> visible;
+		visible.reserve(entries_.size());
+		for (DrawListEntry& entry : entries_) {
+			if (!resolver.cull(entry)) {
+				++stats_.culledItems;
+				continue;
+			}
+			visible.push_back(std::move(entry));
+		}
+		entries_ = std::move(visible);
+	}
+	stats_.resolvedItems = static_cast<uint32_t>(entries_.size());
 	// Dynamic entries receive their per-frame indices during sort().
+	const auto segment = staticSegments_.find(reinterpret_cast<uintptr_t>(sceneKey));
+	staticCount_ = segment != staticSegments_.end() ? static_cast<uint32_t>(segment->second.keys.size()) : 0u;
 	instanceCount_ = staticCount_;
 	return {};
 }
@@ -190,6 +200,61 @@ namespace {
 		   a.stencilReference == b.stencilReference;
 }
 
+// Emits one batch per contiguous instance-index range in `indices`. The common
+// all-same-group static case is detected without sorting.
+void appendContiguousBatches(
+	std::vector<Batch>& out,
+	const DrawListEntry& first,
+	const DrawPassState& state,
+	eos::material::PassKind kind,
+	std::vector<uint32_t>& indices,
+	std::vector<uint32_t>& scratch) {
+	if (indices.empty())
+		return;
+	uint32_t minimum = indices.front();
+	uint32_t maximum = minimum;
+	bool monotonic = true;
+	for (size_t index = 1; index < indices.size(); ++index) {
+		minimum = std::min(minimum, indices[index]);
+		maximum = std::max(maximum, indices[index]);
+		if (indices[index] < indices[index - 1])
+			monotonic = false;
+	}
+	const auto emit = [&](uint32_t count, uint32_t firstInstance) {
+		Batch batch;
+		batch.mesh = first.item.mesh.index;
+		batch.material = first.item.material.index;
+		batch.firstInstance = firstInstance;
+		batch.instanceCount = count;
+		batch.featureMask = state.featureMask;
+		batch.stencilReference = first.stencilReference;
+		batch.pipeline = state.pipeline;
+		(void)kind;
+		out.push_back(batch);
+	};
+	if (maximum - minimum + 1 == static_cast<uint32_t>(indices.size())) {
+		emit(static_cast<uint32_t>(indices.size()), minimum);
+		indices.clear();
+		return;
+	}
+	std::span<uint32_t> ordered(indices);
+	if (!monotonic) {
+		scratch.assign(indices.begin(), indices.end());
+		std::sort(scratch.begin(), scratch.end());
+		ordered = scratch;
+	}
+	size_t begin = 0;
+	while (begin < ordered.size()) {
+		size_t end = begin + 1;
+		while (end < ordered.size() && ordered[end] == ordered[end - 1] + 1)
+			++end;
+		emit(static_cast<uint32_t>(end - begin), ordered[begin]);
+		begin = end;
+	}
+	indices.clear();
+	scratch.clear();
+}
+
 } // namespace
 
 void DrawListBuilder::batch() {
@@ -206,7 +271,7 @@ void DrawListBuilder::batch() {
 				++cursor;
 				continue;
 			}
-			std::vector<size_t> indices;
+			indexScratch_.clear();
 			size_t next = cursor;
 			// Collect adjacent entries with the same batch key. An ineligible
 			// entry ends the run, matching the old state-filter grouping.
@@ -219,28 +284,10 @@ void DrawListBuilder::batch() {
 					candidateState.pipeline.pipelineId != state.pipeline.pipelineId) {
 					break;
 				}
-				indices.push_back(candidate.instanceIndex);
+				indexScratch_.push_back(candidate.instanceIndex);
 				++next;
 			}
-			std::vector<Batch> runs;
-			std::vector<size_t> sorted = indices;
-			std::sort(sorted.begin(), sorted.end());
-			size_t begin = 0;
-			while (begin < sorted.size()) {
-				size_t end = begin + 1;
-				while (end < sorted.size() && sorted[end] == sorted[end - 1] + 1)
-					++end;
-				Batch batch;
-				batch.mesh = first.item.mesh.index;
-				batch.material = first.item.material.index;
-				batch.firstInstance = static_cast<uint32_t>(sorted[begin]);
-				batch.instanceCount = static_cast<uint32_t>(end - begin);
-				batch.featureMask = state.featureMask;
-				batch.stencilReference = first.stencilReference;
-				batch.pipeline = state.pipeline;
-				out.push_back(batch);
-				begin = end;
-			}
+			appendContiguousBatches(out, first, state, kind, indexScratch_, sortedScratch_);
 			cursor = next;
 		}
 	};
@@ -278,7 +325,7 @@ void DrawListBuilder::batch() {
 				continue;
 			}
 
-			std::vector<size_t> indices;
+			indexScratch_.clear();
 			size_t next = cursor;
 			while (next < sortedIndices_.size()) {
 				const DrawListEntry& candidate = entries_[sortedIndices_[next]];
@@ -293,30 +340,20 @@ void DrawListBuilder::batch() {
 					candidateState.queue != state.queue || candidateState.priority != state.priority) {
 					break;
 				}
-				indices.push_back(candidate.instanceIndex);
+				indexScratch_.push_back(candidate.instanceIndex);
 				++next;
 			}
-			std::sort(indices.begin(), indices.end());
-			size_t begin = 0;
-			while (begin < indices.size()) {
-				size_t end = begin + 1;
-				while (end < indices.size() && indices[end] == indices[end - 1] + 1)
-					++end;
+			batchScratch_.clear();
+			appendContiguousBatches(batchScratch_, first, state, kind, indexScratch_, sortedScratch_);
+			for (const Batch& batch : batchScratch_) {
 				ForwardDraw draw;
-				draw.batch.mesh = first.item.mesh.index;
-				draw.batch.material = first.item.material.index;
-				draw.batch.firstInstance = static_cast<uint32_t>(indices[begin]);
-				draw.batch.instanceCount = static_cast<uint32_t>(end - begin);
-				draw.batch.featureMask = state.featureMask;
-				draw.batch.stencilReference = first.stencilReference;
-				draw.batch.pipeline = state.pipeline;
+				draw.batch = batch;
 				draw.kind = kind;
 				uint32_t passOrder = kind == eos::material::PassKind::Outline ? 1u : 0u;
 				if (!first.depthWrite)
 					passOrder = kind == eos::material::PassKind::Forward ? 1u : 0u;
 				draw.key = {state.queue, state.priority, first.depth, sortedPosition, passOrder, false};
 				forwardDraws_.push_back(draw);
-				begin = end;
 			}
 			cursor = next;
 		}
@@ -334,11 +371,13 @@ void DrawListBuilder::batch() {
 	stats_.forwardDraws = static_cast<uint32_t>(forwardDraws_.size());
 }
 
-Result<void> DrawListBuilder::build(eos::world::Scene& scene, const DrawListResolver& resolver, bool failFast) {
-	auto extracted = extract(scene);
-	if (!extracted)
-		return makeError(extracted.error().message, extracted.error().code);
-	if (auto result = resolve(resolver, failFast); !result)
+Result<void> DrawListBuilder::build(
+	std::span<const RenderItem> items,
+	const eos::world::Camera& camera,
+	const void* sceneKey,
+	const DrawListResolver& resolver,
+	bool failFast) {
+	if (auto result = resolve(items, camera, sceneKey, resolver, failFast); !result)
 		return result;
 	sort();
 	batch();
@@ -346,14 +385,15 @@ Result<void> DrawListBuilder::build(eos::world::Scene& scene, const DrawListReso
 }
 
 void DrawListBuilder::clear() noexcept {
-	sceneExtractor_ = SceneExtractor{};
 	entries_.clear();
 	sortedIndices_.clear();
 	opaque_.clear();
 	transparent_.clear();
-	staticKeys_.clear();
+	staticSegments_.clear();
 	activeStaticKeys_.clear();
-	staticIndexByObjectId_.clear();
+	indexScratch_.clear();
+	sortedScratch_.clear();
+	batchScratch_.clear();
 	prepassBatches_.clear();
 	shadowBatches_.clear();
 	forwardDraws_.clear();

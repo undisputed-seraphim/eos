@@ -9,6 +9,9 @@ namespace eos::render {
 void Renderer::beginFrame() noexcept {
 	EOS_TRACY_FRAME();
 	post_.beginFrame();
+	frameGraph_.advancePoolEpoch();
+	++applicationFrame_;
+	applicationFrameCaching_ = true;
 	rendersSincePostFrame_ = 0;
 }
 
@@ -29,7 +32,7 @@ bool Renderer::bindVertexBuffer(DrawStateFilter& filter, uint32_t slot, const wg
 	filter.vertexBuffers[slot] = buffer;
 	filter.vertexBufferSizes[slot] = size;
 	filter.vertexStreamSet[slot] = true;
-	++stats_.wgpuCalls;
+	++filter.wgpuCalls;
 	return true;
 }
 
@@ -74,8 +77,8 @@ void Renderer::drawBatches(std::span<const Batch> batches, eos::material::PassKi
 			pass.SetPipeline(pipeline);
 			filter.pipeline = pipeline;
 			filter.hasPipeline = true;
-			++stats_.wgpuCalls;
-			++stats_.pipelineBinds;
+			++filter.wgpuCalls;
+			++filter.pipelineBinds;
 		} else {
 			++filter.skippedPipelineBinds;
 		}
@@ -89,8 +92,8 @@ void Renderer::drawBatches(std::span<const Batch> batches, eos::material::PassKi
 			pass.SetBindGroup(2, bindGroup);
 			filter.materialGroup = bindGroup;
 			filter.hasMaterialGroup = true;
-			++stats_.wgpuCalls;
-			++stats_.bindGroups;
+			++filter.wgpuCalls;
+			++filter.bindGroups;
 		} else {
 			++filter.skippedBindGroups;
 		}
@@ -101,7 +104,7 @@ void Renderer::drawBatches(std::span<const Batch> batches, eos::material::PassKi
 			pass.SetStencilReference(reference);
 			filter.stencilReference = reference;
 			filter.hasStencilReference = true;
-			++stats_.wgpuCalls;
+			++filter.wgpuCalls;
 		} else {
 			++filter.skippedStencilReferences;
 		}
@@ -111,32 +114,32 @@ void Renderer::drawBatches(std::span<const Batch> batches, eos::material::PassKi
 			pass.SetIndexBuffer(mesh.indexBuffer, wgpu::IndexFormat::Uint32);
 			filter.indexBuffer = mesh.indexBuffer;
 			filter.hasIndexBuffer = true;
-			++stats_.wgpuCalls;
+			++filter.wgpuCalls;
 		} else {
 			++filter.skippedIndexBindings;
 		}
 		pass.DrawIndexed(mesh.indexCount, batch.instanceCount, 0, 0, batch.firstInstance);
-		++stats_.wgpuCalls;
+		++filter.wgpuCalls;
 
 		switch (kind) {
 		case eos::material::PassKind::Shadow:
-			++stats_.shadowDraws;
-			stats_.shadowInstances += batch.instanceCount;
+			++filter.shadowDraws;
+			filter.shadowInstances += batch.instanceCount;
 			break;
 		case eos::material::PassKind::Prepass:
-			++stats_.draws;
-			stats_.instances += batch.instanceCount;
-			++stats_.prepassDraws;
-			stats_.prepassInstances += batch.instanceCount;
+			++filter.draws;
+			filter.instances += batch.instanceCount;
+			++filter.prepassDraws;
+			filter.prepassInstances += batch.instanceCount;
 			break;
 		case eos::material::PassKind::Forward:
 		case eos::material::PassKind::Outline:
 		case eos::material::PassKind::Overlay:
 		case eos::material::PassKind::Eyebrow:
-			++stats_.draws;
-			stats_.instances += batch.instanceCount;
-			++stats_.forwardDraws;
-			stats_.forwardInstances += batch.instanceCount;
+			++filter.draws;
+			filter.instances += batch.instanceCount;
+			++filter.forwardDraws;
+			filter.forwardInstances += batch.instanceCount;
 			break;
 		default:
 			break;

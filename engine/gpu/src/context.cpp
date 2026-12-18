@@ -299,6 +299,12 @@ wgpu::Instance Context::createInstance(std::string_view label) {
 	dawnDescriptor.additionalRuntimeSearchPaths = runtimePaths;
 #endif
 	descriptor.nextInChain = &dawnDescriptor;
+	const wgpu::InstanceFeatureName requiredFeature = wgpu::InstanceFeatureName::TimedWaitAny;
+	wgpu::InstanceLimits requiredLimits{};
+	requiredLimits.timedWaitAnyMaxCount = 4;
+	descriptor.requiredFeatureCount = 1;
+	descriptor.requiredFeatures = &requiredFeature;
+	descriptor.requiredLimits = &requiredLimits;
 #endif
 
 	return wgpu::CreateInstance(&descriptor);
@@ -446,6 +452,19 @@ void Context::requestDevice() {
 	descriptor.requiredLimits = &requiredLimits;
 	descriptor.SetUncapturedErrorCallback(&Context::onUncapturedError, callbacks_.get());
 	descriptor.SetDeviceLostCallback(callbackMode(), &Context::onDeviceLost, callbacks_.get());
+
+#if !defined(__EMSCRIPTEN__)
+	wgpu::DawnTogglesDescriptor toggles;
+	const char* disabledToggles[] = {"timestamp_quantization"};
+	const char* enabledToggles[] = {"allow_unsafe_apis"};
+	if (options_.disableTimestampQuantization) {
+		toggles.disabledToggleCount = 1;
+		toggles.disabledToggles = disabledToggles;
+		toggles.enabledToggleCount = 1;
+		toggles.enabledToggles = enabledToggles;
+		descriptor.nextInChain = &toggles;
+	}
+#endif
 
 	std::shared_ptr<CallbackState> state = callbacks_;
 	adapter_.RequestDevice(

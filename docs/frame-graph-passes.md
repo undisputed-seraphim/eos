@@ -25,7 +25,10 @@ frameGraph.execute(encoder);
 Key rules:
 
 - `beginFrame()` clears passes and per-frame resources and advances the frame
-  counter. Transient textures and buffers come from descriptor-keyed pools.
+  counter. `beginFrame(false)` resets only the per-view lists; the renderer
+  advances the pool epoch once per application frame so multiple views share
+  their pools and bind-group caches. Transient textures and buffers come from
+  descriptor-keyed pools.
 - `compile()` computes the live pass set. A pass is live if it is `sideEffect`,
   writes an imported/preserved resource, or produces a texture/buffer read by a
   live pass. If the same resource is written more than once, a read depends on
@@ -44,12 +47,16 @@ Key rules:
   lifetimes do not overlap inside a frame; overlapping lifetimes receive
   distinct resources. Pool entries unused for `kTransientIdleFrames = 3` frames
   are evicted. There is no memory aliasing; pooling reuses whole resources.
-- `prepareTexture(handle)`/`prepareBuffer(handle)` materialize a declared
-  resource before `compile()` so post-pass bind groups can be built from its
-  view and captured in per-pass input structs.
-- `dumpJson()` emits resources, pooled slots, lifetimes, pass liveness/kind and
-  texture/buffer reads and writes. Both viewers accept `--dump-frame-graph`,
-  which prints the last rendered frame graph JSON.
+- Post-pass bind groups are built inside the pass `execute` callback from
+  `PassContext::view()` after `compile()`, so all post targets participate in
+  lifetime-based pooling. The renderer no longer calls `prepareTexture`.
+- `compile()` records validation diagnostics (accessible through
+  `validationMessages()` and `dumpJson()`): live transient reads with no earlier
+  writer, writes that are never read and not preserved, and imported resources
+  with no read/write edges. `dumpJson()` also records per-pass cull reasons,
+  pooled slots, lifetimes, pass kind and texture/buffer reads and writes. Both
+  viewers accept `--dump-frame-graph`, which prints the last rendered frame
+  graph JSON.
 - Fixed caller-scoped keys (`createTexture(key, ...)`/`importTexture(key, ...)`)
   are gone.
 
@@ -62,13 +69,14 @@ Key rules:
 2. **Prepass** — single-sample `Depth32Float` + `RGBA16Float` view normal +
    `R32Uint` edge group ID. It is only preserved when at least one edge group is
    enabled; with edges off the pass has no live consumer and is culled.
-3. **Forward** — 4x MSAA `RGBA16Float` colour resolved to `hdrResolved` and
+3. **Edge mask** — when edges are active, `EdgeMaskPass` samples prepass
+   depth/normal/ID and writes an `R32Uint` mask before forward; its lifetime
+   ends there. `EdgePass` later dilates/blends edge colour into `hdrResolved`
+   after forward. Skipped when no edge group is enabled.
+4. **Forward** — 4x MSAA `RGBA16Float` colour resolved to `hdrResolved` and
    4x MSAA forward depth-stencil. MSAA colour and depth are `StoreOp::Discard`
    (the resolved colour is what later passes read); stencil is cleared and
    discarded.
-4. **Screen-space edges** — `EdgeMaskPass` samples prepass depth/normal/ID and
-   writes an `R32Uint` mask; `EdgePass` dilates/blends edge colour into
-   `hdrResolved` with alpha blending. Skipped when no edge group is enabled.
 5. **Bloom** — optional dual-filter chain when `View::bloom.enabled` and the
    render target is at least 2x2. The number of half-resolution levels is
    derived from `log2(min(width, height)) - 3`, capped at
@@ -114,9 +122,12 @@ captured by value and call back into material drawing through the narrow
 `renderer.cpp` stays a thin owner of registries and public API (under 2,000
 lines). Systems are standalone classes, never friends of `Renderer`:
 
-- `ShadowSystem` (`shadow_system.h`) owns CSM resources, caster bounds/reach
-  input, cascade fitting, `ViewParams`/`shadowParams` and shadow pass parameter
-  packing, and shadow pass inputs.
+- `ViewDataBuilder` (`view_data.h`) packs camera/lighting/ambient `ViewParams`
+  and the view-pass `PassParams` slots. `ShadowSystem` (`shadow_system.h`) owns
+  CSM resources, caster bounds/reach input, cascade fitting, cascade
+  `PassParams` slots and shadow pass inputs; it no longer owns view lighting
+  data. `SceneExtractor` lives above the per-view draw list as a per-scene
+  frame snapshot.
 - `DrawListBuilder` (`draw_list.h`) runs extract, (future cull), resolve once,
   sort and batch. Resolved entries cache world bounds, sort depth, feature masks,
   per-pass pipelines/queues/priorities and stencil reference. Batch building
@@ -185,8 +196,9 @@ permutations for tests.
 3. Create/reuse engine-owned pipelines through `PipelineDesc` (with a shader
    content hash) and add readiness checks to `Renderer::prepare`, `ready` and
    `render` for active passes only.
-4. If the pass needs textures, add caller-scoped frame-graph keys and build
-   bind groups from views materialized with `prepareTexture()` (or after
-   `compile()`) before capturing them in the per-pass input struct.
+4. If the pass needs textures, either create transient resources by
+   descriptor or import persistent ones, and build bind groups inside the pass
+   `execute` callback from `PassContext::view()` after `compile()` through the
+   `FullscreenPass` cache.
 5. Cover it with a golden or differential test and validation-error checks
    (native `Context::errorCount()` and the Chrome harness).

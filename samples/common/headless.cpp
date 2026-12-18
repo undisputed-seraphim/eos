@@ -31,10 +31,15 @@ bool parseFloatArg(std::string_view text, float& out) {
 	return result.ec == std::errc{} && result.ptr == end;
 }
 
-HeadlessHarness::HeadlessHarness(std::string_view appName, uint32_t width, uint32_t height)
+HeadlessHarness::HeadlessHarness(
+	std::string_view appName,
+	uint32_t width,
+	uint32_t height,
+	bool disableTimestampQuantization)
 	: appName_(appName)
 	, width_(width)
-	, height_(height) {}
+	, height_(height)
+	, disableTimestampQuantization_(disableTimestampQuantization) {}
 
 HeadlessHarness::~HeadlessHarness() {
 	if (rendererInitialized_)
@@ -43,7 +48,9 @@ HeadlessHarness::~HeadlessHarness() {
 
 Result<void> HeadlessHarness::initialize() {
 	instance_ = eos::gpu::Context::createInstance(std::string(appName_));
-	context_.begin(instance_);
+	eos::gpu::Context::Options options;
+	options.disableTimestampQuantization = disableTimestampQuantization_;
+	context_.begin(instance_, options);
 	context_.wait();
 	if (!context_.ready()) {
 		const std::string message = context_.error() ? context_.error()->message : std::string("unknown error");

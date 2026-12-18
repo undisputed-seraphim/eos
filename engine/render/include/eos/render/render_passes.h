@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <span>
 
 #include <webgpu/webgpu_cpp.h>
@@ -61,7 +62,7 @@ struct EdgeMaskPassInputs {
 	FrameTextureHandle normal;
 	FrameTextureHandle id;
 	FrameTextureHandle target;
-	wgpu::BindGroup bindGroup;
+	std::function<wgpu::BindGroup(PassContext&)> resolveBindGroup;
 	wgpu::RenderPipeline pipeline;
 	eos::gpu::FrameStats* stats = nullptr;
 };
@@ -69,7 +70,7 @@ struct EdgeMaskPassInputs {
 struct EdgePassInputs {
 	FrameTextureHandle target;
 	FrameTextureHandle mask;
-	wgpu::BindGroup bindGroup;
+	std::function<wgpu::BindGroup(PassContext&)> resolveBindGroup;
 	wgpu::RenderPipeline pipeline;
 	eos::gpu::FrameStats* stats = nullptr;
 };
@@ -78,7 +79,7 @@ struct BloomDownPassInputs {
 	uint32_t index = 0;
 	FrameTextureHandle source;
 	FrameTextureHandle target;
-	wgpu::BindGroup bindGroup;
+	std::function<wgpu::BindGroup(PassContext&)> resolveBindGroup;
 	wgpu::RenderPipeline pipeline;
 	eos::gpu::FrameStats* stats = nullptr;
 };
@@ -87,7 +88,7 @@ struct BloomUpPassInputs {
 	uint32_t index = 0;
 	FrameTextureHandle source;
 	FrameTextureHandle target;
-	wgpu::BindGroup bindGroup;
+	std::function<wgpu::BindGroup(PassContext&)> resolveBindGroup;
 	wgpu::RenderPipeline pipeline;
 	eos::gpu::FrameStats* stats = nullptr;
 };
@@ -95,8 +96,8 @@ struct BloomUpPassInputs {
 struct OutputPassInputs {
 	FrameTextureHandle resolved;
 	FrameTextureHandle target;
-	wgpu::BindGroup hdrBindGroup;
-	wgpu::BindGroup outputParamsBindGroup;
+	std::function<wgpu::BindGroup(PassContext&)> resolveHdrBindGroup;
+	std::function<wgpu::BindGroup(PassContext&)> resolveOutputParamsBindGroup;
 	wgpu::RenderPipeline pipeline;
 	eos::gpu::FrameStats* stats = nullptr;
 };

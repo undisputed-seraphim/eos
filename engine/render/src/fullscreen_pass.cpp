@@ -307,11 +307,16 @@ Result<wgpu::BindGroup> FullscreenPass::ensureBindGroup(
 		return makeError("failed to create the " + config_.label + " bind group", "eos.render");
 	if (created != nullptr)
 		*created = true;
-	if (cache.size() >= kMaxCachedBindGroupsPerGroup) {
-		const auto oldest =
-			std::min_element(cache.begin(), cache.end(), [](const CachedBindGroup& a, const CachedBindGroup& b) {
-				return a.lastUsedFrame < b.lastUsedFrame;
-			});
+	const uint32_t capacity =
+		config_.maxCachedBindGroupsPerGroup != 0 ? config_.maxCachedBindGroupsPerGroup : kMaxCachedBindGroupsPerGroup;
+	if (cache.size() >= capacity) {
+		auto oldest = cache.end();
+		for (auto it = cache.begin(); it != cache.end(); ++it) {
+			if (it->lastUsedFrame == frame_)
+				continue;
+			if (oldest == cache.end() || it->lastUsedFrame < oldest->lastUsedFrame)
+				oldest = it;
+		}
 		if (oldest != cache.end())
 			cache.erase(oldest);
 	}

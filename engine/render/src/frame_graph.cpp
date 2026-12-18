@@ -119,13 +119,15 @@ PassBuilder& PassBuilder::execute(std::function<void(PassContext&)> callback) {
 FrameGraph::FrameGraph(wgpu::Device device)
 	: device_(std::move(device)) {}
 
-void FrameGraph::beginFrame() {
+void FrameGraph::beginFrame(bool nextPoolEpoch) {
 	passes_.clear();
 	live_.clear();
 	textures_.clear();
 	buffers_.clear();
 	compiled_ = false;
 	++frameIndex_;
+	if (nextPoolEpoch)
+		++poolEpoch_;
 }
 
 FrameTextureHandle FrameGraph::createTexture(const TextureDesc& descriptor) {
@@ -257,6 +259,99 @@ void FrameGraph::compile() {
 		}
 	}
 
+	validationMessages_.clear();
+	cullReasons_.assign(passes_.size(), "live");
+	for (size_t index = 0; index < passes_.size(); ++index) {
+		if (!live_[index])
+			cullReasons_[index] = "no live consumers";
+	}
+
+	// Validate declaration order and persistence edges for live passes.
+	std::vector<bool> textureWritten(textures_.size(), false);
+	std::vector<bool> bufferWritten(buffers_.size(), false);
+	std::vector<bool> textureReadAny(textures_.size(), false);
+	std::vector<bool> bufferReadAny(buffers_.size(), false);
+	std::vector<bool> textureWrittenAny(textures_.size(), false);
+	std::vector<bool> bufferWrittenAny(buffers_.size(), false);
+	for (size_t index = 0; index < passes_.size(); ++index) {
+		const Pass& pass = passes_[index];
+		for (FrameTextureHandle handle : pass.textureReads) {
+			if (handle.index >= textures_.size())
+				continue;
+			textureReadAny[handle.index] = true;
+			if (live_[index] && !textures_[handle.index].imported && !textureWritten[handle.index]) {
+				validationMessages_.push_back(
+					"pass '" + pass.name + "' reads transient texture '" + textures_[handle.index].label +
+					"' with no earlier writer");
+			}
+		}
+		for (FrameBufferHandle handle : pass.bufferReads) {
+			if (handle.index >= buffers_.size())
+				continue;
+			bufferReadAny[handle.index] = true;
+			if (live_[index] && !buffers_[handle.index].imported && !bufferWritten[handle.index]) {
+				validationMessages_.push_back(
+					"pass '" + pass.name + "' reads transient buffer '" + buffers_[handle.index].label +
+					"' with no earlier writer");
+			}
+		}
+		if (!live_[index])
+			continue;
+		for (FrameTextureHandle handle : pass.textureWrites) {
+			if (handle.index >= textures_.size())
+				continue;
+			textureWritten[handle.index] = true;
+			textureWrittenAny[handle.index] = true;
+		}
+		for (FrameBufferHandle handle : pass.bufferWrites) {
+			if (handle.index >= buffers_.size())
+				continue;
+			bufferWritten[handle.index] = true;
+			bufferWrittenAny[handle.index] = true;
+		}
+	}
+	for (size_t index = 0; index < textures_.size(); ++index) {
+		const TextureEntry& entry = textures_[index];
+		if (entry.imported) {
+			bool hasEdge = false;
+			for (const Pass& pass : passes_) {
+				if (contains(pass.textureReads, FrameTextureHandle{static_cast<uint32_t>(index)}) ||
+					contains(pass.textureWrites, FrameTextureHandle{static_cast<uint32_t>(index)})) {
+					hasEdge = true;
+					break;
+				}
+			}
+			if (!hasEdge)
+				validationMessages_.push_back("imported texture '" + entry.label + "' has no read/write edges");
+			continue;
+		}
+		const bool read = textureReadAny[index];
+		const bool isSampled = (static_cast<uint32_t>(entry.descriptor.usage) &
+								static_cast<uint32_t>(wgpu::TextureUsage::TextureBinding)) != 0;
+		if (textureWrittenAny[index] && !read && !entry.preserved && isSampled) {
+			validationMessages_.push_back("transient texture '" + entry.label + "' is written but never read");
+		}
+	}
+	for (size_t index = 0; index < buffers_.size(); ++index) {
+		const BufferEntry& entry = buffers_[index];
+		if (entry.imported) {
+			bool hasEdge = false;
+			for (const Pass& pass : passes_) {
+				if (contains(pass.bufferReads, FrameBufferHandle{static_cast<uint32_t>(index)}) ||
+					contains(pass.bufferWrites, FrameBufferHandle{static_cast<uint32_t>(index)})) {
+					hasEdge = true;
+					break;
+				}
+			}
+			if (!hasEdge)
+				validationMessages_.push_back("imported buffer '" + entry.label + "' has no read/write edges");
+			continue;
+		}
+		if (bufferWrittenAny[index] && !bufferReadAny[index] && !entry.preserved) {
+			validationMessages_.push_back("transient buffer '" + entry.label + "' is written but never read");
+		}
+	}
+
 	compileTextures();
 	compileBuffers();
 	prunePools();
@@ -305,7 +400,7 @@ void FrameGraph::compileTextures() {
 		if (entry.poolSlot >= 0 && static_cast<size_t>(entry.poolSlot) < occupied.size()) {
 			occupied[static_cast<size_t>(entry.poolSlot)].push_back(intervals[index]);
 			entry.materialized = true;
-			texturePool_[static_cast<size_t>(entry.poolSlot)].lastUsedFrame = frameIndex_;
+			texturePool_[static_cast<size_t>(entry.poolSlot)].lastUsedFrame = poolEpoch_;
 		}
 	}
 
@@ -373,7 +468,7 @@ void FrameGraph::compileTextures() {
 		entry.poolSlot = chosen;
 		entry.materialized = true;
 		occupied[static_cast<size_t>(chosen)].push_back(interval);
-		texturePool_[static_cast<size_t>(chosen)].lastUsedFrame = frameIndex_;
+		texturePool_[static_cast<size_t>(chosen)].lastUsedFrame = poolEpoch_;
 		ensureTexture(entry);
 	}
 
@@ -430,7 +525,7 @@ void FrameGraph::compileBuffers() {
 		if (entry.poolSlot >= 0 && static_cast<size_t>(entry.poolSlot) < occupied.size()) {
 			occupied[static_cast<size_t>(entry.poolSlot)].push_back(intervals[index]);
 			entry.materialized = true;
-			bufferPool_[static_cast<size_t>(entry.poolSlot)].lastUsedFrame = frameIndex_;
+			bufferPool_[static_cast<size_t>(entry.poolSlot)].lastUsedFrame = poolEpoch_;
 		}
 	}
 
@@ -482,7 +577,7 @@ void FrameGraph::compileBuffers() {
 		entry.poolSlot = chosen;
 		entry.materialized = true;
 		occupied[static_cast<size_t>(chosen)].push_back(interval);
-		bufferPool_[static_cast<size_t>(chosen)].lastUsedFrame = frameIndex_;
+		bufferPool_[static_cast<size_t>(chosen)].lastUsedFrame = poolEpoch_;
 		ensureBuffer(entry);
 	}
 
@@ -502,7 +597,7 @@ void FrameGraph::prunePools() {
 	std::vector<PooledTexture> keptTextures;
 	keptTextures.reserve(texturePool_.size());
 	for (size_t index = 0; index < texturePool_.size(); ++index) {
-		if (stale(texturePool_[index].lastUsedFrame, frameIndex_))
+		if (stale(texturePool_[index].lastUsedFrame, poolEpoch_))
 			continue;
 		textureRemap[index] = static_cast<int32_t>(keptTextures.size());
 		keptTextures.push_back(std::move(texturePool_[index]));
@@ -517,7 +612,7 @@ void FrameGraph::prunePools() {
 	std::vector<PooledBuffer> keptBuffers;
 	keptBuffers.reserve(bufferPool_.size());
 	for (size_t index = 0; index < bufferPool_.size(); ++index) {
-		if (stale(bufferPool_[index].lastUsedFrame, frameIndex_))
+		if (stale(bufferPool_[index].lastUsedFrame, poolEpoch_))
 			continue;
 		bufferRemap[index] = static_cast<int32_t>(keptBuffers.size());
 		keptBuffers.push_back(std::move(bufferPool_[index]));
@@ -615,18 +710,18 @@ void FrameGraph::assignTexturePoolSlot(TextureEntry& entry) {
 	for (size_t slot = 0; slot < texturePool_.size(); ++slot) {
 		if (!sameDescriptor(texturePool_[slot].descriptor, entry.descriptor))
 			continue;
-		if (texturePool_[slot].lastUsedFrame == frameIndex_)
+		if (texturePool_[slot].lastUsedFrame == poolEpoch_)
 			continue;
 		entry.poolSlot = static_cast<int32_t>(slot);
 		entry.materialized = true;
-		texturePool_[slot].lastUsedFrame = frameIndex_;
+		texturePool_[slot].lastUsedFrame = poolEpoch_;
 		entry.texture = texturePool_[slot].texture;
 		entry.view = texturePool_[slot].view;
 		return;
 	}
 	PooledTexture pooled;
 	pooled.descriptor = entry.descriptor;
-	pooled.lastUsedFrame = frameIndex_;
+	pooled.lastUsedFrame = poolEpoch_;
 	texturePool_.push_back(std::move(pooled));
 	entry.poolSlot = static_cast<int32_t>(texturePool_.size() - 1);
 	entry.materialized = true;
@@ -638,17 +733,17 @@ void FrameGraph::assignBufferPoolSlot(BufferEntry& entry) {
 	for (size_t slot = 0; slot < bufferPool_.size(); ++slot) {
 		if (!sameDescriptor(bufferPool_[slot].descriptor, entry.descriptor))
 			continue;
-		if (bufferPool_[slot].lastUsedFrame == frameIndex_)
+		if (bufferPool_[slot].lastUsedFrame == poolEpoch_)
 			continue;
 		entry.poolSlot = static_cast<int32_t>(slot);
 		entry.materialized = true;
-		bufferPool_[slot].lastUsedFrame = frameIndex_;
+		bufferPool_[slot].lastUsedFrame = poolEpoch_;
 		entry.buffer = bufferPool_[slot].buffer;
 		return;
 	}
 	PooledBuffer pooled;
 	pooled.descriptor = entry.descriptor;
-	pooled.lastUsedFrame = frameIndex_;
+	pooled.lastUsedFrame = poolEpoch_;
 	bufferPool_.push_back(std::move(pooled));
 	entry.poolSlot = static_cast<int32_t>(bufferPool_.size() - 1);
 	entry.materialized = true;
@@ -681,8 +776,9 @@ uint32_t FrameGraph::bufferPoolSlot(FrameBufferHandle handle) const noexcept {
 
 std::string FrameGraph::dumpJson() const {
 	std::ostringstream out;
-	out << "{\n  \"frame\": " << frameIndex_ << ",\n  \"pooledTextures\": " << texturePool_.size()
-		<< ",\n  \"pooledBuffers\": " << bufferPool_.size() << ",\n  \"resources\": [\n";
+	out << "{\n  \"frame\": " << frameIndex_ << ",\n  \"poolEpoch\": " << poolEpoch_
+		<< ",\n  \"pooledTextures\": " << texturePool_.size() << ",\n  \"pooledBuffers\": " << bufferPool_.size()
+		<< ",\n  \"resources\": [\n";
 	const size_t textureCount = textures_.size();
 	const size_t bufferCount = buffers_.size();
 	for (size_t index = 0; index < textureCount; ++index) {
@@ -714,13 +810,21 @@ std::string FrameGraph::dumpJson() const {
 			out << ',';
 		out << '\n';
 	}
-	out << "  ],\n  \"passes\": [\n";
+	out << "  ],\n  \"validation\": [";
+	for (size_t index = 0; index < validationMessages_.size(); ++index) {
+		if (index != 0)
+			out << ", ";
+		writeJsonString(out, validationMessages_[index]);
+	}
+	out << "],\n  \"passes\": [\n";
 	for (size_t index = 0; index < passes_.size(); ++index) {
 		const Pass& pass = passes_[index];
 		out << "    {\"index\": " << index << ", \"name\": ";
 		writeJsonString(out, pass.name);
-		out << ", \"live\": " << (live(index) ? "true" : "false")
-			<< ", \"sideEffect\": " << (pass.sideEffect ? "true" : "false")
+		out << ", \"live\": " << (live(index) ? "true" : "false") << ", \"cullReason\": ";
+		writeJsonString(
+			out, index < cullReasons_.size() ? std::string_view(cullReasons_[index]) : std::string_view("unknown"));
+		out << ", \"sideEffect\": " << (pass.sideEffect ? "true" : "false")
 			<< ", \"kind\": " << (pass.compute ? "\"compute\"" : "\"render\"") << ", \"reads\": [";
 		for (size_t i = 0; i < pass.textureReads.size(); ++i) {
 			out << pass.textureReads[i].index;
@@ -769,6 +873,7 @@ void FrameGraph::ensureTexture(TextureEntry& entry) {
 		descriptor.dimension = pooled.descriptor.dimension;
 		descriptor.mipLevelCount = pooled.descriptor.mipLevelCount;
 		descriptor.sampleCount = pooled.descriptor.sampleCount;
+		++textureCreations_;
 		if (stats_ != nullptr)
 			++stats_->wgpuCalls;
 		pooled.texture = device_.CreateTexture(&descriptor);
@@ -791,6 +896,7 @@ void FrameGraph::ensureBuffer(BufferEntry& entry) {
 		descriptor.label = entry.label.c_str();
 		descriptor.size = pooled.descriptor.size;
 		descriptor.usage = pooled.descriptor.usage;
+		++bufferCreations_;
 		if (stats_ != nullptr)
 			++stats_->wgpuCalls;
 		pooled.buffer = device_.CreateBuffer(&descriptor);

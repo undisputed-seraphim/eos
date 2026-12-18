@@ -16,24 +16,30 @@ constexpr uint32_t kAutoPostFrameCap = 8;
 }
 
 Result<void> Renderer::updateFrameData(const View& view, uint32_t width, uint32_t height) {
-	const world::Camera& camera = drawList_.camera();
+	const world::Camera& camera = sceneExtractor_.camera();
 	const float aspect = static_cast<float>(width) / static_cast<float>(height);
-	const world::DirectionalLight& light = drawList_.lights().keyLight();
+	const world::DirectionalLight& light = sceneExtractor_.lights().keyLight();
 
 	shadowSystem_.beginFrame();
 	shadowSystem_.collectCasters(drawList_.entries(), view.shadows);
-	if (auto result = shadowSystem_.update(
+	const ShadowCascades cascades = shadowSystem_.fitCascades(camera, light, aspect, view.shadows);
+	if (auto result = viewData_.update(
 			upload_,
 			viewBuffer_,
 			passParamsBuffer_,
 			passParamsOffsets_,
 			camera,
 			light,
-			drawList_.lights().ambientFraction(),
-			aspect,
+			sceneExtractor_.lights().ambientFraction(),
+			cascades,
 			width,
 			height,
 			view.shadows);
+		!result) {
+		return result;
+	}
+	if (auto result = shadowSystem_.uploadCascadeParams(
+			upload_, passParamsBuffer_, passParamsOffsets_, camera, aspect, width, height, cascades);
 		!result) {
 		return result;
 	}
@@ -212,6 +218,8 @@ Result<void> Renderer::render(
 	const uint64_t frameNumber = ++renderFrame_;
 	if (rendersSincePostFrame_ >= kAutoPostFrameCap) {
 		post_.beginFrame();
+		frameGraph_.advancePoolEpoch();
+		++applicationFrame_;
 		rendersSincePostFrame_ = 0;
 	}
 	++rendersSincePostFrame_;
@@ -244,7 +252,7 @@ Result<void> Renderer::render(
 	{
 		EOS_TRACY_ZONE("render.encode");
 		const eos::core::ScopedTimer timer = phaseTimer(&timings_.encodeMs);
-		frameGraph_.beginFrame();
+		frameGraph_.beginFrame(false);
 
 		const auto createTexture = [&](wgpu::TextureFormat format,
 									   uint32_t textureWidth,
@@ -337,6 +345,20 @@ Result<void> Renderer::render(
 			inputs.drawRecorder = drawRecorder;
 			PrepassPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
 		}
+		PostFrameInputs postInputs;
+		postInputs.width = width;
+		postInputs.height = height;
+		postInputs.view = &view;
+		postInputs.hdrResolved = hdrResolved;
+		postInputs.finalTarget = finalTarget;
+		postInputs.prepassDepth = prepassDepth;
+		postInputs.prepassNormal = prepassNormal;
+		postInputs.prepassId = prepassId;
+		postInputs.edgeGroups = &edgeGroups_;
+		postInputs.stats = &stats_;
+		auto postPasses = post_.addPrepassPasses(frameGraph_, postInputs, pipelines_);
+		if (!postPasses)
+			return makeError(postPasses.error().message, postPasses.error().code);
 		{
 			ForwardPassInputs inputs;
 			inputs.color = hdrMsaa;
@@ -352,18 +374,7 @@ Result<void> Renderer::render(
 			inputs.drawRecorder = drawRecorder;
 			ForwardPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
 		}
-		PostFrameInputs postInputs;
-		postInputs.width = width;
-		postInputs.height = height;
-		postInputs.view = &view;
-		postInputs.hdrResolved = hdrResolved;
-		postInputs.finalTarget = finalTarget;
-		postInputs.prepassDepth = prepassDepth;
-		postInputs.prepassNormal = prepassNormal;
-		postInputs.prepassId = prepassId;
-		postInputs.edgeGroups = &edgeGroups_;
-		postInputs.stats = &stats_;
-		if (auto result = post_.addPasses(frameGraph_, postInputs, pipelines_); !result)
+		if (auto result = post_.addPasses(frameGraph_, postInputs, *postPasses, pipelines_); !result)
 			return result;
 
 		++stats_.wgpuCalls;

@@ -109,8 +109,11 @@ public:
 	void setStats(eos::gpu::FrameStats* stats) noexcept { stats_ = stats; }
 
 	// Clears the pass list and per-frame resources, advances the frame counter,
-	// and keeps the persistent descriptor pools.
-	void beginFrame();
+	// and (by default) advances the pool epoch. Renderers pass false for each
+	// view render and advance the pool epoch once per application frame so
+	// multiple views share one cache epoch.
+	void beginFrame(bool nextPoolEpoch = true);
+	void advancePoolEpoch() noexcept { ++poolEpoch_; }
 
 	FrameTextureHandle createTexture(const TextureDesc& descriptor);
 	FrameTextureHandle importTexture(wgpu::Texture texture, wgpu::TextureView view, std::string_view label = {});
@@ -123,6 +126,8 @@ public:
 	void preserve(FrameBufferHandle handle);
 
 	PassBuilder addPass(std::string_view name);
+	// Declares a compute pass; the execute callback opens and ends its own
+	// wgpu::ComputePassEncoder from PassContext::encoder.
 	PassBuilder addComputePass(std::string_view name);
 
 	// Computes the live pass set, assigns pooled resources and prunes idle pool
@@ -145,6 +150,7 @@ public:
 	[[nodiscard]] size_t passCount() const noexcept { return passes_.size(); }
 	[[nodiscard]] size_t livePassCount() const;
 	[[nodiscard]] std::string dumpJson() const;
+	[[nodiscard]] std::span<const std::string> validationMessages() const noexcept { return validationMessages_; }
 
 	[[nodiscard]] bool isTextureImported(FrameTextureHandle handle) const noexcept;
 	[[nodiscard]] bool isBufferImported(FrameBufferHandle handle) const noexcept;
@@ -153,6 +159,9 @@ public:
 	[[nodiscard]] size_t pooledTextureCount() const noexcept { return texturePool_.size(); }
 	[[nodiscard]] size_t pooledBufferCount() const noexcept { return bufferPool_.size(); }
 	[[nodiscard]] uint64_t frameIndex() const noexcept { return frameIndex_; }
+	[[nodiscard]] uint64_t poolEpoch() const noexcept { return poolEpoch_; }
+	[[nodiscard]] uint64_t textureCreations() const noexcept { return textureCreations_; }
+	[[nodiscard]] uint64_t bufferCreations() const noexcept { return bufferCreations_; }
 
 private:
 	struct Pass {
@@ -222,7 +231,12 @@ private:
 	std::vector<TextureEntry> textures_;
 	std::vector<BufferEntry> buffers_;
 	std::vector<bool> live_;
+	std::vector<std::string> validationMessages_;
+	std::vector<std::string> cullReasons_;
 	uint64_t frameIndex_ = 0;
+	uint64_t poolEpoch_ = 0;
+	uint64_t textureCreations_ = 0;
+	uint64_t bufferCreations_ = 0;
 	bool compiled_ = false;
 	eos::gpu::TimestampQueries* timestamps_ = nullptr;
 	eos::gpu::FrameStats* stats_ = nullptr;

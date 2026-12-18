@@ -153,6 +153,10 @@ bool testFrameGraphCsmEdges(eos::samples::HeadlessHarness& harness) {
 	}
 	const boost::json::value document = boost::json::parse(renderer.frameGraphJson());
 	const boost::json::object& object = document.as_object();
+	if (!object.at("validation").as_array().empty()) {
+		std::fprintf(stderr, "normal frame graph reported validation diagnostics\n");
+		return false;
+	}
 	int32_t csmIndex = -1;
 	for (const boost::json::value& value : object.at("resources").as_array()) {
 		const boost::json::object& resource = value.as_object();
@@ -183,6 +187,14 @@ bool testFrameGraphCsmEdges(eos::samples::HeadlessHarness& harness) {
 			if (!hasIndex("writes")) {
 				std::fprintf(
 					stderr, "%.*s did not write the CSM resource\n", static_cast<int>(name.size()), name.data());
+				return false;
+			}
+			if (!pass.at("live").as_bool() || pass.at("sideEffect").as_bool()) {
+				std::fprintf(
+					stderr,
+					"%.*s should be live via its imported write edge, not sideEffect\n",
+					static_cast<int>(name.size()),
+					name.data());
 				return false;
 			}
 			shadowWrites = true;
@@ -445,22 +457,300 @@ bool testBindGroupCacheBounded(eos::samples::HeadlessHarness& harness) {
 	for (uint32_t iteration = 0; iteration < 50; ++iteration) {
 		const uint32_t width = 64 + (iteration % 7) * 8;
 		const uint32_t height = 64 + (iteration % 5) * 8;
+		renderer.beginFrame();
 		if (auto result =
 				renderer.render(scene, view, harness.targetView(), wgpu::TextureFormat::RGBA8Unorm, width, height);
 			!result) {
 			std::fprintf(stderr, "bounded cache render failed: %s\n", result.error().message.c_str());
 			return false;
 		}
-		const size_t cap = eos::render::FullscreenPass::kMaxCachedBindGroupsPerGroup;
-		if (renderer.postBindGroupCacheSize(FullscreenPassId::BloomDown, 0) > cap ||
-			renderer.postBindGroupCacheSize(FullscreenPassId::BloomUp, 0) > cap ||
-			renderer.postBindGroupCacheSize(FullscreenPassId::Output, 0) > cap ||
-			renderer.postBindGroupCacheSize(FullscreenPassId::Output, 1) > cap) {
-			std::fprintf(stderr, "post bind-group cache exceeded cap at iteration %u\n", iteration);
+		const auto withinCap = [&](FullscreenPassId id, uint32_t group) {
+			return renderer.postBindGroupCacheSize(id, group) <= renderer.postBindGroupCacheCapacity(id);
+		};
+		if (!withinCap(FullscreenPassId::BloomDown, 0) || !withinCap(FullscreenPassId::BloomUp, 0) ||
+			!withinCap(FullscreenPassId::Output, 0) || !withinCap(FullscreenPassId::Output, 1)) {
+			std::fprintf(
+				stderr,
+				"post bind-group cache exceeded cap at iteration %u: bloomDown=%zu/%u bloomUp=%zu/%u "
+				"out0=%zu/%u out1=%zu/%u\n",
+				iteration,
+				renderer.postBindGroupCacheSize(FullscreenPassId::BloomDown, 0),
+				renderer.postBindGroupCacheCapacity(FullscreenPassId::BloomDown),
+				renderer.postBindGroupCacheSize(FullscreenPassId::BloomUp, 0),
+				renderer.postBindGroupCacheCapacity(FullscreenPassId::BloomUp),
+				renderer.postBindGroupCacheSize(FullscreenPassId::Output, 0),
+				renderer.postBindGroupCacheCapacity(FullscreenPassId::Output),
+				renderer.postBindGroupCacheSize(FullscreenPassId::Output, 1),
+				renderer.postBindGroupCacheCapacity(FullscreenPassId::Output));
 			return false;
 		}
 	}
 	return checkDeviceErrors(harness, "bounded cache");
+}
+
+bool testPostTargetPooling(eos::samples::HeadlessHarness& harness) {
+	eos::render::Renderer& renderer = harness.renderer();
+	const eos::samples::MeshData cube = eos::samples::makeCubeMesh();
+	auto mesh = eos::samples::addSampleMesh(renderer, cube);
+	if (!mesh) {
+		std::fprintf(stderr, "pooling mesh failed: %s\n", mesh.error().message.c_str());
+		return false;
+	}
+	const uint8_t flat[4] = {255, 255, 255, 255};
+	const eos::render::TextureLevelView level{flat, 1, 1};
+	const eos::render::MaterialTexture texture{
+		"albedoTex", std::span<const eos::render::TextureLevelView>(&level, 1), true};
+	eos::render::MaterialDesc desc;
+	desc.definition = "lit_pbcel";
+	desc.baseColor = {1.0f, 0.6f, 0.45f, 1.0f};
+	desc.textures = std::span<const eos::render::MaterialTexture>(&texture, 1);
+	auto material = renderer.addMaterial(desc);
+	if (!material) {
+		std::fprintf(stderr, "pooling material failed: %s\n", material.error().message.c_str());
+		return false;
+	}
+	auto edgeGroup = renderer.createEdgeGroup();
+	if (!edgeGroup) {
+		std::fprintf(stderr, "pooling edge group failed: %s\n", edgeGroup.error().message.c_str());
+		return false;
+	}
+	if (auto result = renderer.configureEdgeGroup(*edgeGroup, {}); !result) {
+		std::fprintf(stderr, "pooling edge configure failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	eos::world::Scene scene;
+	scene.camera.position = {0.0f, 0.0f, 5.0f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.lights.keyLight().illuminance = 100000.0f;
+	const eos::world::Entity entity = scene.create();
+	scene.renderables().add(entity, {.mesh = *mesh, .material = *material});
+	eos::render::View view;
+	view.outputTransform = 0;
+	view.shadows = false;
+	view.bloom.enabled = true;
+	view.bloom.threshold = 0.0f;
+	if (auto result = harness.prepare(scene); !result) {
+		std::fprintf(stderr, "pooling prepare failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (!waitReady(harness, view, "pooling"))
+		return false;
+	renderer.beginFrame();
+	if (auto result = renderer.render(
+			scene, view, harness.targetView(), wgpu::TextureFormat::RGBA8Unorm, harness.width(), harness.height());
+		!result) {
+		std::fprintf(stderr, "pooling render failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	const boost::json::value document = boost::json::parse(renderer.frameGraphJson());
+	const boost::json::object& object = document.as_object();
+	int32_t prepassNormalSlot = -1;
+	int32_t hdrResolvedSlot = -1;
+	std::vector<int32_t> slots;
+	for (const boost::json::value& value : object.at("resources").as_array()) {
+		const boost::json::object& resource = value.as_object();
+		if (resource.at("type") != "texture")
+			continue;
+		const int32_t slot = static_cast<int32_t>(resource.at("poolSlot").as_int64());
+		const std::string_view label = resource.at("label").as_string();
+		if (label == "prepass normal")
+			prepassNormalSlot = slot;
+		if (label == "hdr resolved")
+			hdrResolvedSlot = slot;
+		if (slot >= 0 && std::find(slots.begin(), slots.end(), slot) == slots.end())
+			slots.push_back(slot);
+	}
+	if (prepassNormalSlot < 0 || prepassNormalSlot != hdrResolvedSlot) {
+		std::fprintf(
+			stderr,
+			"post targets were not pooled: prepass normal slot=%d hdr resolved slot=%d\n",
+			prepassNormalSlot,
+			hdrResolvedSlot);
+		return false;
+	}
+	if (slots.size() > 10) {
+		std::fprintf(stderr, "edges+bloom frame used %zu pooled texture slots, expected <= 10\n", slots.size());
+		return false;
+	}
+	if (auto result = renderer.destroyEdgeGroup(*edgeGroup); !result) {
+		std::fprintf(stderr, "pooling edge destroy failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	return checkDeviceErrors(harness, "post target pooling");
+}
+
+bool testMultiViewPoolEpoch(eos::samples::HeadlessHarness& harness) {
+	eos::render::Renderer& renderer = harness.renderer();
+	const eos::samples::MeshData cube = eos::samples::makeCubeMesh();
+	auto mesh = eos::samples::addSampleMesh(renderer, cube);
+	if (!mesh) {
+		std::fprintf(stderr, "multiview mesh failed: %s\n", mesh.error().message.c_str());
+		return false;
+	}
+	const uint8_t flat[4] = {255, 255, 255, 255};
+	const eos::render::TextureLevelView level{flat, 1, 1};
+	const eos::render::MaterialTexture texture{
+		"albedoTex", std::span<const eos::render::TextureLevelView>(&level, 1), true};
+	eos::render::MaterialDesc desc;
+	desc.definition = "lit_pbcel";
+	desc.baseColor = {1.0f, 0.6f, 0.45f, 1.0f};
+	desc.textures = std::span<const eos::render::MaterialTexture>(&texture, 1);
+	auto material = renderer.addMaterial(desc);
+	if (!material) {
+		std::fprintf(stderr, "multiview material failed: %s\n", material.error().message.c_str());
+		return false;
+	}
+	eos::world::Scene scene;
+	scene.camera.position = {0.0f, 0.0f, 5.0f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.lights.keyLight().illuminance = 100000.0f;
+	const eos::world::Entity entity = scene.create();
+	scene.renderables().add(entity, {.mesh = *mesh, .material = *material});
+	eos::render::View view;
+	view.outputTransform = 0;
+	view.shadows = false;
+	view.bloom.enabled = true;
+	view.bloom.threshold = 0.0f;
+	if (auto result = harness.prepare(scene); !result) {
+		std::fprintf(stderr, "multiview prepare failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (!waitReady(harness, view, "multiview"))
+		return false;
+	const std::array<std::pair<uint32_t, uint32_t>, 4> sizes{{{64, 64}, {72, 72}, {80, 80}, {96, 96}}};
+	std::array<wgpu::Texture, 4> targets{};
+	std::array<wgpu::TextureView, 4> targetViews{};
+	const wgpu::Device& device = harness.context().device();
+	for (size_t index = 0; index < sizes.size(); ++index) {
+		wgpu::TextureDescriptor descriptor{};
+		descriptor.label = "multiview target";
+		descriptor.size = {sizes[index].first, sizes[index].second, 1};
+		descriptor.format = wgpu::TextureFormat::RGBA8Unorm;
+		descriptor.usage = wgpu::TextureUsage::RenderAttachment;
+		targets[index] = device.CreateTexture(&descriptor);
+		targetViews[index] = targets[index].CreateView();
+	}
+	const auto renderAll = [&]() -> bool {
+		renderer.beginFrame();
+		for (size_t index = 0; index < sizes.size(); ++index) {
+			if (auto result = renderer.render(
+					scene,
+					view,
+					targetViews[index],
+					wgpu::TextureFormat::RGBA8Unorm,
+					sizes[index].first,
+					sizes[index].second);
+				!result) {
+				std::fprintf(stderr, "multiview render failed: %s\n", result.error().message.c_str());
+				return false;
+			}
+		}
+		return true;
+	};
+	if (!renderAll())
+		return false;
+	const uint64_t warmCreations = renderer.frameGraphTextureCreations();
+	for (int frame = 0; frame < 3; ++frame) {
+		if (!renderAll())
+			return false;
+	}
+	if (renderer.frameGraphTextureCreations() != warmCreations) {
+		std::fprintf(
+			stderr,
+			"multiview frame graph recreated textures: before=%llu after=%llu\n",
+			static_cast<unsigned long long>(warmCreations),
+			static_cast<unsigned long long>(renderer.frameGraphTextureCreations()));
+		return false;
+	}
+	return checkDeviceErrors(harness, "multi-view pool epoch");
+}
+
+bool testMultiViewBloomBindGroups(eos::samples::HeadlessHarness& harness) {
+	eos::render::Renderer& renderer = harness.renderer();
+	const eos::samples::MeshData cube = eos::samples::makeCubeMesh();
+	auto mesh = eos::samples::addSampleMesh(renderer, cube);
+	if (!mesh) {
+		std::fprintf(stderr, "bloom-cache mesh failed: %s\n", mesh.error().message.c_str());
+		return false;
+	}
+	const uint8_t flat[4] = {255, 255, 255, 255};
+	const eos::render::TextureLevelView level{flat, 1, 1};
+	const eos::render::MaterialTexture texture{
+		"albedoTex", std::span<const eos::render::TextureLevelView>(&level, 1), true};
+	eos::render::MaterialDesc desc;
+	desc.definition = "lit_pbcel";
+	desc.baseColor = {1.0f, 0.6f, 0.45f, 1.0f};
+	desc.textures = std::span<const eos::render::MaterialTexture>(&texture, 1);
+	auto material = renderer.addMaterial(desc);
+	if (!material) {
+		std::fprintf(stderr, "bloom-cache material failed: %s\n", material.error().message.c_str());
+		return false;
+	}
+	eos::world::Scene scene;
+	scene.camera.position = {0.0f, 0.0f, 5.0f};
+	scene.camera.target = {0.0f, 0.0f, 0.0f};
+	scene.lights.keyLight().illuminance = 100000.0f;
+	const eos::world::Entity entity = scene.create();
+	scene.renderables().add(entity, {.mesh = *mesh, .material = *material});
+	eos::render::View view;
+	view.outputTransform = 0;
+	view.shadows = false;
+	view.bloom.enabled = true;
+	view.bloom.threshold = 0.0f;
+	if (auto result = harness.prepare(scene); !result) {
+		std::fprintf(stderr, "bloom-cache prepare failed: %s\n", result.error().message.c_str());
+		return false;
+	}
+	if (!waitReady(harness, view, "bloom-cache"))
+		return false;
+	const std::array<std::pair<uint32_t, uint32_t>, 3> sizes{{{512, 512}, {576, 512}, {640, 512}}};
+	std::array<wgpu::Texture, 3> targets{};
+	std::array<wgpu::TextureView, 3> targetViews{};
+	const wgpu::Device& device = harness.context().device();
+	for (size_t index = 0; index < sizes.size(); ++index) {
+		wgpu::TextureDescriptor descriptor{};
+		descriptor.label = "bloom-cache target";
+		descriptor.size = {sizes[index].first, sizes[index].second, 1};
+		descriptor.format = wgpu::TextureFormat::RGBA8Unorm;
+		descriptor.usage = wgpu::TextureUsage::RenderAttachment;
+		targets[index] = device.CreateTexture(&descriptor);
+		targetViews[index] = targets[index].CreateView();
+	}
+	const auto renderAll = [&](uint32_t& created) -> bool {
+		created = 0;
+		renderer.beginFrame();
+		for (size_t index = 0; index < sizes.size(); ++index) {
+			if (auto result = renderer.render(
+					scene,
+					view,
+					targetViews[index],
+					wgpu::TextureFormat::RGBA8Unorm,
+					sizes[index].first,
+					sizes[index].second);
+				!result) {
+				std::fprintf(stderr, "bloom-cache render failed: %s\n", result.error().message.c_str());
+				return false;
+			}
+			created += renderer.stats().bindGroupsCreated;
+		}
+		return true;
+	};
+	uint32_t created = 0;
+	if (!renderAll(created))
+		return false;
+	const size_t downCached = renderer.postBindGroupCacheSize(FullscreenPassId::BloomDown, 0);
+	const size_t upCached = renderer.postBindGroupCacheSize(FullscreenPassId::BloomUp, 0);
+	if (downCached <= 16 || upCached <= 16) {
+		std::fprintf(stderr, "three bloom views did not fill past 16 bind groups: %zu/%zu\n", downCached, upCached);
+		return false;
+	}
+	if (!renderAll(created))
+		return false;
+	if (created != 0) {
+		std::fprintf(stderr, "three-view bloom bind groups were recreated every frame: %u\n", created);
+		return false;
+	}
+	return checkDeviceErrors(harness, "multi-view bloom bind groups");
 }
 
 bool testBloomLevel0Support(eos::samples::HeadlessHarness& harness) {
@@ -683,6 +973,12 @@ int main() {
 	if (!testSampleSceneMoveAssignment(harness))
 		return 1;
 	if (!testFrameGraphCsmEdges(harness))
+		return 1;
+	if (!testPostTargetPooling(harness))
+		return 1;
+	if (!testMultiViewPoolEpoch(harness))
+		return 1;
+	if (!testMultiViewBloomBindGroups(harness))
 		return 1;
 	if (!testBindGroupCacheBounded(harness))
 		return 1;

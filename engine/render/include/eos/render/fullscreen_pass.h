@@ -48,6 +48,7 @@ struct FullscreenPassConfig {
 	std::string materialName;
 	std::array<FullscreenPassGroupSpec, 2> groups{};
 	uint32_t groupCount = 1;
+	uint32_t maxCachedBindGroupsPerGroup = 16;
 };
 
 struct FullscreenPassBindings {
@@ -96,6 +97,7 @@ public:
 	// previous frame (for example after a target resize).
 	void beginFrame() noexcept;
 	[[nodiscard]] size_t cachedBindGroupCount(uint32_t group) const noexcept;
+	[[nodiscard]] uint32_t maxCachedBindGroupsPerGroup() const noexcept { return config_.maxCachedBindGroupsPerGroup; }
 
 private:
 	struct BindGroupKey {

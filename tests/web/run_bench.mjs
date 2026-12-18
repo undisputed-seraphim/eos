@@ -22,6 +22,8 @@ function parseArgs() {
     height: '64',
     allowSwiftShader: false,
     requireFrameTime: false,
+    machine: null,
+    driver: null,
   };
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; ++i) {
@@ -35,12 +37,14 @@ function parseArgs() {
     else if (argv[i] === '--height') args.height = argv[++i];
     else if (argv[i] === '--allow-swiftshader') args.allowSwiftShader = true;
     else if (argv[i] === '--require-frame-time') args.requireFrameTime = true;
+    else if (argv[i] === '--machine') args.machine = argv[++i];
+    else if (argv[i] === '--driver') args.driver = argv[++i];
     else throw new Error(`unknown argument: ${argv[i]}`);
   }
   if (!args.app || !args.root) {
     throw new Error(
       'usage: run_bench.mjs --app FILE --root DIR [--out FILE] [--scene scale|characters] ' +
-        '[--frames N] [--warmup N] [--width N] [--height N]'
+        '[--frames N] [--warmup N] [--width N] [--height N] [--machine NAME] [--driver VERSION]'
     );
   }
   return args;
@@ -77,6 +81,8 @@ async function main() {
     });
     query.set('scene', args.scene);
     if (args.allowSwiftShader) query.set('allow_swiftshader', '1');
+    if (args.machine) query.set('machine', args.machine);
+    if (args.driver) query.set('driver', args.driver);
     await page.goto(`http://127.0.0.1:${port}/${relative}?${query.toString()}`);
     await page.waitForFunction(() => window.eosBenchDone === true, null, { timeout: 300000 });
     const error = await page.evaluate(() => window.eosBenchError ?? null);
@@ -96,10 +102,12 @@ async function main() {
       'warmupFrames',
       'measuredFrames',
       'timestampQuery',
+      'timestampResolutionNs',
       'gpuMsPerPass',
       'cpuMs',
       'renderMs',
       'frameTimeMs',
+      'latencyMs',
       'stats',
       'adapter',
       'droppedFrames',
@@ -120,6 +128,10 @@ async function main() {
     }
     if (args.requireFrameTime && (!result.frameTimeMs || result.frameTimeMs.samples !== Number(args.frames))) {
       console.error('bench result is missing frameTimeMs');
+      return 1;
+    }
+    if (args.requireFrameTime && (!result.latencyMs || result.latencyMs.samples !== Number(args.frames))) {
+      console.error('bench result is missing latencyMs');
       return 1;
     }
     const json = JSON.stringify(result, null, 2) + '\n';

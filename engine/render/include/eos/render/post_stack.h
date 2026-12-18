@@ -27,6 +27,10 @@ class UploadRing;
 
 namespace eos::render {
 
+struct PostFramePasses {
+	FrameTextureHandle edgeMask;
+};
+
 struct PostFrameInputs {
 	uint32_t width = 0;
 	uint32_t height = 0;
@@ -78,8 +82,15 @@ public:
 		const EdgeGroupRegistry& edgeGroups,
 		eos::gpu::UploadRing& upload);
 
-	[[nodiscard]] Result<void>
-	addPasses(FrameGraph& graph, const PostFrameInputs& inputs, const eos::gpu::PipelineCache& pipelines);
+	// Edge-mask consumes the prepass targets and may be declared before the
+	// forward pass so its transient lifetime does not overlap later post targets.
+	[[nodiscard]] Result<PostFramePasses>
+	addPrepassPasses(FrameGraph& graph, const PostFrameInputs& inputs, const eos::gpu::PipelineCache& pipelines);
+	[[nodiscard]] Result<void> addPasses(
+		FrameGraph& graph,
+		const PostFrameInputs& inputs,
+		const PostFramePasses& passes,
+		const eos::gpu::PipelineCache& pipelines);
 
 	[[nodiscard]] bool edgesConfigured() const noexcept;
 	[[nodiscard]] bool edgesActive(const EdgeGroupRegistry& edgeGroups) const noexcept;
@@ -88,6 +99,9 @@ public:
 	}
 	[[nodiscard]] size_t bindGroupCacheSize(FullscreenPassId id, uint32_t group) const noexcept {
 		return postPasses_[static_cast<size_t>(id)].cachedBindGroupCount(group);
+	}
+	[[nodiscard]] uint32_t bindGroupCacheCapacity(FullscreenPassId id) const noexcept {
+		return postPasses_[static_cast<size_t>(id)].maxCachedBindGroupsPerGroup();
 	}
 
 private:
