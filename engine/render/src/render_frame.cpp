@@ -105,15 +105,20 @@ Result<void> Renderer::updateFrameData(const View& view, uint32_t width, uint32_
 		ObjectData& object = objectData_[slot];
 		const uint32_t skin = deform_.resolve(item.skin);
 		const SkinResource* skinResource = deform_.get(item.skin);
-		const Mesh* itemMesh = findMesh(item.mesh);
+		const Mesh* itemMesh = entry.mesh;
 		const bool meshSkinned =
 			itemMesh != nullptr &&
 			(itemMesh->featureMask & eos::material::featureBit(eos::material::Feature::Skinning)) != 0;
 		const bool paletteUsable = skin != 0 && skinResource != nullptr && !skinResource->palette.empty() &&
 								   itemMesh != nullptr && itemMesh->maxJointIndex < skinResource->palette.size();
 		const bool skinned = meshSkinned && paletteUsable;
-		object.model = skinned ? eos::math::Mat4f::identity() : item.transform;
-		object.normalMatrix = skinned ? eos::math::Mat4f::identity() : eos::math::normalMatrix4(item.transform);
+		if (skinned) {
+			object.model = eos::math::Mat4f::identity();
+			object.normalMatrix = eos::math::Mat4f::identity();
+		} else if (object.model.data != item.transform.data) {
+			object.model = item.transform;
+			object.normalMatrix = eos::math::normalMatrix4(item.transform);
+		}
 		object.id = item.objectId;
 		object.edgeGroup = edgeGroups_.resolve(item.edgeGroup);
 		object.characterIndex = characters_.resolve(item.character);

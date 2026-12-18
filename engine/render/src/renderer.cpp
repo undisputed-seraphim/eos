@@ -1367,8 +1367,34 @@ Result<bool> Renderer::resolveDrawItem(
 	DrawListEntry& entry,
 	bool failFast,
 	FlatMap<uint32_t, FlatMap<PassVariantKey, PipelineRef>>& resolved,
-	FlatMap<uint32_t, std::vector<eos::material::PassKind>>& materialPasses) {
-	RenderItem item = source;
+	FlatMap<uint32_t, std::vector<eos::material::PassKind>>& materialPasses,
+	ResolveMemo& memo) {
+	const uint32_t stencil = resolvedStencilReference(source);
+	const ResolveMemoKey memoKey{
+		source.mesh.index,
+		source.material.index,
+		source.queue,
+		source.priority,
+		stencil,
+	};
+	const auto cached = memo.find(memoKey);
+	if (cached != memo.end()) {
+		const ResolveMemoValue& value = cached->second;
+		entry.mesh = value.mesh;
+		entry.passes = value.passes;
+		entry.transparent = value.transparent;
+		entry.depthWrite = value.depthWrite;
+		RenderItem& item = entry.item;
+		item.featureMask = value.featureMask;
+		item.requiredFeatureMask = value.requiredFeatureMask;
+		item.specializationMask = value.specializationMask;
+		item.forwardPipeline = value.forwardPipeline;
+		item.drawable = true;
+		entry.stencilReference = stencil;
+		return true;
+	}
+
+	RenderItem& item = entry.item;
 	Mesh* mesh = findMesh(item.mesh);
 	MaterialInstance* material = findMaterial(item.material);
 	if (mesh == nullptr || material == nullptr) {
@@ -1397,16 +1423,16 @@ Result<bool> Renderer::resolveDrawItem(
 	item.requiredFeatureMask = mesh->featureMask;
 	item.specializationMask = material->specializations;
 	item.drawable = true;
+	entry.mesh = mesh;
+	entry.transparent = transparent(*material);
+	entry.depthWrite = material->renderState.depthWrite;
+	entry.stencilReference = stencil;
 
 	auto foundPasses = materialPasses.find(materialIndex);
 	if (foundPasses == materialPasses.end()) {
 		foundPasses = materialPasses.emplace(materialIndex, requiredPasses(definition, *material)).first;
 	}
 	auto& materialRefs = resolved[materialIndex];
-	entry.passes = {};
-	entry.item = item;
-	entry.transparent = transparent(*material);
-	entry.depthWrite = material->renderState.depthWrite;
 
 	const auto fillState = [&](eos::material::PassKind kind, bool transparentPass, uint32_t passMask, PipelineRef ref) {
 		DrawPassState& state = entry.pass(kind);
@@ -1468,8 +1494,15 @@ Result<bool> Renderer::resolveDrawItem(
 			kind == eos::material::PassKind::Forward || kind == eos::material::PassKind::Outline;
 		fillState(kind, transparentPass, passMask, *ref);
 	}
-	entry.item = item;
-	entry.stencilReference = resolvedStencilReference(item);
+	ResolveMemoValue& value = memo[memoKey];
+	value.passes = entry.passes;
+	value.mesh = mesh;
+	value.transparent = entry.transparent;
+	value.depthWrite = entry.depthWrite;
+	value.featureMask = item.featureMask;
+	value.requiredFeatureMask = item.requiredFeatureMask;
+	value.specializationMask = item.specializationMask;
+	value.forwardPipeline = item.forwardPipeline;
 	return true;
 }
 
@@ -1534,20 +1567,22 @@ Result<void> Renderer::prepareScene(world::Scene& scene, wgpu::TextureFormat for
 	skinBoundsCache_.clear();
 	FlatMap<uint32_t, FlatMap<PassVariantKey, PipelineRef>> resolved;
 	FlatMap<uint32_t, std::vector<eos::material::PassKind>> materialPasses;
+	ResolveMemo memo;
+	memo.reserve(std::min<size_t>(sceneExtractor_.items().size(), 1024));
 	DrawListResolver resolver;
 	resolver.resolveItem = [&](const RenderItem& source, DrawListEntry& entry) -> Result<bool> {
-		return resolveDrawItem(source, entry, failFast, resolved, materialPasses);
+		return resolveDrawItem(source, entry, failFast, resolved, materialPasses, memo);
 	};
-	resolver.worldBounds = [this](const RenderItem& item) { return worldBoundsFor(item); };
+	resolver.worldBounds = [this](const RenderItem& item, const Mesh* mesh) { return worldBoundsFor(item, mesh); };
 	resolver.stencilReference = [this](const RenderItem& item) { return resolvedStencilReference(item); };
-	resolver.isStatic = [this](const RenderItem& item) {
-		const Mesh* mesh = findMesh(item.mesh);
+	resolver.isStatic = [](const RenderItem&, const Mesh* mesh) {
 		if (mesh == nullptr)
 			return false;
 		return (mesh->featureMask & (eos::material::featureBit(eos::material::Feature::Skinning) |
 									 eos::material::featureBit(eos::material::Feature::Morph))) == 0;
 	};
-	if (auto result = drawList_.resolve(sceneExtractor_.items(), sceneExtractor_.camera(), &scene, resolver, failFast);
+	if (auto result =
+			drawList_.resolve(sceneExtractor_.items(), sceneExtractor_.camera(), scene.id(), resolver, failFast);
 		!result) {
 		return result;
 	}

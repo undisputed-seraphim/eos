@@ -24,8 +24,9 @@ bool forwardSortLess(const ForwardSortKey& a, const ForwardSortKey& b) noexcept 
 	return false;
 }
 
-void DrawListBuilder::updateStaticSlots(uintptr_t sceneKey) {
+void DrawListBuilder::updateStaticSlots(uint64_t sceneKey, uint64_t frame) {
 	auto& segment = staticSegments_[sceneKey];
+	segment.lastSeenFrame = frame;
 	bool membershipChanged = false;
 	size_t staticCount = 0;
 	for (const DrawListEntry& entry : entries_) {
@@ -83,12 +84,18 @@ void DrawListBuilder::updateStaticSlots(uintptr_t sceneKey) {
 		if (found != segment.indexByObjectId.end())
 			entry.instanceIndex = found->second;
 	}
+	for (auto it = staticSegments_.begin(); it != staticSegments_.end();) {
+		if (it->first != sceneKey && frame - it->second.lastSeenFrame > kStaticSegmentRetentionFrames)
+			it = staticSegments_.erase(it);
+		else
+			++it;
+	}
 }
 
 Result<void> DrawListBuilder::resolve(
 	std::span<const RenderItem> items,
 	const eos::world::Camera& camera,
-	const void* sceneKey,
+	uint64_t sceneKey,
 	const DrawListResolver& resolver,
 	bool failFast) {
 	if (!resolver.resolveItem || !resolver.worldBounds)
@@ -106,46 +113,49 @@ Result<void> DrawListBuilder::resolve(
 	stats_.depthQueries = 0;
 	stats_.culledItems = 0;
 	for (const RenderItem& source : items) {
-		DrawListEntry entry;
+		entries_.emplace_back();
+		DrawListEntry& entry = entries_.back();
 		entry.item = source;
 		auto resolved = resolver.resolveItem(source, entry);
 		if (!resolved) {
+			entries_.pop_back();
 			if (failFast)
 				return makeError(resolved.error().message, resolved.error().code);
 			++stats_.culledItems;
 			continue;
 		}
 		if (!*resolved) {
+			entries_.pop_back();
 			++stats_.culledItems;
 			continue;
 		}
-		entry.bounds = resolver.worldBounds(source);
+		entry.bounds = resolver.worldBounds(entry.item, entry.mesh);
 		++stats_.boundsQueries;
 		entry.depth = sortDepth(entry.bounds, eos::math::Mat4f::identity(), camera.position);
 		++stats_.depthQueries;
 		if (resolver.stencilReference)
-			entry.stencilReference = resolver.stencilReference(source);
+			entry.stencilReference = resolver.stencilReference(entry.item);
 		if (resolver.isStatic)
-			entry.staticItem = resolver.isStatic(source);
-		entries_.push_back(std::move(entry));
+			entry.staticItem = resolver.isStatic(entry.item, entry.mesh);
 	}
-	updateStaticSlots(reinterpret_cast<uintptr_t>(sceneKey));
+	updateStaticSlots(sceneKey, ++frameCounter_);
 
 	if (resolver.cull) {
-		std::vector<DrawListEntry> visible;
-		visible.reserve(entries_.size());
-		for (DrawListEntry& entry : entries_) {
-			if (!resolver.cull(entry)) {
+		size_t write = 0;
+		for (size_t read = 0; read < entries_.size(); ++read) {
+			if (!resolver.cull(entries_[read])) {
 				++stats_.culledItems;
 				continue;
 			}
-			visible.push_back(std::move(entry));
+			if (write != read)
+				entries_[write] = std::move(entries_[read]);
+			++write;
 		}
-		entries_ = std::move(visible);
+		entries_.resize(write);
 	}
 	stats_.resolvedItems = static_cast<uint32_t>(entries_.size());
 	// Dynamic entries receive their per-frame indices during sort().
-	const auto segment = staticSegments_.find(reinterpret_cast<uintptr_t>(sceneKey));
+	const auto segment = staticSegments_.find(sceneKey);
 	staticCount_ = segment != staticSegments_.end() ? static_cast<uint32_t>(segment->second.keys.size()) : 0u;
 	instanceCount_ = staticCount_;
 	return {};
@@ -374,7 +384,7 @@ void DrawListBuilder::batch() {
 Result<void> DrawListBuilder::build(
 	std::span<const RenderItem> items,
 	const eos::world::Camera& camera,
-	const void* sceneKey,
+	uint64_t sceneKey,
 	const DrawListResolver& resolver,
 	bool failFast) {
 	if (auto result = resolve(items, camera, sceneKey, resolver, failFast); !result)
@@ -390,6 +400,7 @@ void DrawListBuilder::clear() noexcept {
 	opaque_.clear();
 	transparent_.clear();
 	staticSegments_.clear();
+	frameCounter_ = 0;
 	activeStaticKeys_.clear();
 	indexScratch_.clear();
 	sortedScratch_.clear();

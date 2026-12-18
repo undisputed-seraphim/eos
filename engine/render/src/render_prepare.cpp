@@ -6,8 +6,7 @@
 
 namespace eos::render {
 
-eos::math::AABB Renderer::worldBoundsFor(const RenderItem& item) const noexcept {
-	const Mesh* mesh = findMesh(item.mesh);
+eos::math::AABB Renderer::worldBoundsFor(const RenderItem& item, const Mesh* mesh) const noexcept {
 	if (mesh == nullptr)
 		return eos::math::AABB::empty();
 	const uint32_t skin = deform_.resolve(item.skin);

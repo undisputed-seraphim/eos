@@ -326,6 +326,41 @@ private:
 	};
 	static_assert(sizeof(CharacterData) == 48);
 
+	struct ResolveMemoKey {
+		uint32_t mesh = 0;
+		uint32_t material = 0;
+		uint32_t queue = 0;
+		uint32_t priority = 0;
+		uint32_t stencil = 0;
+
+		[[nodiscard]] bool operator==(const ResolveMemoKey&) const noexcept = default;
+	};
+
+	struct ResolveMemoKeyHash {
+		[[nodiscard]] size_t operator()(const ResolveMemoKey& key) const noexcept {
+			size_t seed = 0;
+			eos::hashCombine(seed, key.mesh);
+			eos::hashCombine(seed, key.material);
+			eos::hashCombine(seed, key.queue);
+			eos::hashCombine(seed, key.priority);
+			eos::hashCombine(seed, key.stencil);
+			return seed;
+		}
+	};
+
+	struct ResolveMemoValue {
+		std::array<DrawPassState, eos::material::kPassKindCount> passes{};
+		const Mesh* mesh = nullptr;
+		bool transparent = false;
+		bool depthWrite = true;
+		uint32_t featureMask = 0;
+		uint32_t requiredFeatureMask = 0;
+		uint32_t specializationMask = 0;
+		uint32_t forwardPipeline = UINT32_MAX;
+	};
+
+	using ResolveMemo = boost::unordered_flat_map<ResolveMemoKey, ResolveMemoValue, ResolveMemoKeyHash>;
+
 	[[nodiscard]] static bool transparent(const MaterialInstance& material) noexcept {
 		return material.renderState.blend != eos::material::BlendMode::Opaque;
 	}
@@ -356,7 +391,7 @@ private:
 	requiredPasses(const MaterialDefinition& definition, const MaterialInstance& material) const;
 	[[nodiscard]] static std::string meshDiagnostic(const Mesh* mesh, uint32_t meshIndex);
 	[[nodiscard]] uint32_t resolvedStencilReference(const RenderItem& item) const noexcept;
-	[[nodiscard]] eos::math::AABB worldBoundsFor(const RenderItem& item) const noexcept;
+	[[nodiscard]] eos::math::AABB worldBoundsFor(const RenderItem& item, const Mesh* mesh) const noexcept;
 	Result<void> prepareScene(eos::world::Scene& scene, wgpu::TextureFormat format, bool failFast = true);
 	Result<void> updateFrameData(const View& view, uint32_t width, uint32_t height);
 	Result<bool> resolveDrawItem(
@@ -364,7 +399,8 @@ private:
 		DrawListEntry& entry,
 		bool failFast,
 		FlatMap<uint32_t, FlatMap<PassVariantKey, PipelineRef>>& resolved,
-		FlatMap<uint32_t, std::vector<eos::material::PassKind>>& materialPasses);
+		FlatMap<uint32_t, std::vector<eos::material::PassKind>>& materialPasses,
+		ResolveMemo& memo);
 	Result<void> requestPreparedPipelines();
 	void eraseDefinitionPipelines(uint32_t definition);
 	void eraseOwnerPipelines(PipelineOwner owner);

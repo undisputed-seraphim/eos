@@ -15,6 +15,7 @@ using eos::material::PassKind;
 using eos::render::DrawListBuilder;
 using eos::render::DrawListEntry;
 using eos::render::DrawListResolver;
+using eos::render::Mesh;
 using eos::render::PipelineRef;
 using eos::render::SceneExtractor;
 
@@ -58,13 +59,13 @@ struct DrawListFixture {
 			forward.priority = 0;
 			return true;
 		};
-		hooks.worldBounds = [this](const eos::render::RenderItem& item) {
+		hooks.worldBounds = [this](const eos::render::RenderItem& item, const Mesh*) {
 			++boundsCalls;
 			const eos::math::AABB cube{{-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}};
 			return eos::math::transformed(cube, item.transform);
 		};
 		hooks.stencilReference = [](const eos::render::RenderItem&) { return 7u; };
-		hooks.isStatic = [](const eos::render::RenderItem& item) { return item.objectId <= 3; };
+		hooks.isStatic = [](const eos::render::RenderItem& item, const Mesh*) { return item.objectId <= 3; };
 		if (culledObjectId != 0) {
 			hooks.cull = [this](const DrawListEntry& entry) { return entry.item.objectId != culledObjectId; };
 		}
@@ -74,12 +75,13 @@ struct DrawListFixture {
 	eos::Result<void> build(const DrawListResolver& hooks = {}) {
 		(void)sceneData->extractor.extract(sceneData->scene);
 		const DrawListResolver resolved = hooks.resolveItem ? hooks : resolver();
-		return builder.build(sceneData->extractor.items(), sceneData->extractor.camera(), &sceneData->scene, resolved);
+		return builder.build(
+			sceneData->extractor.items(), sceneData->extractor.camera(), sceneData->scene.id(), resolved);
 	}
 
 	eos::Result<void> buildScene(SceneData& target) {
 		(void)target.extractor.extract(target.scene);
-		return builder.build(target.extractor.items(), target.extractor.camera(), &target.scene, resolver());
+		return builder.build(target.extractor.items(), target.extractor.camera(), target.scene.id(), resolver());
 	}
 
 	const DrawListEntry* find(uint32_t objectId) const {
@@ -97,7 +99,10 @@ BOOST_AUTO_TEST_CASE(resolve_computes_bounds_and_depth_once) {
 	DrawListResolver hooks = fixture.resolver();
 	(void)fixture.sceneData->extractor.extract(fixture.sceneData->scene);
 	auto result = fixture.builder.resolve(
-		fixture.sceneData->extractor.items(), fixture.sceneData->extractor.camera(), &fixture.sceneData->scene, hooks);
+		fixture.sceneData->extractor.items(),
+		fixture.sceneData->extractor.camera(),
+		fixture.sceneData->scene.id(),
+		hooks);
 	BOOST_REQUIRE(result);
 	fixture.builder.sort();
 	fixture.builder.batch();
@@ -212,6 +217,17 @@ BOOST_AUTO_TEST_CASE(alternating_scenes_keep_independent_static_segments) {
 		BOOST_REQUIRE(entry != nullptr);
 		BOOST_CHECK_EQUAL(entry->instanceIndex, indicesA[index]);
 	}
+}
+
+BOOST_AUTO_TEST_CASE(unused_static_segments_are_pruned) {
+	DrawListFixture fixture(3);
+	auto other = makeScene(3);
+	BOOST_REQUIRE(fixture.buildScene(*other));
+	BOOST_REQUIRE(fixture.build());
+	BOOST_CHECK_EQUAL(fixture.builder.staticSegmentCount(), 2u);
+	for (int frame = 0; frame < 121; ++frame)
+		BOOST_REQUIRE(fixture.build());
+	BOOST_CHECK_EQUAL(fixture.builder.staticSegmentCount(), 1u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

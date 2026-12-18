@@ -17,6 +17,8 @@
 
 namespace eos::render {
 
+struct Mesh;
+
 // Sort key for a draw inside the forward render pass. The render item supplies
 // per-container queue/priority overrides; otherwise the pass state supplies
 // them. Transparent draws sort back-to-front, then by item and pass order so an
@@ -72,6 +74,9 @@ struct DrawPassState {
 
 struct DrawListEntry {
 	RenderItem item;
+	// Resolved mesh cached by the resolver so bounds/static hooks do not have
+	// to look the handle up again.
+	const Mesh* mesh = nullptr;
 	eos::math::AABB bounds = eos::math::AABB::empty();
 	float depth = 0.0f;
 	uint32_t instanceIndex = 0;
@@ -94,9 +99,9 @@ struct DrawListEntry {
 // states, masks, pipelines and drawable fields. Returning false skips the item.
 struct DrawListResolver {
 	std::function<Result<bool>(const RenderItem&, DrawListEntry&)> resolveItem;
-	std::function<eos::math::AABB(const RenderItem&)> worldBounds;
+	std::function<eos::math::AABB(const RenderItem&, const Mesh*)> worldBounds;
 	std::function<uint32_t(const RenderItem&)> stencilReference;
-	std::function<bool(const RenderItem&)> isStatic;
+	std::function<bool(const RenderItem&, const Mesh*)> isStatic;
 	// Culling hook (camera/cascade culling lands here): returning false drops
 	// the resolved entry. Null keeps every item.
 	std::function<bool(const DrawListEntry&)> cull;
@@ -125,7 +130,7 @@ public:
 	[[nodiscard]] Result<void> resolve(
 		std::span<const RenderItem> items,
 		const eos::world::Camera& camera,
-		const void* sceneKey,
+		uint64_t sceneKey,
 		const DrawListResolver& resolver,
 		bool failFast = true);
 	void sort();
@@ -133,7 +138,7 @@ public:
 	[[nodiscard]] Result<void> build(
 		std::span<const RenderItem> items,
 		const eos::world::Camera& camera,
-		const void* sceneKey,
+		uint64_t sceneKey,
 		const DrawListResolver& resolver,
 		bool failFast = true);
 
@@ -148,8 +153,10 @@ public:
 	[[nodiscard]] uint32_t staticInstanceCount() const noexcept { return staticCount_; }
 	[[nodiscard]] uint32_t dynamicInstanceStart() const noexcept { return staticCount_; }
 	[[nodiscard]] uint32_t instanceCount() const noexcept { return instanceCount_; }
+	[[nodiscard]] size_t staticSegmentCount() const noexcept { return staticSegments_.size(); }
 
 private:
+	static constexpr uint64_t kStaticSegmentRetentionFrames = 120;
 	struct Sortable {
 		size_t index = 0;
 		SortKey key;
@@ -166,15 +173,17 @@ private:
 	struct StaticSegment {
 		std::vector<StaticKey> keys;
 		FlatMap<uint32_t, uint32_t> indexByObjectId;
+		uint64_t lastSeenFrame = 0;
 	};
 
-	void updateStaticSlots(uintptr_t sceneKey);
+	void updateStaticSlots(uint64_t sceneKey, uint64_t frame);
 
 	std::vector<DrawListEntry> entries_;
 	std::vector<uint32_t> sortedIndices_;
 	std::vector<Sortable> opaque_;
 	std::vector<Sortable> transparent_;
-	std::map<uintptr_t, StaticSegment> staticSegments_;
+	std::map<uint64_t, StaticSegment> staticSegments_;
+	uint64_t frameCounter_ = 0;
 	std::vector<StaticKey> activeStaticKeys_;
 	std::vector<uint32_t> indexScratch_;
 	std::vector<uint32_t> sortedScratch_;

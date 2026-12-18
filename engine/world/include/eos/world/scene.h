@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <type_traits>
@@ -28,6 +30,10 @@ public:
 	Scene& operator=(const Scene&) = delete;
 	Scene(Scene&&) = delete;
 	Scene& operator=(Scene&&) = delete;
+
+	// Monotonic identity so caches keyed on a scene cannot alias a destroyed
+	// scene whose storage address was reused.
+	[[nodiscard]] uint64_t id() const noexcept { return id_; }
 
 	[[nodiscard]] Entity create() { return entities_.create(); }
 
@@ -137,6 +143,12 @@ public:
 	LightManager lights;
 
 private:
+	[[nodiscard]] static uint64_t allocateId() noexcept {
+		static std::atomic<uint64_t> next{1};
+		return next.fetch_add(1, std::memory_order_relaxed);
+	}
+
+	uint64_t id_ = allocateId();
 	EntityManager entities_;
 	TransformManager transforms_;
 	RenderableManager renderables_;
