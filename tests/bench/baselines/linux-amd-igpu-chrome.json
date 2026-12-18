@@ -1,0 +1,173 @@
+{
+  "scene": "characters",
+  "width": 1920,
+  "height": 1080,
+  "warmupFrames": 120,
+  "measuredFrames": 600,
+  "timestampQuery": true,
+  "timestampResolutionNs": 10,
+  "gpuMsPerPass": {
+    "forward": {
+      "median": 1.6402,
+      "p95": 2.2698,
+      "max": 3,
+      "samples": 600
+    },
+    "frame": {
+      "median": 2.1695,
+      "p95": 3.3819,
+      "max": 4.0189,
+      "samples": 600
+    },
+    "output": {
+      "median": 0.1173,
+      "p95": 0.1203,
+      "max": 0.1248,
+      "samples": 600
+    },
+    "shadow 0": {
+      "median": 0.0228,
+      "p95": 0.0337,
+      "max": 0.0514,
+      "samples": 484
+    },
+    "shadow 1": {
+      "median": 0.1339,
+      "p95": 0.2912,
+      "max": 0.4386,
+      "samples": 600
+    },
+    "shadow 2": {
+      "median": 0.1227,
+      "p95": 0.3263,
+      "max": 0.4254,
+      "samples": 600
+    },
+    "shadow 3": {
+      "median": 0.1106,
+      "p95": 0.2987,
+      "max": 0.3371,
+      "samples": 600
+    }
+  },
+  "cpuMs": {
+    "batch": {
+      "median": 0.005,
+      "p95": 0.01,
+      "max": 0.015,
+      "samples": 600
+    },
+    "cull": {
+      "median": 0.025,
+      "p95": 0.045,
+      "max": 0.075,
+      "samples": 600
+    },
+    "encode": {
+      "median": 0.135,
+      "p95": 0.25,
+      "max": 6.175,
+      "samples": 600
+    },
+    "prepare": {
+      "median": 0.265,
+      "p95": 0.475,
+      "max": 0.745,
+      "samples": 600
+    },
+    "sort": {
+      "median": 0.005,
+      "p95": 0.015,
+      "max": 0.035,
+      "samples": 600
+    },
+    "submit": {
+      "median": 0.015,
+      "p95": 0.03,
+      "max": 0.05,
+      "samples": 600
+    },
+    "upload": {
+      "median": 0.03,
+      "p95": 0.055,
+      "max": 0.08,
+      "samples": 600
+    }
+  },
+  "renderMs": {
+    "median": 0.495,
+    "p95": 0.8752,
+    "max": 6.54,
+    "samples": 600
+  },
+  "frameTimeMs": {
+    "median": 3.252,
+    "p95": 5.251,
+    "max": 7.495,
+    "samples": 600
+  },
+  "latencyMs": {
+    "median": 5.08,
+    "p95": 7.27,
+    "max": 12.19,
+    "samples": 600
+  },
+  "gpuClockCanary": 5.723,
+  "gpuBusyFraction": 0.667,
+  "stats": {
+    "passes": 2,
+    "draws": 38,
+    "instances": 124,
+    "prepassDraws": 0,
+    "prepassInstances": 0,
+    "depthPrepassDraws": 0,
+    "depthPrepassInstances": 0,
+    "forwardDraws": 37,
+    "forwardInstances": 124,
+    "shadowDraws": 58,
+    "shadowInstances": 212,
+    "bindGroups": 98,
+    "bindGroupsCreated": 0,
+    "pipelineBinds": 24,
+    "wgpuCalls": 643,
+    "skippedPipelineBinds": 72,
+    "skippedBindGroups": 14,
+    "skippedStencilReferences": 90,
+    "skippedVertexStreams": 0,
+    "skippedIndexBindings": 0,
+    "bufferWrites": 15,
+    "bytesUploaded": 51444,
+    "preparedItems": 84,
+    "preparedRequirements": 58,
+    "unresolvedItems": 0,
+    "culledItems": 0,
+    "culledCasters": 92,
+    "culledCastersPerCascade": [
+      75,
+      17,
+      0,
+      0
+    ]
+  },
+  "droppedFrames": 0,
+  "adapter": {
+    "vendor": "amd",
+    "device": "0x1681",
+    "description": "AMD Radeon 680M (RADV REMBRANDT)",
+    "architecture": "rdna-2",
+    "vendorID": 0,
+    "deviceID": 0,
+    "backend": "webgpu"
+  },
+  "gpuClockPolicy": "default",
+  "pacing": "setimmediate",
+  "framesInFlight": 2,
+  "paceMs": 0,
+  "compiler": "Clang 24.0.0",
+  "buildType": "Release",
+  "cxxFlags": "-O3 -DNDEBUG",
+  "linkerFlags": "",
+  "machine": "linux-amd-igpu",
+  "driver": "Mesa 25.0.7 RADV",
+  "browser": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36"
+}

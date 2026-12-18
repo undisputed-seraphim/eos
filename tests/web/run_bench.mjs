@@ -21,6 +21,7 @@ function parseArgs() {
     width: '64',
     height: '64',
     allowSwiftShader: false,
+    hardwareGpu: false,
     requireFrameTime: false,
     headful: false,
     framesInFlight: null,
@@ -39,6 +40,7 @@ function parseArgs() {
     else if (argv[i] === '--width') args.width = argv[++i];
     else if (argv[i] === '--height') args.height = argv[++i];
     else if (argv[i] === '--allow-swiftshader') args.allowSwiftShader = true;
+    else if (argv[i] === '--hardware-gpu') args.hardwareGpu = true;
     else if (argv[i] === '--require-frame-time') args.requireFrameTime = true;
     else if (argv[i] === '--headful') args.headful = true;
     else if (argv[i] === '--frames-in-flight') args.framesInFlight = argv[++i];
@@ -51,7 +53,7 @@ function parseArgs() {
     throw new Error(
       'usage: run_bench.mjs --app FILE --root DIR [--out FILE] [--scene scale|scale-inside|characters] ' +
         '[--frames N] [--warmup N] [--width N] [--height N] [--frames-in-flight N] ' +
-        '[--headful] [--machine NAME] [--driver VERSION] [--gpu-clock-policy NAME]'
+        '[--hardware-gpu] [--headful] [--machine NAME] [--driver VERSION] [--gpu-clock-policy NAME]'
     );
   }
   if (args.out && (!args.machine || !args.driver)) {
@@ -100,7 +102,10 @@ async function main() {
   const { child, port } = await startServer(args.root);
   let browser;
   try {
-    browser = await launchChrome(chromium, chrome, benchChromeArgs, !args.headful);
+    const chromeArgs = args.hardwareGpu
+      ? [...benchChromeArgs, '--use-angle=vulkan', '--enable-features=Vulkan']
+      : benchChromeArgs;
+    browser = await launchChrome(chromium, chrome, chromeArgs, !args.headful);
     const page = await browser.newPage();
     const errors = watchErrors(page, 'bench');
     const relative = path.relative(args.root, args.app).split(path.sep).join('/');

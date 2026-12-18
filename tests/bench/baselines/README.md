@@ -64,10 +64,18 @@ For the `mixed` scene at 1920x1080 on the owner's Windows GPU:
 - native CPU `renderMs` ≤ 2.0 ms (median);
 - Chrome `frameTimeMs` (throughput gap) ≤ 12.0 ms (median).
 
-The existing baseline files cover the `characters` and `scale` scenes; the
-`mixed` scene joins the benchmark suite later and is measured against the same
-ratified budget. The Chrome baseline host is headless Edge 159 (Chromium); it
-uses the same Chromium WebGPU engine as Chrome. If a later baseline exceeds a budget, scale the budget once
+The `windows-desktop-*` baseline files cover the `characters` and `scale`
+scenes; the `mixed` scene joins the benchmark suite later and is measured
+against the same ratified budget. The Chrome baseline host is headless Edge 159
+(Chromium); it uses the same Chromium WebGPU engine as Chrome.
+
+The `linux-amd-igpu-*` files are a Linux AMD reference class (AMD Radeon 680M,
+RADV Vulkan, Mesa 25.0.7, default GPU clock policy). They cover the same
+characters/scale/scale-inside/depth-prepass native runs and headless Chromium
+characters/scale runs. They are not part of the Windows budget comparison;
+`gpuClockCanary` is normalized to the Windows desktop 1080p output reference, so
+Linux/AMD values read above 1 by construction — compare them only within the
+same Linux hardware class. If a later baseline exceeds a budget, scale the budget once
 and record the reason in the tracking notes. For A/B, regression and prepass
 decision runs, pin GPU clocks (for example `nvidia-smi --lock-gpu-clocks` or a
 "Prefer maximum performance" profile), pass `--gpu-clock-policy locked`, and
@@ -113,6 +121,14 @@ node tests/web/run_bench.mjs --app build/wasm-release/samples/03_bench/eos_bench
 ```
 
 Use a hardware-WebGPU Chrome/Chromium/Edge binary for the browser baselines; do
-not pass `--allow-swiftshader`. `--headful` runs the same harness with a visible
-window to cross-check the headless result. `--pace-ms 16.7` on `eos_bench`
-reproduces a frame-clock-bound GPU condition.
+not pass `--allow-swiftshader`. On Linux hosts with a Mesa Vulkan GPU, pass
+`--hardware-gpu` to add `--use-angle=vulkan --enable-features=Vulkan`; otherwise
+headless Chromium falls back to SwiftShader. `--headful` runs the same harness
+with a visible window to cross-check the headless result. `--pace-ms 16.7` on
+`eos_bench` reproduces a frame-clock-bound GPU condition.
+
+For the Linux/AMD reference class, build `linux-release` and `wasm-release`, do
+not set `VK_ICD_FILENAMES` to `lvp_icd.json`, and use `--hardware-gpu` for the
+browser runs. The files were produced with `--machine linux-amd-igpu --driver
+"Mesa 25.0.7 RADV" --gpu-clock-policy default` using the same 120+600 frame
+1080p settings and 7-file layout as the Windows set.
