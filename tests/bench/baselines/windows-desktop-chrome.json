@@ -5,67 +5,68 @@
   "warmupFrames": 120,
   "measuredFrames": 600,
   "timestampQuery": true,
+  "timestampResolutionNs": 1024,
   "gpuMsPerPass": {
     "forward": {
-      "median": 1.1059,
-      "p95": 2.8162,
-      "max": 5.2378,
+      "median": 1.2933,
+      "p95": 2.9215,
+      "max": 7.4967,
       "samples": 600
     },
     "frame": {
-      "median": 2.4617,
-      "p95": 5.353,
-      "max": 8.0906,
+      "median": 3.0833,
+      "p95": 6.4045,
+      "max": 16.3226,
       "samples": 600
     },
     "output": {
-      "median": 0.1044,
-      "p95": 0.1239,
-      "max": 2.3654,
+      "median": 0.1178,
+      "p95": 0.2626,
+      "max": 3.6526,
       "samples": 600
     },
     "shadow 0": {
-      "median": 0.1239,
-      "p95": 0.1803,
-      "max": 0.3389,
+      "median": 0.1505,
+      "p95": 0.2765,
+      "max": 0.4833,
       "samples": 600
     },
     "shadow 1": {
-      "median": 0.1234,
-      "p95": 0.1843,
-      "max": 0.4332,
+      "median": 0.148,
+      "p95": 0.2724,
+      "max": 0.4229,
       "samples": 600
     },
     "shadow 2": {
-      "median": 0.1024,
-      "p95": 0.1649,
-      "max": 2.1791,
+      "median": 0.1249,
+      "p95": 0.2171,
+      "max": 1.6824,
       "samples": 600
     },
     "shadow 3": {
-      "median": 0.0963,
-      "p95": 0.1496,
-      "max": 2.1361,
+      "median": 0.1147,
+      "p95": 0.2039,
+      "max": 3.243,
       "samples": 600
     }
   },
   "cpuMs": {
     "batch": {
-      "median": 0.01,
-      "p95": 0.015,
-      "max": 0.05,
+      "median": 0.005,
+      "p95": 0.01,
+      "max": 0.02,
       "samples": 600
     },
     "encode": {
-      "median": 0.315,
-      "p95": 0.4002,
-      "max": 0.625,
+      "median": 0.3,
+      "p95": 0.3952,
+      "max": 0.575,
       "samples": 600
     },
     "prepare": {
-      "median": 0.335,
-      "p95": 0.3752,
-      "max": 0.555,
+      "median": 0.325,
+      "p95": 0.38,
+      "max": 0.48,
       "samples": 600
     },
     "sort": {
@@ -75,28 +76,34 @@
       "samples": 600
     },
     "submit": {
-      "median": 0.045,
-      "p95": 0.065,
-      "max": 0.165,
+      "median": 0.035,
+      "p95": 0.06,
+      "max": 0.17,
       "samples": 600
     },
     "upload": {
-      "median": 0.07,
+      "median": 0.06,
       "p95": 0.12,
-      "max": 0.175,
+      "max": 0.14,
       "samples": 600
     }
   },
   "renderMs": {
-    "median": 0.8,
-    "p95": 0.9452,
-    "max": 1.295,
+    "median": 0.745,
+    "p95": 0.92,
+    "max": 1.15,
     "samples": 600
   },
   "frameTimeMs": {
-    "median": 5.85,
-    "p95": 9.95,
-    "max": 14.945,
+    "median": 17.237,
+    "p95": 21.336,
+    "max": 30.315,
+    "samples": 600
+  },
+  "latencyMs": {
+    "median": 6.89,
+    "p95": 10.92,
+    "max": 21.335,
     "samples": 600
   },
   "stats": {
