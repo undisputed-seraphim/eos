@@ -47,50 +47,28 @@ struct SemanticStreamLayout {
 	if (semantic == "TANGENT" || semantic == "TANGENT0")
 		return SemanticStreamLayout{1, 12, wgpu::VertexFormat::Float32x4};
 	if (semantic == "UV" || semantic == "TEXCOORD_0" || semantic == "TEXCOORD0")
-		return SemanticStreamLayout{1, 28, wgpu::VertexFormat::Float32x2};
+		return SemanticStreamLayout{2, 0, wgpu::VertexFormat::Float32x2};
 	if (semantic == "UV1" || semantic == "TEXCOORD_1" || semantic == "TEXCOORD1")
-		return SemanticStreamLayout{1, 36, wgpu::VertexFormat::Float32x2};
-	if (semantic == "JOINTS" || semantic == "JOINTS_0" || semantic == "JOINTS0")
-		return SemanticStreamLayout{2, 0, wgpu::VertexFormat::Uint16x4};
-	if (semantic == "WEIGHTS" || semantic == "WEIGHTS_0" || semantic == "WEIGHTS0")
-		return SemanticStreamLayout{2, 8, wgpu::VertexFormat::Unorm16x4};
+		return SemanticStreamLayout{2, 8, wgpu::VertexFormat::Float32x2};
 	if (semantic == "OUTLINE_NORMAL" || semantic == "OUTLINE_NORMAL0")
 		return SemanticStreamLayout{3, 0, wgpu::VertexFormat::Float32x3};
 	if (semantic == "COLOR" || semantic == "COLOR0" || semantic == "COLOR_0")
-		return SemanticStreamLayout{3, 12, wgpu::VertexFormat::Float32x4};
+		return SemanticStreamLayout{4, 0, wgpu::VertexFormat::Float32x4};
 	return std::nullopt;
 }
-
-struct MeshStream1Vertex {
-	eos::math::Vec3f normal{0.0f, 1.0f, 0.0f};
-	eos::math::Vec4f tangent{0.0f, 0.0f, 0.0f, 1.0f};
-	eos::math::Vec2f uv{};
-	eos::math::Vec2f uv1{};
-};
-static_assert(sizeof(MeshStream1Vertex) == kAttributeStreamStride);
-
-struct MeshStream2Vertex {
-	std::array<uint16_t, 4> joints{};
-	std::array<uint16_t, 4> weights{};
-};
-static_assert(sizeof(MeshStream2Vertex) == kSkinStreamStride);
-
-struct MeshStream3Vertex {
-	eos::math::Vec3f outlineNormal{};
-	eos::math::Vec4f color{1.0f, 1.0f, 1.0f, 1.0f};
-};
-static_assert(sizeof(MeshStream3Vertex) == kOutlineStreamStride);
 
 [[nodiscard]] uint32_t vertexStreamStride(uint32_t stream) noexcept {
 	switch (stream) {
 	case 0:
 		return kPositionStreamStride;
 	case 1:
-		return kAttributeStreamStride;
+		return kNormalTangentStreamStride;
 	case 2:
-		return kSkinStreamStride;
+		return kUVStreamStride;
 	case 3:
 		return kOutlineStreamStride;
+	case 4:
+		return kColorStreamStride;
 	default:
 		return 0;
 	}

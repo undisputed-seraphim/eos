@@ -18,8 +18,29 @@ namespace eos::render {
 
 // Each frame-graph pass receives only the small input struct it records
 // against, built by the renderer when the pass is added and captured by value.
+struct PreDeformPassInputs {
+	FrameBufferHandle arena;
+	wgpu::BindGroup bindGroup;
+	std::array<wgpu::ComputePipeline, 4> pipelines{};
+	std::array<uint32_t, 4> dispatchOffsets{};
+	std::array<uint32_t, 4> groupCounts{};
+	uint32_t workgroupsX = 0;
+	eos::gpu::FrameStats* stats = nullptr;
+};
+
+struct DeformBoundsPassInputs {
+	FrameBufferHandle arena;
+	FrameBufferHandle bounds;
+	wgpu::BindGroup bindGroup;
+	wgpu::ComputePipeline pipeline;
+	uint32_t dispatchOffset = 0;
+	uint32_t instanceCount = 0;
+	eos::gpu::FrameStats* stats = nullptr;
+};
+
 struct ShadowPassInputs {
 	FrameTextureHandle csm;
+	FrameBufferHandle deformArena;
 	std::span<const wgpu::TextureView> cascadeViews;
 	uint32_t cascade = 0;
 	wgpu::BindGroup shadowCastingBindGroup;
@@ -34,6 +55,7 @@ struct ShadowPassInputs {
 };
 
 struct PrepassPassInputs {
+	FrameBufferHandle deformArena;
 	FrameTextureHandle depth;
 	FrameTextureHandle normal;
 	FrameTextureHandle id;
@@ -47,6 +69,7 @@ struct PrepassPassInputs {
 };
 
 struct DepthPrepassPassInputs {
+	FrameBufferHandle deformArena;
 	FrameTextureHandle depth;
 	wgpu::BindGroup viewBindGroup;
 	wgpu::BindGroup passParamsBindGroup;
@@ -58,6 +81,7 @@ struct DepthPrepassPassInputs {
 };
 
 struct ForwardPassInputs {
+	FrameBufferHandle deformArena;
 	FrameTextureHandle color;
 	FrameTextureHandle resolved;
 	FrameTextureHandle depth;
@@ -115,6 +139,22 @@ struct OutputPassInputs {
 	std::function<wgpu::BindGroup(PassContext&)> resolveOutputParamsBindGroup;
 	wgpu::RenderPipeline pipeline;
 	eos::gpu::FrameStats* stats = nullptr;
+};
+
+class PreDeformPass {
+public:
+	void addToFrameGraph(FrameGraph& graph, PreDeformPassInputs inputs);
+
+private:
+	void record(const PreDeformPassInputs& inputs, PassContext& context);
+};
+
+class DeformBoundsPass {
+public:
+	void addToFrameGraph(FrameGraph& graph, DeformBoundsPassInputs inputs);
+
+private:
+	void record(const DeformBoundsPassInputs& inputs, PassContext& context);
 };
 
 class ShadowPass {

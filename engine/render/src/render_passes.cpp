@@ -7,6 +7,22 @@
 
 namespace eos::render {
 
+void PreDeformPass::addToFrameGraph(FrameGraph& graph, PreDeformPassInputs inputs) {
+	PassBuilder builder = graph.addComputePass("pre-deform");
+	if (inputs.arena)
+		builder.write(inputs.arena);
+	builder.execute([inputs = std::move(inputs)](PassContext& context) { PreDeformPass{}.record(inputs, context); });
+}
+
+void DeformBoundsPass::addToFrameGraph(FrameGraph& graph, DeformBoundsPassInputs inputs) {
+	PassBuilder builder = graph.addComputePass("deform bounds");
+	if (inputs.arena)
+		builder.read(inputs.arena);
+	if (inputs.bounds)
+		builder.write(inputs.bounds);
+	builder.execute([inputs = std::move(inputs)](PassContext& context) { DeformBoundsPass{}.record(inputs, context); });
+}
+
 void ShadowPass::addToFrameGraph(FrameGraph& graph, ShadowPassInputs inputs) {
 	for (uint32_t cascade = 0; cascade < kShadowCascadeCount; ++cascade) {
 		if (!inputs.addCascade[cascade])
@@ -14,28 +30,31 @@ void ShadowPass::addToFrameGraph(FrameGraph& graph, ShadowPassInputs inputs) {
 		ShadowPassInputs single = inputs;
 		single.cascade = cascade;
 		single.batches = inputs.batchesByCascade[cascade];
-		graph.addPass("shadow " + std::to_string(cascade))
-			.write(inputs.csm)
-			.execute([single = std::move(single)](PassContext& context) { ShadowPass{}.record(single, context); });
+		PassBuilder builder = graph.addPass("shadow " + std::to_string(cascade)).write(inputs.csm);
+		if (inputs.deformArena)
+			builder.read(inputs.deformArena);
+		builder.execute([single = std::move(single)](PassContext& context) { ShadowPass{}.record(single, context); });
 	}
 }
 
 void PrepassPass::addToFrameGraph(FrameGraph& graph, PrepassPassInputs inputs) {
-	graph.addPass("prepass")
-		.write(inputs.depth)
-		.write(inputs.normal)
-		.write(inputs.id)
-		.execute([inputs = std::move(inputs)](PassContext& context) { PrepassPass{}.record(inputs, context); });
+	PassBuilder builder = graph.addPass("prepass").write(inputs.depth).write(inputs.normal).write(inputs.id);
+	if (inputs.deformArena)
+		builder.read(inputs.deformArena);
+	builder.execute([inputs = std::move(inputs)](PassContext& context) { PrepassPass{}.record(inputs, context); });
 }
 
 void DepthPrepassPass::addToFrameGraph(FrameGraph& graph, DepthPrepassPassInputs inputs) {
-	graph.addPass("depth prepass").write(inputs.depth).execute([inputs = std::move(inputs)](PassContext& context) {
-		DepthPrepassPass{}.record(inputs, context);
-	});
+	PassBuilder builder = graph.addPass("depth prepass").write(inputs.depth);
+	if (inputs.deformArena)
+		builder.read(inputs.deformArena);
+	builder.execute([inputs = std::move(inputs)](PassContext& context) { DepthPrepassPass{}.record(inputs, context); });
 }
 
 void ForwardPass::addToFrameGraph(FrameGraph& graph, ForwardPassInputs inputs) {
 	PassBuilder builder = graph.addPass("forward").read(inputs.csm).write(inputs.color).write(inputs.resolved);
+	if (inputs.deformArena)
+		builder.read(inputs.deformArena);
 	if (inputs.depthPrepass)
 		builder.read(inputs.depth);
 	builder.write(inputs.depth).execute([inputs = std::move(inputs)](PassContext& context) {
@@ -80,6 +99,49 @@ void OutputPass::addToFrameGraph(FrameGraph& graph, OutputPassInputs inputs) {
 		.read(inputs.resolved)
 		.write(inputs.target)
 		.execute([inputs = std::move(inputs)](PassContext& context) { OutputPass{}.record(inputs, context); });
+}
+
+void PreDeformPass::record(const PreDeformPassInputs& inputs, PassContext& context) {
+	EOS_TRACY_ZONE("pass.pre-deform");
+	if (!inputs.bindGroup || inputs.workgroupsX == 0)
+		return;
+	const wgpu::PassTimestampWrites timestamp = context.timestampWrites();
+	wgpu::ComputePassDescriptor descriptor{};
+	descriptor.label = "pre-deform";
+	if (timestamp.querySet)
+		descriptor.timestampWrites = &timestamp;
+	wgpu::ComputePassEncoder pass = context.encoder.BeginComputePass(&descriptor);
+	uint32_t wgpuCalls = 2;
+	for (uint32_t variant = 1; variant <= 3; ++variant) {
+		if (inputs.groupCounts[variant] == 0 || !inputs.pipelines[variant])
+			continue;
+		pass.SetPipeline(inputs.pipelines[variant]);
+		pass.SetBindGroup(0, inputs.bindGroup, 1, &inputs.dispatchOffsets[variant]);
+		pass.DispatchWorkgroups(inputs.workgroupsX, inputs.groupCounts[variant], 1);
+		wgpuCalls += 3;
+	}
+	pass.End();
+	++wgpuCalls;
+	if (inputs.stats != nullptr)
+		inputs.stats->wgpuCalls += wgpuCalls;
+}
+
+void DeformBoundsPass::record(const DeformBoundsPassInputs& inputs, PassContext& context) {
+	EOS_TRACY_ZONE("pass.deform bounds");
+	if (!inputs.bindGroup || !inputs.pipeline || inputs.instanceCount == 0)
+		return;
+	const wgpu::PassTimestampWrites timestamp = context.timestampWrites();
+	wgpu::ComputePassDescriptor descriptor{};
+	descriptor.label = "deform bounds";
+	if (timestamp.querySet)
+		descriptor.timestampWrites = &timestamp;
+	wgpu::ComputePassEncoder pass = context.encoder.BeginComputePass(&descriptor);
+	pass.SetPipeline(inputs.pipeline);
+	pass.SetBindGroup(0, inputs.bindGroup, 1, &inputs.dispatchOffset);
+	pass.DispatchWorkgroups(inputs.instanceCount, 1, 1);
+	pass.End();
+	if (inputs.stats != nullptr)
+		inputs.stats->wgpuCalls += 6;
 }
 
 void ShadowPass::record(const ShadowPassInputs& inputs, PassContext& context) {

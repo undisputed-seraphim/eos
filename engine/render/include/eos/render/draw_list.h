@@ -94,6 +94,7 @@ struct DrawListEntry {
 	uint32_t instanceIndex = 0;
 	uint32_t stencilReference = UINT32_MAX;
 	bool staticItem = true;
+	bool deforming = false;
 	bool transparent = false;
 	bool depthWrite = true;
 	// Conservative world-space pad for outline hulls that can extend beyond

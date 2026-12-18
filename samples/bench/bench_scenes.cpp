@@ -7,6 +7,7 @@
 #include <string>
 
 #include "eos/assets/gltf.h"
+#include "eos/core/jobs.h"
 #include "eos/world/light.h"
 #include "sample_content.h"
 
@@ -219,33 +220,37 @@ eos::Result<void> BenchScene::update(double seconds) {
 	}
 
 	const float t = static_cast<float>(seconds);
-	for (size_t index = 0; index < instances.size(); ++index) {
-		eos::asset_runtime::Instance& instance = instances[index];
-		const float phase = static_cast<float>(index) * 1.7f;
-		for (const AnimatedNode& animated : animatedNodes) {
-			eos::world::AnimationBasePose pose = animated.base;
-			const float yaw = std::sin(t * animated.speed + phase) * animated.yawAmplitude;
-			const float pitch = std::sin(t * animated.speed * 0.7f + phase) * animated.pitchAmplitude;
-			eos::math::Quat offset{};
-			if (animated.yawAmplitude == 0.0f && animated.pitchAmplitude == 0.0f) {
-				// Limb swing around the local Z axis.
-				offset = eos::math::fromEuler(0.0f, 0.0f, std::sin(t * animated.speed + phase) * 0.28f);
-			} else {
-				offset = eos::math::fromEuler(yaw, pitch, 0.0f);
+	// One job per character on native builds; wasm stays on the inline
+	// single-thread fallback (defaultThreadCount() == 0).
+	static eos::jobs::System jobs(eos::jobs::defaultThreadCount());
+	jobs.parallelFor(instances.size(), 1, [&](size_t begin, size_t end) {
+		for (size_t index = begin; index < end; ++index) {
+			eos::asset_runtime::Instance& instance = instances[index];
+			const float phase = static_cast<float>(index) * 1.7f;
+			for (const AnimatedNode& animated : animatedNodes) {
+				eos::world::AnimationBasePose pose = animated.base;
+				const float yaw = std::sin(t * animated.speed + phase) * animated.yawAmplitude;
+				const float pitch = std::sin(t * animated.speed * 0.7f + phase) * animated.pitchAmplitude;
+				eos::math::Quat offset{};
+				if (animated.yawAmplitude == 0.0f && animated.pitchAmplitude == 0.0f) {
+					// Limb swing around the local Z axis.
+					offset = eos::math::fromEuler(0.0f, 0.0f, std::sin(t * animated.speed + phase) * 0.28f);
+				} else {
+					offset = eos::math::fromEuler(yaw, pitch, 0.0f);
+				}
+				pose.rotation = eos::math::normalize(animated.base.rotation * offset);
+				instance.pose.setLocal(eos::world::PoseSource::Procedural, animated.node, pose);
 			}
-			pose.rotation = eos::math::normalize(animated.base.rotation * offset);
-			instance.pose.setLocal(eos::world::PoseSource::Procedural, animated.node, pose);
+			if (!expressions.empty()) {
+				instance.pose.setExpressionWeight("benchBlink", 0.5f + 0.5f * std::sin(t * 1.4f + phase));
+				if (expressions.size() > 1)
+					instance.pose.setExpressionWeight("benchSmile", 0.5f + 0.5f * std::sin(t * 0.9f + phase));
+			}
+			(void)instance.applyPose(*scene);
+			if (instance.hasSpringBones())
+				instance.stepSpringBones(*scene, 1.0f / 60.0f);
 		}
-		if (!expressions.empty()) {
-			instance.pose.setExpressionWeight("benchBlink", 0.5f + 0.5f * std::sin(t * 1.4f + phase));
-			if (expressions.size() > 1)
-				instance.pose.setExpressionWeight("benchSmile", 0.5f + 0.5f * std::sin(t * 0.9f + phase));
-		}
-		if (auto result = instance.applyPose(*scene); !result)
-			return result;
-		if (instance.hasSpringBones())
-			instance.stepSpringBones(*scene, 1.0f / 60.0f);
-	}
+	});
 
 	const float orbit = std::sin(t * 0.45f) * 0.45f;
 	const float radius = 6.6f;

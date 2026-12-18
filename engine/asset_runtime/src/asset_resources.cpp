@@ -156,10 +156,20 @@ Result<AssetResources> upload(eos::render::Renderer& renderer, const eos::assets
 	};
 
 	for (const eos::assets::Mesh& mesh : asset.meshes) {
-		std::vector<eos::render::MorphTargetDesc> morphTargets;
-		morphTargets.reserve(mesh.morphTargets.size());
-		for (const eos::assets::MorphTarget& target : mesh.morphTargets)
-			morphTargets.push_back({target.positions, target.normals, target.tangents});
+		// Sparse half-precision morph runs are built once at asset upload and
+		// then owned by the mesh registry; no dense delta mirror is kept.
+		std::vector<std::vector<eos::render::PackedMorphDelta>> packedTargets;
+		std::vector<eos::render::SparseMorphTargetDesc> sparseTargets;
+		packedTargets.reserve(mesh.morphTargets.size());
+		for (const eos::assets::MorphTarget& target : mesh.morphTargets) {
+			auto packed = eos::render::buildSparseMorphTarget(target.positions, target.normals, target.tangents);
+			if (!packed)
+				return makeError(packed.error().message, packed.error().code);
+			packedTargets.push_back(std::move(*packed));
+		}
+		sparseTargets.reserve(packedTargets.size());
+		for (const std::vector<eos::render::PackedMorphDelta>& target : packedTargets)
+			sparseTargets.push_back({std::span<const eos::render::PackedMorphDelta>(target.data(), target.size())});
 		eos::render::MeshDesc desc;
 		desc.positions = mesh.positions;
 		desc.normals = mesh.normals;
@@ -170,7 +180,7 @@ Result<AssetResources> upload(eos::render::Renderer& renderer, const eos::assets
 		desc.colors = mesh.colors;
 		desc.joints = mesh.joints;
 		desc.weights = mesh.weights;
-		desc.morphTargets = morphTargets;
+		desc.sparseMorphTargets = sparseTargets;
 		desc.morphWeights = mesh.morphWeights;
 		desc.indices = mesh.indices;
 		auto handle = renderer.addMesh(desc);

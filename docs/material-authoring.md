@@ -81,8 +81,8 @@ that global to discover the material type and pass list.
 | `eosPassEntry("name", "kind", "vsEntry", "fsEntry")` | Explicit entry names for `custom` or overridden entries. |
 | `eosPassState("pass", "key=value;...")` | Overrides resolved render state for that pass. |
 | `eosPassEnable("pass", "parameter")` | Makes a pass conditional on a float parameter (`outlineWidth` for outlines). |
-| `eosPassVariants("pass", "axis,...")` | Widens a non-forward pass beyond the default deformation axes. |
-| `eosVariants("skinning,morph")` | Declares compile-time feature axes. |
+| `eosPassVariants("pass", "axis,...")` | Widens a non-forward pass with additional material axes (`alphaMask`, `shadowReceive`). |
+| `eosVariants("skinning,morph")` | Declares that the definition supports deforming meshes. Skinning/morph select engine pre-deform compute variants, not draw variants. |
 | `eosShadow(cast, receive, self)` | Material-level shadow flags. |
 
 Optional parameter defaults use `[eosDefault(value)]` for scalars and
@@ -104,8 +104,9 @@ pipeline constants by the decimal id string.
 - Group 1 — engine per-pass `PassParams` UBO with dynamic offsets.
 - Group 2 — material-owned layout: at most one uniform buffer, plus textures
   and samplers. Group-2 storage buffers are rejected.
-- Group 3 — engine object/skin/morph/character storage buffers. Materials may
-  use any subset.
+- Group 3 — engine `ObjectData`, per-frame instance-index map and
+  `CharacterData` storage buffers (bind groups v3). Materials may use any
+  subset. Deformation resources live in the pre-deform compute bind group.
 
 Every binding declared by a material is checked against the engine layout for
 groups 0/1/3 (kind, visibility, type, view dimension and minimum size). Missing
@@ -115,8 +116,11 @@ runtime. Samplers are descriptor-cached; the same descriptor shares one object.
 The shared fallback prepass and shadow passes require a prepass-compatible
 group-2 subset: `baseColor` at offset 0, `alphaCutoff` at offset 16, a
 `filtering` float texture at binding 1 and a sampler at binding 2. Definitions
-with deformation axes must declare their own prepass and shadow passes so every
-skinning/morph variant is compiled for all three depth/forward passes.
+with deformation axes still declare their own prepass and shadow passes; all
+pass shaders compile one projection path because deformation runs in the
+pre-deform compute pass. Every stage's total declared storage bindings must stay
+at or below eight (the WebGPU Core limit); the parser names the offending
+bindings when a pack exceeds it.
 
 ## Pass kinds and render state
 
@@ -155,16 +159,20 @@ Feature axes are fixed bits: skinning (`0x1`), morph (`0x2`), alpha mask
 The model is chosen by the material definition, not a variant: `lit_pbcel`,
 `lit_unlit`, `lit_mtoon`, etc. are separate definitions.
 
-matc emits only the combinations of the declared axes. Forward passes use all
-declared axes; prepass, shadow, outline, overlay and eyebrow default to
-skinning/morph only. Keep each pass at or below 16 variants; the runtime rejects
+matc emits only the draw combinations of the non-deformation axes declared on
+the definition (`alphaMask`, `shadowReceive`). `skinning` and `morph` remain
+support-check bits for deforming meshes but are compiled as engine compute
+variants; pass shaders never branch on `EOS_SKINNING`/`EOS_MORPH` and the
+draw-variant count per definition drops accordingly. Compute variants are
+reported separately. Keep each pass at or below 16 variants; the runtime rejects
 definitions beyond 4096, passes beyond 16 and variants per pass beyond 16.
 Missing combinations are reported with material, pass, mesh and feature-mask
 context rather than silently falling back.
 
-Every vertex entry uses the shared `deformVertex`/`transformVertex` hook so
-skinning and morphs cannot diverge between passes. Outline normals live in
-stream 3 and fall back to shading normals when absent.
+All vertex entries use the shared `transformVertex`/`projectVertex` path over
+pre-deformed vertex streams. Deformed positions and normal/tangent/outline
+normals arrive through the arena; UV8, UV1 and colour stay on the mesh streams.
+Outline normals are stream 3 and fall back to shading normals when absent.
 
 ## Hot reload
 

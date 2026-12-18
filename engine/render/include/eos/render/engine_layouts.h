@@ -49,47 +49,27 @@ inline constexpr std::array<eos::material::LayoutBinding, 1> kEngineGroup1Bindin
 	},
 }};
 
-// Engine-owned group 3: persistent ObjectData slots, joint and morph palettes,
-// and the per-frame instance-index map. Static/non-morph variants may omit the
-// optional bindings; the runtime still provides valid defaults.
-inline constexpr std::array<eos::material::LayoutBinding, 6> kEngineGroup3Bindings{{
+// Engine-owned group 3 (bind groups v3): persistent ObjectData slots, the
+// per-frame instance-index map and character overrides. Deformation resources
+// (joint palettes, sparse morphs, active weights) live in the pre-deform
+// compute pass's own bind group.
+inline constexpr std::array<eos::material::LayoutBinding, 3> kEngineGroup3Bindings{{
 	{
 		.binding = 0,
 		.kind = eos::material::BindingKind::StorageBuffer,
 		.visibility = kVertexFragmentStage,
 		.readOnly = true,
-		.minBindingSize = 160,
+		.minBindingSize = 144,
 	},
 	{
 		.binding = 1,
 		.kind = eos::material::BindingKind::StorageBuffer,
 		.visibility = static_cast<uint32_t>(wgpu::ShaderStage::Vertex),
 		.readOnly = true,
-		.minBindingSize = 64,
+		.minBindingSize = 4,
 	},
 	{
 		.binding = 2,
-		.kind = eos::material::BindingKind::StorageBuffer,
-		.visibility = static_cast<uint32_t>(wgpu::ShaderStage::Vertex),
-		.readOnly = true,
-		.minBindingSize = 48,
-	},
-	{
-		.binding = 3,
-		.kind = eos::material::BindingKind::StorageBuffer,
-		.visibility = static_cast<uint32_t>(wgpu::ShaderStage::Vertex),
-		.readOnly = true,
-		.minBindingSize = 4,
-	},
-	{
-		.binding = 4,
-		.kind = eos::material::BindingKind::StorageBuffer,
-		.visibility = static_cast<uint32_t>(wgpu::ShaderStage::Vertex),
-		.readOnly = true,
-		.minBindingSize = 4,
-	},
-	{
-		.binding = 5,
 		.kind = eos::material::BindingKind::StorageBuffer,
 		.visibility = kVertexFragmentStage,
 		.readOnly = true,
@@ -135,5 +115,38 @@ inline constexpr std::array<eos::material::LayoutBinding, 3> kPrepassGroup2Bindi
 [[nodiscard]] constexpr std::span<const eos::material::LayoutBinding> prepassGroup2Bindings() noexcept {
 	return kPrepassGroup2Bindings;
 }
+
+// WebGPU Core guarantees maxStorageBuffersPerShaderStage = 8. The engine-owned
+// groups 0 and 3 use at most 3 vertex-stage and 1 fragment-stage storage
+// bindings, leaving at least 4 for a material pack on either stage.
+inline constexpr uint32_t kMaxStorageBuffersPerShaderStage = 8;
+
+template <class Group>
+[[nodiscard]] constexpr uint32_t storageBindingsForStage(std::span<const Group> bindings, uint32_t stage) noexcept {
+	uint32_t count = 0;
+	for (const auto& binding : bindings) {
+		if (binding.kind == eos::material::BindingKind::StorageBuffer && (binding.visibility & stage) != 0)
+			++count;
+	}
+	return count;
+}
+
+inline constexpr uint32_t kEngineVertexStorageBindings =
+	storageBindingsForStage(
+		std::span<const eos::material::LayoutBinding>(kEngineGroup0Bindings),
+		static_cast<uint32_t>(wgpu::ShaderStage::Vertex)) +
+	storageBindingsForStage(
+		std::span<const eos::material::LayoutBinding>(kEngineGroup3Bindings),
+		static_cast<uint32_t>(wgpu::ShaderStage::Vertex));
+inline constexpr uint32_t kEngineFragmentStorageBindings =
+	storageBindingsForStage(
+		std::span<const eos::material::LayoutBinding>(kEngineGroup0Bindings),
+		static_cast<uint32_t>(wgpu::ShaderStage::Fragment)) +
+	storageBindingsForStage(
+		std::span<const eos::material::LayoutBinding>(kEngineGroup3Bindings),
+		static_cast<uint32_t>(wgpu::ShaderStage::Fragment));
+
+static_assert(kEngineVertexStorageBindings <= 3, "vertex-stage engine storage budget exceeded");
+static_assert(kEngineFragmentStorageBindings <= 4, "fragment-stage engine storage budget exceeded");
 
 } // namespace eos::render

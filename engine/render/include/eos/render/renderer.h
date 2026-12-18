@@ -16,6 +16,7 @@
 
 #include "eos/core/error.h"
 #include "eos/core/math.h"
+#include "eos/gpu/compute_pipeline_cache.h"
 #include "eos/gpu/context.h"
 #include "eos/gpu/pipeline_cache.h"
 #include "eos/gpu/stats.h"
@@ -24,6 +25,7 @@
 #include "eos/material/package.h"
 #include "eos/render/character_registry.h"
 #include "eos/render/deform_registry.h"
+#include "eos/render/deform_types.h"
 #include "eos/render/draw_list.h"
 #include "eos/render/draw_submit.h"
 #include "eos/render/edge_group_registry.h"
@@ -40,6 +42,7 @@
 #include "eos/render/scene_extractor.h"
 #include "eos/render/shadow.h"
 #include "eos/render/shadow_system.h"
+#include "eos/render/sparse_morph.h"
 #include "eos/render/texture_registry.h"
 #include "eos/render/view.h"
 #include "eos/render/view_data.h"
@@ -117,6 +120,9 @@ struct DefinitionPipelineSummary {
 	// Total cached PipelineDesc state permutations (cull/blend/depth/stencil/
 	// vertex layout included). This may legitimately exceed declaredVariants.
 	uint32_t statePermutations = 0;
+	// Deformation compute variants are engine-owned and reported separately
+	// from the per-definition draw variant budget.
+	uint32_t computeVariants = 0;
 };
 
 // Soft warning threshold for state permutations per definition. Exceeding it is
@@ -134,34 +140,10 @@ struct ObjectData {
 	uint32_t edgeGroup = 0;
 	// 0 = no character override.
 	uint32_t characterIndex = 0;
-	// 0 = identity joint palette.
-	uint32_t skinOffset = 0;
-	// Target-major morph delta base and per-instance weight base.
-	uint32_t morphOffset = 0;
-	uint32_t morphWeightOffset = 0;
-	uint32_t morphVertexCount = 0;
-	uint32_t morphTargetCount = 0;
+	uint32_t pad = 0;
 };
 
-static_assert(sizeof(ObjectData) == 160);
-
-// Per-frame skinned world-bounds cache keyed by (skin, mesh). The bounds
-// depend on both the joint palette and the mesh local bounds, so a shared skin
-// must not return the first mesh's bounds to every render item.
-class SkinnedBoundsCache {
-public:
-	void advanceFrame() noexcept;
-	[[nodiscard]] eos::math::AABB query(
-		uint32_t skin,
-		uint32_t mesh,
-		const eos::math::AABB& meshBounds,
-		std::span<const eos::math::Mat4f> palette) noexcept;
-	void clear() noexcept;
-
-private:
-	uint32_t frame_ = 0;
-	std::vector<std::pair<uint64_t, eos::math::AABB>> entries_;
-};
+static_assert(sizeof(ObjectData) == 144);
 
 // Reflected material parameter location cached by per-instance binders.
 struct MaterialParameterAddress {
@@ -197,6 +179,8 @@ struct RendererTimings {
 		renderMs = 0.0;
 	}
 };
+
+struct BoundsReadbackState;
 
 class Renderer : private DrawRecorder {
 public:
@@ -322,6 +306,20 @@ public:
 	[[nodiscard]] uint64_t frameGraphTextureCreations() const noexcept { return frameGraph_.textureCreations(); }
 	[[nodiscard]] std::string frameGraphJson() const { return frameGraph_.dumpJson(); }
 	[[nodiscard]] std::vector<DefinitionPipelineSummary> pipelineSummaries() const;
+	[[nodiscard]] uint32_t computePipelineVariants() const noexcept { return computePipelineVariants_; }
+
+	// Test/debug view of the current frame's deformed arena stream for an item.
+	struct DeformStreamDebug {
+		wgpu::Buffer arena;
+		uint32_t vertexCount = 0;
+		uint32_t positionByteOffset = 0;
+		uint32_t normalByteOffset = 0;
+		uint32_t outlineByteOffset = 0;
+		bool hasOutline = false;
+	};
+	[[nodiscard]] std::optional<DeformStreamDebug> deformStreamDebug(uint32_t objectId) const;
+	[[nodiscard]] bool hasDeformedBounds(uint32_t objectId) const noexcept;
+	[[nodiscard]] uint64_t deformedBoundsGeneration() const noexcept { return deformedBoundsGeneration_; }
 
 private:
 	struct CharacterData {
@@ -433,21 +431,34 @@ private:
 	Result<void> ensureObjectBuffer(uint32_t count);
 	Result<void> ensureSkinBuffer(uint32_t count);
 	Result<void> ensureInstanceIndexBuffer(uint32_t count);
-	Result<void> ensureMorphWeightBuffer(uint32_t count);
 	Result<void> ensureCharacterBuffer(uint32_t count);
 	void rebuildObjectBindGroup();
+	Result<void> initializeDeformSystem();
+	void releaseDeformSystem() noexcept;
+	struct PendingDeform;
+	Result<void> updateDeformFrame(std::span<const PendingDeform> pending);
+	void rebuildDeformBindGroup();
+	void drainBoundsReadback();
+	void issueBoundsReadback(wgpu::CommandEncoder& encoder, uint32_t instanceCount);
+	void afterBoundsSubmit();
 	Result<void> ensureDefaultVertexBuffer(uint32_t vertexCount);
 	void drawBatches(
 		std::span<const Batch> batches,
 		eos::material::PassKind kind,
 		DrawStateFilter& filter,
 		ForwardDepthMode depthMode = ForwardDepthMode::Default) override;
+	struct DeformDrawInfo;
 	void bindVertexStreams(
 		DrawStateFilter& filter,
 		const Mesh& mesh,
-		const std::array<int8_t, kVertexStreamCount>& streamSlots);
-	[[nodiscard]] bool
-	bindVertexBuffer(DrawStateFilter& filter, uint32_t slot, const wgpu::Buffer& buffer, uint64_t size);
+		const std::array<int8_t, kVertexStreamCount>& streamSlots,
+		const DeformDrawInfo* deform);
+	[[nodiscard]] bool bindVertexBuffer(
+		DrawStateFilter& filter,
+		uint32_t slot,
+		const wgpu::Buffer& buffer,
+		uint64_t offset,
+		uint64_t size);
 	[[nodiscard]] const std::array<int8_t, kVertexStreamCount>*
 	streamSlotsFor(const MaterialInstance& material, eos::material::PassKind kind, uint32_t featureMask) const noexcept;
 	[[nodiscard]] const PipelineRef*
@@ -507,20 +518,18 @@ private:
 	wgpu::Buffer objectBuffer_;
 	wgpu::Buffer skinBuffer_;
 	wgpu::Buffer instanceIndexBuffer_;
-	wgpu::Buffer morphWeightBuffer_;
 	wgpu::Buffer characterBuffer_;
 	std::vector<CharacterData> characterData_;
 	uint32_t characterCapacity_ = 0;
 	uint32_t skinCapacity_ = 0;
 	std::vector<uint32_t> instanceIndices_;
 	uint32_t instanceIndexCapacity_ = 0;
+	std::vector<uint32_t> activeMorphEntries_;
 	FlatMap<uint32_t, uint32_t> objectSlots_;
 	std::vector<uint32_t> objectSlotKeys_;
 	std::vector<uint64_t> objectSlotLastFrame_;
 	std::vector<uint32_t> freeObjectSlots_;
 	uint64_t objectFrame_ = 0;
-	mutable SkinnedBoundsCache skinBoundsCache_;
-	uint32_t morphWeightCapacity_ = 0;
 	wgpu::Buffer passParamsBuffer_;
 	wgpu::BindGroup passParamsBindGroup_;
 	uint32_t passParamsStride_ = 0;
@@ -568,6 +577,78 @@ private:
 	std::vector<ObjectData> objectData_;
 	uint32_t objectCapacity_ = 0;
 	std::vector<std::pair<std::string, double>> overrideValues_;
+
+	// Pre-deform compute system.
+	struct PendingDeform {
+		uint32_t instanceIndex = 0;
+		uint32_t objectId = 0;
+		const Mesh* mesh = nullptr;
+		uint32_t variant = 0;
+		uint32_t paletteBase = 0;
+		uint32_t activeMorphOffset = 0;
+		uint32_t activeMorphCount = 0;
+		bool skinned = false;
+		bool hasOutline = false;
+		eos::math::Mat4f transform = eos::math::Mat4f::identity();
+	};
+	struct DeformDrawInfo {
+		uint32_t vertexCount = 0;
+		uint32_t positionByteOffset = 0;
+		uint32_t normalByteOffset = 0;
+		uint32_t outlineByteOffset = 0;
+		bool active = false;
+		bool hasOutline = false;
+		bool requiresDeform = false;
+	};
+	struct DeformFrameMeta {
+		uint32_t objectId = 0;
+		eos::math::Mat4f transform = eos::math::Mat4f::identity();
+	};
+	struct CachedDeformedBounds {
+		eos::math::AABB bounds = eos::math::AABB::empty();
+		uint64_t frame = 0;
+	};
+	wgpu::BindGroupLayout deformLayout_;
+	wgpu::PipelineLayout deformPipelineLayout_;
+	std::array<wgpu::ShaderModule, 4> deformShaderModules_{};
+	wgpu::ShaderModule deformBoundsShaderModule_;
+	eos::gpu::ComputePipelineCache deformPipelines_;
+	uint32_t computePipelineVariants_ = 0;
+	wgpu::Buffer deformArena_;
+	uint64_t deformArenaCapacity_ = 0;
+	wgpu::Buffer deformInstanceBuffer_;
+	uint32_t deformInstanceCapacity_ = 0;
+	wgpu::Buffer activeMorphBuffer_;
+	uint32_t activeMorphCapacity_ = 0;
+	wgpu::Buffer deformBoundsBuffer_;
+	uint32_t deformBoundsCapacity_ = 0;
+	wgpu::Buffer deformDispatchBuffer_;
+	uint32_t deformDispatchStride_ = 0;
+	std::array<uint32_t, 4> deformDispatchOffsets_{};
+	wgpu::BindGroup deformBindGroup_;
+	std::vector<DeformDrawInfo> deformDraws_;
+	std::vector<DeformInstanceGpu> deformInstances_;
+	std::vector<ActiveMorphTarget> activeMorphTargets_;
+	std::vector<DeformDispatchParams> deformDispatchData_;
+	std::array<uint32_t, 4> deformGroupCounts_{};
+	std::array<uint32_t, 4> deformGroupOffsets_{};
+	std::array<uint32_t, 4> deformGroupMaxVertex_{};
+	uint32_t deformMaxWorkgroups_ = 0;
+	std::vector<DeformFrameMeta> deformFrameMeta_;
+	std::array<wgpu::Buffer, 3> boundsReadbackBuffers_{};
+	std::array<uint32_t, 3> boundsReadbackCapacities_{};
+	std::array<uint8_t, 3> boundsReadbackSlotBusy_{};
+	std::shared_ptr<BoundsReadbackState> boundsReadbackState_;
+	uint64_t boundsReadbackFrame_ = 0;
+	eos::FlatMap<uint32_t, CachedDeformedBounds> cachedDeformedBounds_;
+	uint64_t deformedBoundsGeneration_ = 0;
+	uint64_t sceneSnapshotBoundsGeneration_ = 0;
+	bool deformSystemReady_ = false;
+	bool deformFrameActive_ = false;
+	int32_t boundsPendingSlot_ = -1;
+	uint64_t boundsPendingFrame_ = 0;
+	uint32_t boundsPendingCount_ = 0;
+	uint64_t boundsSequence_ = 0;
 };
 
 } // namespace eos::render

@@ -6,6 +6,56 @@ include_guard(GLOBAL)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
 set(EOS_MATC "${CMAKE_SOURCE_DIR}/tools/eos-matc/eos_matc.py")
+set(EOS_COMPUTE "${CMAKE_SOURCE_DIR}/tools/eos-matc/eos_compute.py")
+
+# Compiles one Slang compute entry point to WGSL and embeds it in
+# <out_dir>/<name>_compute.h with a k<PascalName>ComputeWgsl() accessor.
+function(eos_add_compute_shader name)
+  cmake_parse_arguments(ARG "" "SOURCE;ENTRY;OUT_DIR" "INCLUDES;DEFINES" ${ARGN})
+  if(NOT ARG_SOURCE OR NOT ARG_ENTRY)
+    message(FATAL_ERROR "eos_add_compute_shader(${name}): SOURCE and ENTRY are required")
+  endif()
+  if(NOT ARG_OUT_DIR)
+    set(ARG_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders/${name}")
+  endif()
+  if(NOT ARG_INCLUDES)
+    set(ARG_INCLUDES "${CMAKE_SOURCE_DIR}/shaders")
+  endif()
+  set(_include_args)
+  set(_include_files)
+  foreach(include IN LISTS ARG_INCLUDES)
+    list(APPEND _include_args --include "${include}")
+    file(GLOB_RECURSE _globbed CONFIGURE_DEPENDS "${include}/*.slang")
+    list(APPEND _include_files ${_globbed})
+  endforeach()
+  set(_define_args)
+  foreach(define IN LISTS ARG_DEFINES)
+    list(APPEND _define_args --define "${define}")
+  endforeach()
+  set(_header "${ARG_OUT_DIR}/${name}_compute.h")
+  add_custom_command(
+    OUTPUT "${_header}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${ARG_OUT_DIR}"
+    COMMAND "${Python3_EXECUTABLE}" "${EOS_COMPUTE}"
+      --slangc "${EOS_SLANGC_EXECUTABLE}"
+      --tint "${EOS_TINT_EXECUTABLE}"
+      --source "${ARG_SOURCE}"
+      --entry "${ARG_ENTRY}"
+      --name "${name}"
+      --out "${ARG_OUT_DIR}"
+      ${_include_args}
+      ${_define_args}
+    DEPENDS
+      "${ARG_SOURCE}"
+      "${EOS_COMPUTE}"
+      "${EOS_SLANGC_EXECUTABLE}"
+      "${EOS_TINT_EXECUTABLE}"
+      ${_include_files}
+    COMMENT "Compiling compute shader ${name}"
+    VERBATIM)
+  add_custom_target(eos_compute_shader_${name} ALL DEPENDS "${_header}")
+  set(EOS_COMPUTE_${name}_OUT_DIR "${ARG_OUT_DIR}" PARENT_SCOPE)
+endfunction()
 
 function(eos_add_shader_pack name)
   cmake_parse_arguments(ARG "LEGACY_PASS_SPEC" "SOURCE;OUT_DIR;VARIANTS;PASS_NAME;PASS_KIND" "INCLUDES;DEFINES" ${ARGN})

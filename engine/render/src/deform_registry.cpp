@@ -14,10 +14,7 @@ Result<void> DeformRegistry::setPalette(Handle handle, std::span<const eos::math
 
 bool DeformRegistry::destroy(Handle handle) noexcept { return slots_.destroy(handle); }
 
-void DeformRegistry::beginFrame() {
-	skinData_.assign(1, eos::math::Mat4f::identity());
-	morphWeightData_.assign(1, 0.0f);
-}
+void DeformRegistry::beginFrame() { skinData_.assign(1, eos::math::Mat4f::identity()); }
 
 uint32_t DeformRegistry::appendSkinPalette(std::span<const eos::math::Mat4f> palette) {
 	const uint32_t offset = static_cast<uint32_t>(skinData_.size());
@@ -25,16 +22,9 @@ uint32_t DeformRegistry::appendSkinPalette(std::span<const eos::math::Mat4f> pal
 	return offset;
 }
 
-uint32_t DeformRegistry::appendMorphWeights(std::span<const float> weights) {
-	const uint32_t offset = static_cast<uint32_t>(morphWeightData_.size());
-	morphWeightData_.insert(morphWeightData_.end(), weights.begin(), weights.end());
-	return offset;
-}
-
 void DeformRegistry::clear() noexcept {
 	slots_.clear();
 	skinData_.clear();
-	morphWeightData_.clear();
 }
 
 } // namespace eos::render

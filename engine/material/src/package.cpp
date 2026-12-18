@@ -640,6 +640,34 @@ Result<Library> Library::fromJson(std::string_view json) {
 
 		if (auto result = validateDeformationMaterial(material); !result)
 			return makeError(result.error().message, result.error().code);
+
+		// WebGPU Core defaults to eight storage buffers visible to one stage.
+		// Validate the pack's declared storage bindings against that cap and
+		// name the bindings when it is exceeded.
+		{
+			constexpr uint32_t kStorageBudget = 8;
+			for (const uint32_t stage :
+				 {static_cast<uint32_t>(wgpu::ShaderStage::Vertex),
+				  static_cast<uint32_t>(wgpu::ShaderStage::Fragment),
+				  static_cast<uint32_t>(wgpu::ShaderStage::Compute)}) {
+				std::string names;
+				uint32_t count = 0;
+				for (const BindingDesc& binding : material.bindings) {
+					if (binding.kind != BindingKind::StorageBuffer || (binding.visibility & stage) == 0)
+						continue;
+					++count;
+					if (!names.empty())
+						names += ", ";
+					names += std::to_string(binding.group) + ":" + std::to_string(binding.binding) + " " + binding.name;
+				}
+				if (count > kStorageBudget) {
+					return makeError(
+						"material '" + material.name + "' exceeds the per-stage storage buffer budget (" +
+							std::to_string(count) + " > " + std::to_string(kStorageBudget) + "); bindings: " + names,
+						"eos.material");
+				}
+			}
+		}
 		library.materials_.push_back(std::move(material));
 	}
 

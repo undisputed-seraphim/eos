@@ -5,6 +5,8 @@
 #include <tuple>
 #include <utility>
 
+#include "eos/core/jobs.h"
+
 namespace eos::asset_runtime {
 
 Instance::~Instance() { release(); }
@@ -134,12 +136,12 @@ Result<void> Instance::applyPose(eos::world::Scene& scene) {
 	return {};
 }
 
-Result<void> Instance::applyAnimation(eos::world::Scene& scene, size_t clipIndex, float time) {
+Result<void> Instance::sampleAnimation(size_t clipIndex, float time) {
 	const AssetResources* resources = resources_.get();
 	if (resources == nullptr || clipIndex >= resources->animations().size())
 		return makeError("glTF animation index is out of range", "eos.asset_runtime");
-	if (!pose.bound()) {
-		pose.bind(scene, nodeEntities, nodeRenderables, resources->morphTargets());
+	if (scene_ != nullptr && !pose.bound()) {
+		pose.bind(*scene_, nodeEntities, nodeRenderables, resources->morphTargets());
 	}
 	if (activeClip_ != clipIndex) {
 		player_.setClip(resources->animations()[clipIndex]);
@@ -148,6 +150,18 @@ Result<void> Instance::applyAnimation(eos::world::Scene& scene, size_t clipIndex
 	player_.setTime(time);
 	const auto samples = player_.sample();
 	pose.setClipSamples(samples, player_.weights());
+	return {};
+}
+
+Result<void> Instance::applyAnimation(eos::world::Scene& scene, size_t clipIndex, float time) {
+	if (!pose.bound()) {
+		const AssetResources* resources = resources_.get();
+		if (resources == nullptr || clipIndex >= resources->animations().size())
+			return makeError("glTF animation index is out of range", "eos.asset_runtime");
+		pose.bind(scene, nodeEntities, nodeRenderables, resources->morphTargets());
+	}
+	if (auto result = sampleAnimation(clipIndex, time); !result)
+		return result;
 	return applyPose(scene);
 }
 
@@ -515,5 +529,36 @@ void destroyInstance(eos::world::Scene& scene, eos::render::Renderer& renderer, 
 	(void)scene;
 	(void)renderer;
 	instance.release();
+}
+
+void sampleAnimations(eos::world::Scene& scene, std::span<Instance*> instances, size_t clipIndex, float time) {
+	if (instances.empty())
+		return;
+	for (Instance* instance : instances) {
+		if (!instance->pose.bound() && instance->resources() != nullptr)
+			instance->pose.bind(
+				scene, instance->nodeEntities, instance->nodeRenderables, instance->resources()->morphTargets());
+	}
+	static eos::jobs::System jobs(eos::jobs::defaultThreadCount());
+	std::vector<eos::Result<void>> results(instances.size());
+	jobs.parallelFor(instances.size(), 1, [&](size_t begin, size_t end) {
+		for (size_t index = begin; index < end; ++index)
+			results[index] = instances[index]->sampleAnimation(clipIndex, time);
+	});
+	(void)results;
+	for (Instance* instance : instances)
+		(void)instance->applyPose(scene);
+}
+
+void stepSpringBones(eos::world::Scene& scene, std::span<Instance*> instances, float deltaSeconds) {
+	if (instances.empty())
+		return;
+	static eos::jobs::System jobs(eos::jobs::defaultThreadCount());
+	jobs.parallelFor(instances.size(), 1, [&](size_t begin, size_t end) {
+		for (size_t index = begin; index < end; ++index) {
+			if (instances[index]->hasSpringBones())
+				instances[index]->stepSpringBones(scene, deltaSeconds);
+		}
+	});
 }
 } // namespace eos::asset_runtime

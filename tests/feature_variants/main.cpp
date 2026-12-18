@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <string>
 #include <string_view>
@@ -19,6 +20,7 @@
 #include "eos/assets/gltf.h"
 #include "eos/builtin_materials/materials.h"
 #include "eos/core/log.h"
+#include "eos/gpu/callback.h"
 #include "eos/gpu/context.h"
 #include "eos/render/renderer.h"
 #include "feature_variants_material.h"
@@ -87,6 +89,46 @@ bool decode(const std::vector<uint8_t>& png, std::vector<uint8_t>& pixels) {
 	pixels.assign(data, data + static_cast<size_t>(width) * height * 4);
 	stbi_image_free(data);
 	return true;
+}
+
+bool readBufferRegion(
+	eos::gpu::Context& context,
+	const wgpu::Buffer& source,
+	uint64_t offset,
+	uint64_t size,
+	std::vector<uint8_t>& out) {
+	wgpu::BufferDescriptor descriptor{};
+	descriptor.label = "test readback";
+	descriptor.size = size;
+	descriptor.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead;
+	wgpu::Buffer buffer = context.device().CreateBuffer(&descriptor);
+	if (!buffer)
+		return false;
+	wgpu::CommandEncoder encoder = context.device().CreateCommandEncoder();
+	encoder.CopyBufferToBuffer(source, offset, buffer, 0, size);
+	wgpu::CommandBuffer commands = encoder.Finish();
+	context.queue().Submit(1, &commands);
+	bool done = false;
+	bool ok = false;
+	buffer.MapAsync(
+		wgpu::MapMode::Read, 0, size, eos::gpu::callbackMode(), [&](wgpu::MapAsyncStatus status, wgpu::StringView) {
+			if (status == wgpu::MapAsyncStatus::Success) {
+				const auto* mapped = static_cast<const uint8_t*>(buffer.GetConstMappedRange(0, size));
+				if (mapped != nullptr) {
+					out.assign(mapped, mapped + size);
+					ok = true;
+				}
+			}
+			done = true;
+		});
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while (!done && std::chrono::steady_clock::now() < deadline) {
+		context.poll();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	if (done)
+		buffer.Unmap();
+	return ok;
 }
 
 bool isClearBackground(const Pixel& pixel) {
@@ -187,19 +229,17 @@ void buildScene(
 	add(skinnedMesh, 0.7f);
 }
 
-std::string withoutPrepassSkinningVariant() {
+std::string withoutPrepassPass() {
 	boost::json::value document = boost::json::parse(eos::generated::kFeatureVariantsMaterialJson());
 	boost::json::object& material = document.as_object()["materials"].as_array()[0].as_object();
 	boost::json::array& passes = material["passes"].as_array();
-	const boost::json::object& forward = passes[0].as_object();
-	for (boost::json::value& passValue : passes) {
-		boost::json::object& pass = passValue.as_object();
-		if (pass.at("kind").as_string() != "prepass")
+	boost::json::array filtered;
+	for (const boost::json::value& passValue : passes) {
+		if (passValue.as_object().at("kind").as_string() == "prepass")
 			continue;
-		boost::json::array variants;
-		variants.push_back(forward.at("variants").as_array()[0]);
-		pass["variants"] = std::move(variants);
+		filtered.push_back(passValue);
 	}
+	passes = std::move(filtered);
 	return boost::json::serialize(document);
 }
 
@@ -257,22 +297,17 @@ std::string withoutVertexInvariant() {
 	return boost::json::serialize(document);
 }
 
-bool everySkinningVariantReadsTheJointPalette() {
+bool noPassVariantReadsDeformBuffers() {
 	const boost::json::value document = boost::json::parse(eos::generated::kFeatureVariantsMaterialJson());
 	const boost::json::object& material = document.as_object().at("materials").as_array()[0].as_object();
 	for (const boost::json::value& passValue : material.at("passes").as_array()) {
 		const boost::json::object& pass = passValue.as_object();
 		for (const boost::json::value& variantValue : pass.at("variants").as_array()) {
 			const boost::json::object& variant = variantValue.as_object();
-			const int64_t key = variant.at("key").as_int64();
 			const std::string vertex = variant.at("vertexWgsl").as_string().c_str();
-			if ((key & 1) != 0 &&
-				(vertex.find("jointMatrices") == std::string::npos || vertex.find("skinOffset") == std::string::npos)) {
-				return false;
-			}
-			if ((key & 2) != 0 &&
-				(vertex.find("morphDeltas") == std::string::npos || vertex.find("morphWeights") == std::string::npos)) {
-				return false;
+			for (const char* needle : {"jointMatrices", "morphDeltas", "morphWeights", "skinOffset"}) {
+				if (vertex.find(needle) != std::string::npos)
+					return false;
 			}
 		}
 	}
@@ -283,8 +318,8 @@ bool everySkinningVariantReadsTheJointPalette() {
 
 int main() {
 	eos::log::initFromEnvironment();
-	if (!everySkinningVariantReadsTheJointPalette()) {
-		std::fprintf(stderr, "a skinning pass variant did not read the joint palette\n");
+	if (!noPassVariantReadsDeformBuffers()) {
+		std::fprintf(stderr, "a draw pass variant still reads deformation resources\n");
 		return 1;
 	}
 
@@ -509,7 +544,7 @@ int main() {
 	}
 	const Pixel left = sample(pixels, kWidth, kHeight, 56, 128);
 	const Pixel right = sample(pixels, kWidth, kHeight, 200, 128);
-	if (left.b < 150 || left.r > 100 || right.r < 150 || right.b > 100) {
+	if (left.b < 150 || left.r > 100 || right.b < 150 || right.r > 100) {
 		std::fprintf(
 			stderr,
 			"variant selection mismatch: left=(%u,%u,%u) right=(%u,%u,%u)\n",
@@ -574,12 +609,12 @@ int main() {
 	// A declared prepass that lacks the active skinning variant must fail
 	// before the reload commits.
 	{
-		const auto missingPrepass = renderer.reloadMaterialPack(withoutPrepassSkinningVariant());
+		const auto missingPrepass = renderer.reloadMaterialPack(withoutPrepassPass());
 		const bool mentionsPrepass =
 			!missingPrepass && missingPrepass.error().message.find("prepass") != std::string::npos;
 		const bool missingMessage =
-			!missingPrepass && (missingPrepass.error().message.find("missing variant") != std::string::npos ||
-								missingPrepass.error().message.find("missing a prepass") != std::string::npos);
+			!missingPrepass && (missingPrepass.error().message.find("missing") != std::string::npos ||
+								missingPrepass.error().message.find("must declare") != std::string::npos);
 		if (missingPrepass || !mentionsPrepass || !missingMessage) {
 			std::fprintf(
 				stderr,
@@ -612,7 +647,7 @@ int main() {
 	}
 	const Pixel afterLeft = sample(pixels, kWidth, kHeight, 56, 128);
 	const Pixel afterRight = sample(pixels, kWidth, kHeight, 200, 128);
-	if (afterLeft.b < 150 || afterRight.r < 150) {
+	if (afterLeft.b < 150 || afterRight.b < 150) {
 		std::fprintf(
 			stderr,
 			"previous scene did not remain drawable after rejected reload: left=(%u,%u,%u) right=(%u,%u,%u)\n",
@@ -895,7 +930,7 @@ int main() {
 		}
 		const Pixel centre = sample(pixels, kWidth, kHeight, 128, 128);
 		const Pixel side = sample(pixels, kWidth, kHeight, 200, 128);
-		if (centre.r < 150 || side.r > 100) {
+		if (centre.b < 150 || side.b > 100 || side.r > 100) {
 			std::fprintf(
 				stderr,
 				"joint palette was not applied: centre=(%u,%u,%u) side=(%u,%u,%u)\n",
@@ -955,7 +990,7 @@ int main() {
 		}
 		const Pixel above = sample(pixels, kWidth, kHeight, 128, 64);
 		const Pixel side = sample(pixels, kWidth, kHeight, 200, 128);
-		if (above.r < 150 || side.r > 100) {
+		if (above.b < 150 || side.b > 100) {
 			std::fprintf(
 				stderr,
 				"morph/skin order mismatch: above=(%u,%u,%u) side=(%u,%u,%u)\n",
@@ -1027,7 +1062,7 @@ int main() {
 		}
 		const Pixel shifted = sample(pixels, kWidth, kHeight, 56, 128);
 		const Pixel fallback = sample(pixels, kWidth, kHeight, 128, 128);
-		if (shifted.r < 150 || fallback.r < 150) {
+		if (shifted.b < 150 || fallback.b < 150) {
 			std::fprintf(
 				stderr,
 				"skin fallback read the wrong palette: shifted=(%u,%u,%u) fallback=(%u,%u,%u)\n",
@@ -2023,7 +2058,7 @@ int main() {
 		bool sawMToonStatePressure = false;
 		for (const eos::render::DefinitionPipelineSummary& summary : summaries) {
 			if (summary.declaredVariants == 0 || summary.cachedVariants > summary.declaredVariants ||
-				summary.statePermutations < summary.cachedVariants) {
+				summary.statePermutations < summary.cachedVariants || summary.computeVariants != 5) {
 				std::fprintf(
 					stderr,
 					"pipeline summary invalid for '%s': declared=%u cachedVariants=%u statePermutations=%u\n",
@@ -2054,13 +2089,13 @@ int main() {
 				uint32_t declared;
 			};
 			constexpr ExpectedDefinition kExpected[] = {
-				{"lit_pbcel", 16},
+				{"lit_pbcel", 4},
 				{"lit_unlit", 1},
 				{"lit_flat", 1},
-				{"lit_mtoon", 16},
+				{"lit_mtoon", 4},
 				{"lit_hair", 1},
 				{"lit_eyebrow", 2},
-				{"feature_variants", 16},
+				{"feature_variants", 4},
 				{"alpha_only", 2},
 			};
 			for (const ExpectedDefinition& expected : kExpected) {
@@ -2136,6 +2171,266 @@ int main() {
 				renderer.stats().forwardDraws,
 				renderer.stats().depthPrepassDraws,
 				renderer.stats().depthPrepassInstances);
+			return 1;
+		}
+	}
+
+	// GPU pre-deform compute matches the CPU reference for VrmDeform at t=0.65.
+	{
+		auto asset = eos::assets::loadGltf(std::string(EOS_FIXTURE_DIR) + "/VrmDeform.vrm");
+		if (!asset) {
+			std::fprintf(stderr, "deform compute fixture load failed: %s\n", asset.error().message.c_str());
+			return 1;
+		}
+		auto uploaded = eos::asset_runtime::upload(renderer, *asset);
+		if (!uploaded) {
+			std::fprintf(stderr, "deform compute fixture upload failed: %s\n", uploaded.error().message.c_str());
+			return 1;
+		}
+		auto resources = std::make_shared<eos::asset_runtime::AssetResources>(std::move(*uploaded));
+		eos::world::Scene computeScene;
+		auto computeInstance = eos::asset_runtime::instantiate(computeScene, resources);
+		if (!computeInstance) {
+			std::fprintf(
+				stderr, "deform compute fixture instantiate failed: %s\n", computeInstance.error().message.c_str());
+			return 1;
+		}
+		if (auto applied = computeInstance->applyAnimation(computeScene, 0, 0.65f); !applied) {
+			std::fprintf(stderr, "deform compute animation failed: %s\n", applied.error().message.c_str());
+			return 1;
+		}
+		uint32_t objectId = 0;
+		std::vector<float> renderableWeights;
+		computeScene.renderables().forEach([&](eos::world::Entity entity, const eos::world::Renderable& renderable) {
+			if (objectId == 0) {
+				objectId = entity.index + 1;
+				renderableWeights = renderable.morphWeights;
+			}
+		});
+		eos::render::View computeView = renderView;
+		computeView.shadows = false;
+		if (auto result = renderer.prepare(computeScene, kColorFormat); !result) {
+			std::fprintf(stderr, "deform compute prepare failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer, &computeView)) {
+			std::fprintf(stderr, "deform compute pipelines did not become ready\n");
+			return 1;
+		}
+		if (auto result = renderer.render(computeScene, computeView, view, kColorFormat, kWidth, kHeight); !result) {
+			std::fprintf(stderr, "deform compute render failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		const auto debug = renderer.deformStreamDebug(objectId);
+		if (!debug) {
+			std::fprintf(stderr, "deform compute stream debug location missing\n");
+			return 1;
+		}
+		std::vector<uint8_t> positionBytes;
+		std::vector<uint8_t> normalBytes;
+		if (!readBufferRegion(
+				context,
+				debug->arena,
+				debug->positionByteOffset,
+				static_cast<uint64_t>(debug->vertexCount) * 12u,
+				positionBytes) ||
+			!readBufferRegion(
+				context,
+				debug->arena,
+				debug->normalByteOffset,
+				static_cast<uint64_t>(debug->vertexCount) * 28u,
+				normalBytes)) {
+			std::fprintf(stderr, "deform compute arena readback failed\n");
+			return 1;
+		}
+		const eos::assets::Mesh& mesh = asset->meshes[0];
+		const eos::assets::Skin& skin = asset->skins[0];
+		std::vector<eos::math::Mat4f> palette;
+		palette.reserve(skin.joints.size());
+		for (size_t joint = 0; joint < skin.joints.size(); ++joint) {
+			const eos::world::Entity entity = computeInstance->nodeEntities[skin.joints[joint]];
+			palette.push_back(computeScene.transforms().world(entity) * skin.inverseBindMatrices[joint]);
+		}
+		const float morphWeight = renderableWeights.empty() ? 0.0f : renderableWeights[0];
+		float maxPositionError = 0.0f;
+		float maxNormalError = 0.0f;
+		float maxTangentError = 0.0f;
+		for (uint32_t vertex = 0; vertex < debug->vertexCount; ++vertex) {
+			eos::math::Vec3f position = mesh.positions[vertex];
+			eos::math::Vec3f normal = mesh.normals.empty() ? eos::math::Vec3f{0.0f, 1.0f, 0.0f} : mesh.normals[vertex];
+			eos::math::Vec4f tangent =
+				mesh.tangents.empty() ? eos::math::Vec4f{0.0f, 0.0f, 0.0f, 1.0f} : mesh.tangents[vertex];
+			if (!mesh.morphTargets.empty()) {
+				const eos::assets::MorphTarget& morphTarget = mesh.morphTargets[0];
+				position = position + morphTarget.positions[vertex] * morphWeight;
+				if (vertex < morphTarget.normals.size())
+					normal = normal + morphTarget.normals[vertex] * morphWeight;
+				if (vertex < morphTarget.tangents.size()) {
+					const eos::math::Vec3f delta = morphTarget.tangents[vertex] * morphWeight;
+					tangent = {tangent.x + delta.x, tangent.y + delta.y, tangent.z + delta.z, tangent.w};
+				}
+				const float length = eos::math::length(normal);
+				if (length > 1.0e-8f)
+					normal = normal / length;
+			}
+			const auto& joints = mesh.joints[vertex];
+			const auto& weights = mesh.weights[vertex];
+			float weightSum = 0.0f;
+			std::array<float, 4> normalized{};
+			for (size_t component = 0; component < 4; ++component) {
+				normalized[component] = static_cast<float>(weights[component]) / 65535.0f;
+				weightSum += normalized[component];
+			}
+			if (weightSum > 1.0e-8f) {
+				for (float& component : normalized)
+					component /= weightSum;
+				eos::math::Mat4f skinMatrix{};
+				for (size_t component = 0; component < 4; ++component) {
+					if (normalized[component] == 0.0f)
+						continue;
+					const eos::math::Mat4f& joint = palette[joints[component]];
+					for (size_t element = 0; element < 16; ++element)
+						skinMatrix.data[element] += joint.data[element] * normalized[component];
+				}
+				const eos::math::Vec4f transformedPosition =
+					skinMatrix * eos::math::Vec4f{position.x, position.y, position.z, 1.0f};
+				const eos::math::Vec4f transformedNormal =
+					skinMatrix * eos::math::Vec4f{normal.x, normal.y, normal.z, 0.0f};
+				const eos::math::Vec4f transformedTangent =
+					skinMatrix * eos::math::Vec4f{tangent.x, tangent.y, tangent.z, 0.0f};
+				position = transformedPosition.xyz();
+				normal = transformedNormal.xyz();
+				tangent = {transformedTangent.x, transformedTangent.y, transformedTangent.z, tangent.w};
+			}
+			float gpuPosition[3]{};
+			float gpuNormal[3]{};
+			float gpuTangent[4]{};
+			std::memcpy(gpuPosition, positionBytes.data() + static_cast<size_t>(vertex) * 12u, 12u);
+			const uint8_t* normalBase = normalBytes.data() + static_cast<size_t>(vertex) * 28u;
+			std::memcpy(gpuNormal, normalBase, 12u);
+			std::memcpy(gpuTangent, normalBase + 12u, 16u);
+			maxPositionError = std::max(
+				maxPositionError,
+				eos::math::length(eos::math::Vec3f{gpuPosition[0], gpuPosition[1], gpuPosition[2]} - position));
+			maxNormalError = std::max(
+				maxNormalError, eos::math::length(eos::math::Vec3f{gpuNormal[0], gpuNormal[1], gpuNormal[2]} - normal));
+			maxTangentError = std::max(
+				maxTangentError,
+				eos::math::length(
+					eos::math::Vec3f{gpuTangent[0], gpuTangent[1], gpuTangent[2]} -
+					eos::math::Vec3f{tangent.x, tangent.y, tangent.z}));
+			if (std::abs(gpuTangent[3] - tangent.w) > 1.0e-4f)
+				maxTangentError = std::max(maxTangentError, std::abs(gpuTangent[3] - tangent.w));
+		}
+		if (maxPositionError > 1.0e-4f || maxNormalError > 1.0e-4f || maxTangentError > 1.0e-4f) {
+			std::fprintf(
+				stderr,
+				"deform compute mismatch: position=%.6f normal=%.6f tangent=%.6f\n",
+				maxPositionError,
+				maxNormalError,
+				maxTangentError);
+			return 1;
+		}
+	}
+
+	// The deformed-bounds readback drives culling after frame zero. The
+	// conservative frame-zero fallback unions the bind pose with every joint
+	// matrix, so an unused identity joint keeps the bind pose visible until the
+	// GPU reduction lands.
+	{
+		auto boundsSkin = renderer.createSkin();
+		if (!boundsSkin) {
+			std::fprintf(stderr, "bounds skin allocation failed\n");
+			return 1;
+		}
+		const std::array<eos::math::Mat4f, 2> farPalette = {
+			eos::math::Mat4f::identity(), eos::math::translationMatrix({100.0f, 0.0f, 0.0f})};
+		if (auto result = renderer.setSkinPalette(*boundsSkin, farPalette); !result) {
+			std::fprintf(stderr, "bounds far palette failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		const auto boundsMesh = makeSkinnedQuad(renderer, quad, 1);
+		if (!boundsMesh) {
+			std::fprintf(stderr, "bounds mesh failed: %s\n", boundsMesh.error().message.c_str());
+			return 1;
+		}
+		eos::world::Scene boundsScene;
+		boundsScene.camera = scene.camera;
+		boundsScene.lights = scene.lights;
+		const eos::world::Entity boundsEntity = boundsScene.create();
+		boundsScene.renderables().add(
+			boundsEntity, {.mesh = *boundsMesh, .material = materialValue, .skin = *boundsSkin});
+		eos::render::View boundsView = renderView;
+		boundsView.shadows = false;
+		const auto renderBounds = [&]() -> bool {
+			if (auto result = renderer.prepare(boundsScene, kColorFormat); !result) {
+				std::fprintf(stderr, "bounds prepare failed: %s\n", result.error().message.c_str());
+				return false;
+			}
+			if (!waitUntilReady(context, renderer, &boundsView))
+				return false;
+			if (auto result = renderer.render(boundsScene, boundsView, view, kColorFormat, kWidth, kHeight); !result) {
+				std::fprintf(stderr, "bounds render failed: %s\n", result.error().message.c_str());
+				return false;
+			}
+			return true;
+		};
+		if (!renderBounds()) {
+			std::fprintf(stderr, "frame-zero bounds render failed\n");
+			return 1;
+		}
+		uint64_t generation = renderer.deformedBoundsGeneration();
+		const auto waitForBounds = [&]() {
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+			while (std::chrono::steady_clock::now() < deadline) {
+				context.poll();
+				if (auto result = renderer.prepare(boundsScene, kColorFormat);
+					result && renderer.deformedBoundsGeneration() > generation)
+					return true;
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+			return false;
+		};
+		if (!waitForBounds()) {
+			std::fprintf(stderr, "deformed bounds readback did not arrive\n");
+			return 1;
+		}
+		if (!renderBounds()) {
+			std::fprintf(stderr, "culled bounds render failed\n");
+			return 1;
+		}
+		if (renderer.stats().forwardInstances != 0 || renderer.stats().culledItems == 0) {
+			std::fprintf(
+				stderr,
+				"deformed bounds culling mismatch: forward=%u culled=%u\n",
+				renderer.stats().forwardInstances,
+				renderer.stats().culledItems);
+			return 1;
+		}
+		const std::array<eos::math::Mat4f, 2> nearPalette = {
+			eos::math::Mat4f::identity(), eos::math::Mat4f::identity()};
+		if (auto result = renderer.setSkinPalette(*boundsSkin, nearPalette); !result) {
+			std::fprintf(stderr, "bounds near palette failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		bool restoredVisible = false;
+		const auto visibleDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+		while (std::chrono::steady_clock::now() < visibleDeadline) {
+			if (!renderBounds()) {
+				std::fprintf(stderr, "restored bounds render failed\n");
+				return 1;
+			}
+			if (renderer.stats().forwardInstances == 1) {
+				restoredVisible = true;
+				break;
+			}
+			for (int poll = 0; poll < 20; ++poll) {
+				context.poll();
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		}
+		if (!restoredVisible) {
+			std::fprintf(stderr, "restored deformed bounds stayed culled: %u\n", renderer.stats().forwardInstances);
 			return 1;
 		}
 	}

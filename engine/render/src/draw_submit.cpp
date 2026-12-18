@@ -15,21 +15,27 @@ void Renderer::beginFrame() noexcept {
 	rendersSincePostFrame_ = 0;
 }
 
-bool Renderer::bindVertexBuffer(DrawStateFilter& filter, uint32_t slot, const wgpu::Buffer& buffer, uint64_t size) {
+bool Renderer::bindVertexBuffer(
+	DrawStateFilter& filter,
+	uint32_t slot,
+	const wgpu::Buffer& buffer,
+	uint64_t offset,
+	uint64_t size) {
 	if (slot >= kVertexStreamCount)
 		return false;
 	if (filter.vertexStreamSet[slot] && filter.vertexBuffers[slot].Get() == buffer.Get() &&
-		filter.vertexBufferSizes[slot] == size) {
+		filter.vertexBufferOffsets[slot] == offset && filter.vertexBufferSizes[slot] == size) {
 		++filter.skippedVertexStreams;
 		return false;
 	}
 	wgpu::RenderPassEncoder& pass = filter.encoder();
-	if (size == 0) {
+	if (offset == 0 && size == 0) {
 		pass.SetVertexBuffer(slot, buffer);
 	} else {
-		pass.SetVertexBuffer(slot, buffer, 0, size);
+		pass.SetVertexBuffer(slot, buffer, offset, size == 0 ? wgpu::kWholeSize : size);
 	}
 	filter.vertexBuffers[slot] = buffer;
+	filter.vertexBufferOffsets[slot] = offset;
 	filter.vertexBufferSizes[slot] = size;
 	filter.vertexStreamSet[slot] = true;
 	++filter.wgpuCalls;
@@ -39,17 +45,44 @@ bool Renderer::bindVertexBuffer(DrawStateFilter& filter, uint32_t slot, const wg
 void Renderer::bindVertexStreams(
 	DrawStateFilter& filter,
 	const Mesh& mesh,
-	const std::array<int8_t, kVertexStreamCount>& streamSlots) {
+	const std::array<int8_t, kVertexStreamCount>& streamSlots,
+	const DeformDrawInfo* deform) {
+	const bool deformed = deform != nullptr && deform->active;
 	for (uint32_t stream = 0; stream < kVertexStreamCount; ++stream) {
 		const int8_t slot = streamSlots[stream];
 		if (slot < 0)
 			continue;
+		if (deformed && (stream == 0 || stream == 1 || (stream == 3 && deform->hasOutline))) {
+			uint32_t offset = 0;
+			uint64_t stride = 0;
+			if (stream == 0) {
+				offset = deform->positionByteOffset;
+				stride = kPositionStreamStride;
+			} else if (stream == 1) {
+				offset = deform->normalByteOffset;
+				stride = kNormalTangentStreamStride;
+			} else {
+				offset = deform->outlineByteOffset;
+				stride = kOutlineStreamStride;
+			}
+			(void)bindVertexBuffer(
+				filter,
+				static_cast<uint32_t>(slot),
+				deformArena_,
+				offset,
+				static_cast<uint64_t>(deform->vertexCount) * stride);
+			continue;
+		}
 		const VertexStream& vertexStream = mesh.streams[stream];
-		if (vertexStream.buffer) {
-			(void)bindVertexBuffer(filter, static_cast<uint32_t>(slot), vertexStream.buffer, 0);
+		if (vertexStream.buffer && !(deformed && stream == 3 && !deform->hasOutline)) {
+			(void)bindVertexBuffer(filter, static_cast<uint32_t>(slot), vertexStream.buffer, 0, 0);
 		} else {
 			(void)bindVertexBuffer(
-				filter, static_cast<uint32_t>(slot), defaultVertexBuffers_[stream], defaultVertexBufferSizes_[stream]);
+				filter,
+				static_cast<uint32_t>(slot),
+				defaultVertexBuffers_[stream],
+				0,
+				defaultVertexBufferSizes_[stream]);
 		}
 	}
 }
@@ -123,7 +156,10 @@ void Renderer::drawBatches(
 			++filter.skippedStencilReferences;
 		}
 
-		bindVertexStreams(filter, mesh, *slots);
+		const DeformDrawInfo* deform = nullptr;
+		if (batch.firstInstance < deformDraws_.size() && deformDraws_[batch.firstInstance].active)
+			deform = &deformDraws_[batch.firstInstance];
+		bindVertexStreams(filter, mesh, *slots, deform);
 		if (!filter.hasIndexBuffer || filter.indexBuffer.Get() != mesh.indexBuffer.Get()) {
 			pass.SetIndexBuffer(mesh.indexBuffer, wgpu::IndexFormat::Uint32);
 			filter.indexBuffer = mesh.indexBuffer;

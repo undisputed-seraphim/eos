@@ -197,8 +197,10 @@ Result<void> ShadowSystem::addPasses(
 	wgpu::BindGroup objectBindGroup,
 	std::span<const std::span<const Batch>> cascadeBatches,
 	DrawRecorder* drawRecorder,
-	eos::gpu::FrameStats* stats) {
+	eos::gpu::FrameStats* stats,
+	FrameBufferHandle deformArena) {
 	ShadowPassInputs inputs;
+	inputs.deformArena = deformArena;
 	inputs.cascadeViews = std::span<const wgpu::TextureView>(shadowCascadeViews_.data(), shadowCascadeViews_.size());
 	inputs.shadowCastingBindGroup = shadowCastingBindGroup_;
 	inputs.passParamsBindGroup = passParamsBindGroup;

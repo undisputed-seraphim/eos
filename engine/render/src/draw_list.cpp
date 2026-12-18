@@ -373,7 +373,8 @@ void appendContiguousBatches(
 	std::vector<uint32_t>& scratch,
 	std::vector<uint8_t>& bitset,
 	std::span<const uint32_t> deadPrefix,
-	uint32_t mergeLimit) {
+	uint32_t mergeLimit,
+	bool perInstance = false) {
 	if (indices.empty())
 		return;
 	const auto gapAllLive = [&](uint32_t runEnd, uint32_t next) {
@@ -403,6 +404,12 @@ void appendContiguousBatches(
 		(void)kind;
 		out.push_back(batch);
 	};
+	if (perInstance) {
+		for (const uint32_t index : indices)
+			emit(1, index);
+		indices.clear();
+		return;
+	}
 	if (maximum - minimum + 1 == static_cast<uint32_t>(indices.size())) {
 		emit(static_cast<uint32_t>(indices.size()), minimum);
 		indices.clear();
@@ -505,22 +512,38 @@ void DrawListBuilder::batch(
 			}
 			indexScratch_.clear();
 			size_t next = cursor;
-			// Collect adjacent entries with the same batch key. An ineligible
-			// entry ends the run, matching the old state-filter grouping.
-			while (next < sortedIndices_.size()) {
-				const DrawListEntry& candidate = entries_[sortedIndices_[next]];
-				const DrawPassState& candidateState = candidate.pass(kind);
-				if (!candidateState.eligible)
-					break;
-				if (!sameSimpleBatchKey(first, candidate) || candidateState.featureMask != state.featureMask ||
-					candidateState.pipeline.pipelineId != state.pipeline.pipelineId) {
-					break;
+			if (first.deforming) {
+				indexScratch_.push_back(first.instanceIndex);
+				next = cursor + 1;
+			} else {
+				// Collect adjacent entries with the same batch key. An ineligible
+				// entry ends the run, matching the old state-filter grouping.
+				while (next < sortedIndices_.size()) {
+					const DrawListEntry& candidate = entries_[sortedIndices_[next]];
+					const DrawPassState& candidateState = candidate.pass(kind);
+					if (!candidateState.eligible)
+						break;
+					if (!sameSimpleBatchKey(first, candidate) || candidateState.featureMask != state.featureMask ||
+						candidateState.pipeline.pipelineId != state.pipeline.pipelineId) {
+						break;
+					}
+					if (candidate.deforming)
+						break;
+					indexScratch_.push_back(candidate.instanceIndex);
+					++next;
 				}
-				indexScratch_.push_back(candidate.instanceIndex);
-				++next;
 			}
 			appendContiguousBatches(
-				out, first, state, kind, indexScratch_, sortedScratch_, bitScratch_, staticDeadPrefix_, staticCount_);
+				out,
+				first,
+				state,
+				kind,
+				indexScratch_,
+				sortedScratch_,
+				bitScratch_,
+				staticDeadPrefix_,
+				staticCount_,
+				first.deforming);
 			cursor = next;
 		}
 	};
@@ -566,21 +589,27 @@ void DrawListBuilder::batch(
 
 			indexScratch_.clear();
 			size_t next = cursor;
-			while (next < sortedIndices_.size()) {
-				const DrawListEntry& candidate = entries_[sortedIndices_[next]];
-				const DrawPassState& candidateState = candidate.pass(kind);
-				if (!candidateState.eligible || candidate.transparent != first.transparent)
-					break;
-				if (candidate.item.mesh.index != first.item.mesh.index ||
-					candidate.item.material.index != first.item.material.index ||
-					candidate.stencilReference != first.stencilReference ||
-					candidateState.featureMask != state.featureMask ||
-					candidateState.pipeline.pipelineId != state.pipeline.pipelineId ||
-					candidateState.queue != state.queue || candidateState.priority != state.priority) {
-					break;
+			if (first.deforming) {
+				indexScratch_.push_back(first.instanceIndex);
+				next = cursor + 1;
+			} else {
+				while (next < sortedIndices_.size()) {
+					const DrawListEntry& candidate = entries_[sortedIndices_[next]];
+					const DrawPassState& candidateState = candidate.pass(kind);
+					if (!candidateState.eligible || candidate.transparent != first.transparent)
+						break;
+					if (candidate.item.mesh.index != first.item.mesh.index ||
+						candidate.item.material.index != first.item.material.index ||
+						candidate.stencilReference != first.stencilReference ||
+						candidateState.featureMask != state.featureMask ||
+						candidateState.pipeline.pipelineId != state.pipeline.pipelineId ||
+						candidateState.queue != state.queue || candidateState.priority != state.priority ||
+						candidate.deforming) {
+						break;
+					}
+					indexScratch_.push_back(candidate.instanceIndex);
+					++next;
 				}
-				indexScratch_.push_back(candidate.instanceIndex);
-				++next;
 			}
 			batchScratch_.clear();
 			appendContiguousBatches(
@@ -592,7 +621,8 @@ void DrawListBuilder::batch(
 				sortedScratch_,
 				bitScratch_,
 				staticDeadPrefix_,
-				staticCount_);
+				staticCount_,
+				first.deforming);
 			for (Batch& batch : batchScratch_) {
 				if (kind == eos::material::PassKind::Forward) {
 					const DrawPassState& forward = first.pass(eos::material::PassKind::Forward);
@@ -719,14 +749,16 @@ void DrawListBuilder::buildShadowBatches(
 			PipelineRef pipeline,
 			uint32_t instanceIndex,
 			uint32_t indexCount,
-			uint32_t mergeLimit) {
+			uint32_t mergeLimit,
+			bool perInstance = false) {
 			const bool sameKey = haveCurrent && current.mesh == mesh && current.material == material &&
 								 current.stencilReference == stencil && current.featureMask == featureMask &&
 								 current.pipeline == pipeline && currentQueue == queue && currentPriority == priority;
 			const uint32_t gap = haveCurrent && instanceIndex > lastInstance ? instanceIndex - lastInstance - 1 : 0;
 			const bool contiguous = haveCurrent && instanceIndex == lastInstance + 1;
-			const bool merge = sameKey && haveCurrent && lastInstance < mergeLimit && instanceIndex < mergeLimit &&
-							   gap > 0 && indexCount > 0 && gapAllLive(lastInstance, instanceIndex) &&
+			const bool merge = !perInstance && sameKey && haveCurrent && lastInstance < mergeLimit &&
+							   instanceIndex < mergeLimit && gap > 0 && indexCount > 0 &&
+							   gapAllLive(lastInstance, instanceIndex) &&
 							   static_cast<uint64_t>(gap) * indexCount <= kShadowBridgeIndexBudget;
 			if (!sameKey || (!contiguous && !merge)) {
 				flush();
@@ -818,7 +850,8 @@ void DrawListBuilder::buildShadowBatches(
 				entry.pass(eos::material::PassKind::Shadow).pipeline,
 				ref.instanceIndex,
 				entry.mesh != nullptr ? entry.mesh->indexCount : 0u,
-				0);
+				0,
+				entry.deforming);
 		}
 		emitter.flush();
 	}

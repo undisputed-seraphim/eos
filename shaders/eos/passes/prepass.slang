@@ -21,11 +21,9 @@ struct PrepassPSOut {
     [[vk::location(1)]] float3 normal : NORMAL,
     [[vk::location(3)]] float2 uv0 : TEXCOORD0,
     [[vk::location(4)]] float2 uv1 : TEXCOORD1,
-    EOS_SKIN_INPUTS
-    uint vertexIndex : SV_VertexID,
     uint instance : SV_InstanceID) {
-    const DeformedVertex deformed = EOS_DEFORM(
-        position, normal, float4(0.0, 0.0, 0.0, 1.0), float3(0.0, 0.0, 0.0), uv0, uv1, vertexIndex, instance);
+    const DeformedVertex deformed =
+        deformVertex(position, normal, float4(0.0, 0.0, 0.0, 1.0), float3(0.0, 0.0, 0.0), uv0, uv1);
     const ProjectedVertex projected = projectVertex(deformed, instance);
     PrepassVSOut out;
     out.position = projected.position;

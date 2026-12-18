@@ -326,9 +326,10 @@ VARIANT_BITS = {
     "alphaMask": 2,
     "shadowReceive": 3,
 }
+# Only material draw axes define preprocessor symbols. Skinning and morph are
+# engine pre-deform compute-pipeline variants, so pass shaders never receive
+# EOS_SKINNING/EOS_MORPH.
 VARIANT_DEFINES = {
-    "skinning": "EOS_SKINNING",
-    "morph": "EOS_MORPH",
     "alphaMask": "EOS_ALPHA_MASK",
     "shadowReceive": "EOS_SHADOW_RECEIVE",
 }
@@ -968,14 +969,18 @@ def compile_pack(args: argparse.Namespace) -> None:
         vertex_arg = f"{vertex_entry}<{material_type}>" if material_type else vertex_entry
         fragment_arg = f"{fragment_entry}<{material_type}>" if material_type else fragment_entry
 
-        pass_axes = list(axes)
-        if pass_kind != "forward":
-            pass_axes = [axis for axis in axes if axis in ("skinning", "morph")]
+        # Skinning and morph select the engine pre-deform compute pipeline
+        # variants, not material draw variants. Pass shaders compile one
+        # projection path and only vary on material axes.
+        draw_axes = [axis for axis in axes if axis not in ("skinning", "morph")]
+        pass_axes = list(draw_axes) if pass_kind == "forward" else []
         for extra in pass_axes_overrides.get(pass_name, []):
             if extra not in axes:
                 raise MatcError(
                     f"pass '{pass_name}' widens to undeclared axis '{extra}'"
                 )
+            if extra in ("skinning", "morph"):
+                continue
             if extra not in pass_axes:
                 pass_axes.append(extra)
         pass_axes.sort(key=lambda axis: VARIANT_BITS[axis])

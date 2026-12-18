@@ -289,24 +289,6 @@ BOOST_AUTO_TEST_CASE(scene_builds_visible_items) {
 	BOOST_CHECK_EQUAL(extractor.extract(scene).size(), 1u);
 }
 
-BOOST_AUTO_TEST_CASE(skinned_bounds_cache_keys_by_skin_and_mesh) {
-	eos::render::SkinnedBoundsCache cache;
-	const std::array<eos::math::Mat4f, 1> palette = {eos::math::translationMatrix({10.0f, 0.0f, 0.0f})};
-	const eos::math::AABB small{{0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}};
-	const eos::math::AABB large{{0.0f, 0.0f, 0.0f}, {2.0f, 2.0f, 2.0f}};
-	cache.advanceFrame();
-	const eos::math::AABB first = cache.query(1, 11, small, palette);
-	const eos::math::AABB second = cache.query(1, 12, large, palette);
-	BOOST_CHECK_CLOSE(first.center().x, 10.5f, 0.001f);
-	BOOST_CHECK_CLOSE(second.center().x, 11.0f, 0.001f);
-	BOOST_CHECK_CLOSE(second.extents().x, 1.0f, 0.001f);
-
-	const std::array<eos::math::Mat4f, 1> moved = {eos::math::translationMatrix({20.0f, 0.0f, 0.0f})};
-	cache.advanceFrame();
-	const eos::math::AABB refreshed = cache.query(1, 11, small, moved);
-	BOOST_CHECK_CLOSE(refreshed.center().x, 20.5f, 0.001f);
-}
-
 BOOST_AUTO_TEST_CASE(vertex_clip_position_invariant_detection) {
 	BOOST_CHECK(
 		eos::render::hasInvariantClipPosition("struct Out { @invariant @builtin(position) position : vec4<f32>, };\n"));

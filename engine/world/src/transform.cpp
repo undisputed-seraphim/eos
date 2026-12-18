@@ -5,6 +5,7 @@
 namespace eos::world {
 
 void TransformManager::setLocal(Entity entity, const eos::math::Mat4f& local) noexcept {
+	std::lock_guard lock(mutex_);
 	if (!entity)
 		return;
 	Node& node = ensure(entity);
@@ -15,11 +16,13 @@ void TransformManager::setLocal(Entity entity, const eos::math::Mat4f& local) no
 }
 
 eos::math::Mat4f TransformManager::local(Entity entity) const noexcept {
+	std::lock_guard lock(mutex_);
 	const Node* node = find(entity);
 	return node != nullptr ? node->local : eos::math::Mat4f::identity();
 }
 
 void TransformManager::setParent(Entity child, Entity parent) noexcept {
+	std::lock_guard lock(mutex_);
 	if (!child || child == parent)
 		return;
 	(void)ensure(child);
@@ -44,11 +47,13 @@ void TransformManager::setParent(Entity child, Entity parent) noexcept {
 }
 
 Entity TransformManager::parent(Entity entity) const noexcept {
+	std::lock_guard lock(mutex_);
 	const Node* node = find(entity);
 	return node != nullptr ? node->parent : Entity{};
 }
 
 void TransformManager::remove(Entity entity) noexcept {
+	std::lock_guard lock(mutex_);
 	Node* node = find(entity);
 	if (node == nullptr)
 		return;
@@ -76,6 +81,7 @@ void TransformManager::remove(Entity entity) noexcept {
 }
 
 void TransformManager::clear() noexcept {
+	std::lock_guard lock(mutex_);
 	nodes_.clear();
 	order_.clear();
 	alive_ = 0;
@@ -85,6 +91,7 @@ void TransformManager::clear() noexcept {
 }
 
 eos::math::Mat4f TransformManager::world(Entity entity) noexcept {
+	std::lock_guard lock(mutex_);
 	update();
 	const Node* node = find(entity);
 	return node != nullptr ? node->world : eos::math::Mat4f::identity();
@@ -96,11 +103,13 @@ eos::math::Mat4f TransformManager::world(Entity entity) const noexcept {
 }
 
 uint64_t TransformManager::worldRevision(Entity entity) const noexcept {
+	std::lock_guard lock(mutex_);
 	const Node* node = find(entity);
 	return node != nullptr ? node->revision : 0;
 }
 
 void TransformManager::update() noexcept {
+	std::lock_guard lock(mutex_);
 	if (dirtyCount_ == 0) {
 		lastUpdatedCount_ = 0;
 		return;

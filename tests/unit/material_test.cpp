@@ -487,7 +487,7 @@ BOOST_AUTO_TEST_CASE(validates_engine_bindings_as_a_subset) {
 		desc.readOnly = readOnly;
 		desc.minBindingSize = kind == eos::material::BindingKind::UniformBuffer
 								  ? 192
-								  : (kind == eos::material::BindingKind::StorageBuffer ? 160 : 0);
+								  : (kind == eos::material::BindingKind::StorageBuffer ? 144 : 0);
 		material.bindings.push_back(desc);
 	};
 	add(0, 0, eos::material::BindingKind::UniformBuffer);
@@ -536,11 +536,11 @@ BOOST_AUTO_TEST_CASE(validates_engine_bindings_as_a_subset) {
 
 	// A shader ObjectData struct that grows beyond the engine stride is rejected.
 	eos::material::MaterialDesc largerObjects = material;
-	largerObjects.bindings[1].minBindingSize = 176;
+	largerObjects.bindings[1].minBindingSize = 160;
 	BOOST_CHECK(!eos::material::validateGroupLayout(largerObjects, 3, group3));
 
 	eos::material::MaterialDesc smallerObjects = material;
-	smallerObjects.bindings[1].minBindingSize = 144;
+	smallerObjects.bindings[1].minBindingSize = 128;
 	BOOST_CHECK(!eos::material::validateGroupLayout(smallerObjects, 3, group3));
 
 	// Group 1 is engine-owned and empty.
@@ -554,6 +554,26 @@ BOOST_AUTO_TEST_CASE(validates_engine_bindings_as_a_subset) {
 		 .semantic = {}});
 	const std::span<const eos::material::LayoutBinding> empty;
 	BOOST_CHECK(!eos::material::validateGroupLayout(group1, 1, empty));
+}
+
+BOOST_AUTO_TEST_CASE(rejects_packs_exceeding_storage_buffer_budget_and_names_bindings) {
+	std::string bindings;
+	for (int index = 0; index < 9; ++index) {
+		if (index != 0)
+			bindings += ",";
+		bindings += "{\"name\":\"storage" + std::to_string(index) +
+					"\",\"group\":2,\"binding\":" + std::to_string(index) +
+					",\"kind\":\"storageBuffer\",\"visibility\":1,\"readOnly\":true,\"minBindingSize\":4}";
+	}
+	const std::string json = "{\"materials\":[{\"name\":\"budget\",\"bindings\":[" + bindings +
+							 "],\"passes\":[{\"name\":\"main\",\"kind\":\"forward\",\"variants\":[{\"key\":0,"
+							 "\"vertexEntry\":\"vs\",\"fragmentEntry\":\"fs\",\"vertexWgsl\":\"\","
+							 "\"fragmentWgsl\":\"\"}]}]}]}";
+	const auto library = eos::material::Library::fromJson(json);
+	BOOST_REQUIRE(!library);
+	BOOST_CHECK(library.error().message.find("storage buffer budget") != std::string::npos);
+	BOOST_CHECK(library.error().message.find("storage0") != std::string::npos);
+	BOOST_CHECK(library.error().message.find("storage8") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_CASE(parameter_block) {

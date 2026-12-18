@@ -15,8 +15,8 @@ struct SkinResource {
 	std::vector<eos::math::Mat4f> palette;
 };
 
-// Owns joint palettes and the per-frame skin/morph-weight upload staging that
-// later pre-deform compute buffers will join.
+// Owns the per-skin joint palette resources and per-frame palette upload
+// staging consumed by the pre-deform compute bind group.
 class DeformRegistry {
 public:
 	using Handle = eos::world::SkinHandle;
@@ -30,20 +30,17 @@ public:
 	[[nodiscard]] std::size_t size() const noexcept { return slots_.size(); }
 	[[nodiscard]] bool empty() const noexcept { return slots_.empty(); }
 
-	// Per-frame upload staging. Slot 0 is reserved for the identity palette /
-	// zero morph weights; handles are resolved to 1-based indices before use.
+	// Per-frame upload staging. Slot 0 is reserved for the identity palette;
+	// handles are resolved to 1-based indices before use.
 	void beginFrame();
 	[[nodiscard]] uint32_t appendSkinPalette(std::span<const eos::math::Mat4f> palette);
-	[[nodiscard]] uint32_t appendMorphWeights(std::span<const float> weights);
 	[[nodiscard]] std::span<const eos::math::Mat4f> skinData() const noexcept { return skinData_; }
-	[[nodiscard]] std::span<const float> morphWeightData() const noexcept { return morphWeightData_; }
 
 	void clear() noexcept;
 
 private:
 	eos::SlotMap<SkinResource, eos::world::SkinTag> slots_;
 	std::vector<eos::math::Mat4f> skinData_;
-	std::vector<float> morphWeightData_;
 };
 
 } // namespace eos::render

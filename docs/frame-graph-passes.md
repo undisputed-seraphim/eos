@@ -64,6 +64,21 @@ Key rules:
 
 `Renderer::render` declares passes in this order:
 
+0. **Pre-deform** — engine-owned compute passes. `csDeform` writes per-instance
+   deformed position, normal/tangent and optional outline-normal streams into
+   one shared vertex arena, with compute-pipeline variants selected by the
+   `skinning`/`morph` feature bits (the draw-material shaders compile one
+   projection path). A companion `csBounds` pass reduces each instance's
+   deformed position AABB without float atomics. Deforming draws use
+   `instanceCount = 1` with arena vertex-buffer offsets; static meshes keep
+   instanced batches and static UV/colour streams. Sparse morph deltas are
+   stored as half-precision per-target runs built at upload (AssetResources
+   builds them at asset upload), with a per-instance active-target list and a
+   dispatch over active runs only. The arena is imported into the frame graph
+   as a persistent buffer written by pre-deform and read by shadow, prepass,
+   depth prepass and forward; the bounds buffer is read back one frame late to
+   drive camera culling and cascade fitting (frame-zero falls back to the
+   bind-pose/joint bounds).
 1. **Shadow** — up to 4 cascades, `Depth32Float` array layer per cascade,
    clear/store depth. Each cascade has its own caster batch list (culled by the
    light-space slice box and camera-receiver extrusion test); empty cascades are
@@ -169,13 +184,22 @@ lines). Systems are standalone classes, never friends of `Renderer`:
   `PassParams` slots and shadow pass inputs; it no longer owns view lighting
   data. `SceneExtractor` lives above the per-view draw list as a per-scene
   frame snapshot.
+- Deformation runs before shadow through the pre-deform compute bind group
+  (skin palettes, sparse morph runs, active targets, source vertices and the
+  deformed arena/bounds buffers). Group 3 is bind groups v3: `ObjectData`, the
+  per-frame instance-index map and `CharacterData`; joints, morph deltas and
+  weights no longer live in group 3. Engine storage usage is static-asserted
+  against the WebGPU Core eight-buffer-per-stage limit (vertex ≤ 3, fragment
+  ≤ 4), and pack parsing rejects a material whose declared storage bindings
+  exceed the limit while naming them.
 - `DrawListBuilder` (`draw_list.h`) runs extract, resolve once, per-view camera
   frustum cull, sort and batch. Resolved entries cache world bounds, sort depth,
   feature masks, per-pass pipelines/queues/priorities and stencil reference.
   Camera culling uses `math::Frustum` against world AABBs; a view draw distance
   replaces the disabled far plane of the infinite reverse-Z projection and also
   bounds cascade fitting. Morph-only mesh bounds are inflated by extreme morph
-  deltas. Outline-eligible entries scale their world-space bounds pad by the
+  deltas, and once the GPU bounds reduction readback lands it replaces the
+  conservative frame-zero fallback (per-object deformed world bounds). Outline-eligible entries scale their world-space bounds pad by the
   character's outline scale; screen-space (NDC) outlines instead expand the
   view frustum's lateral planes by the maximum outline NDC width, accounting for
   distance and aspect. Batch building never recomputes resolved values. Static
@@ -237,7 +261,10 @@ erase only the affected definition's or post-pass owner's entries and bump
 generations before reuse. Post packs are reloaded through
 `Renderer::reloadMaterialPack` on the same invalidation path as material packs.
 
-Each material definition has two formal budgets: declared pass/variant entries
+Each material definition has two formal budgets: declared draw pass/variant
+entries (skinning and morph select engine compute-pipeline variants instead of
+multiplying draw variants, and the compute variant count is reported separately
+in `DefinitionPipelineSummary::computeVariants`) and
 are a hard limit from the pack (cached variants may not exceed them), while
 render-state permutations are reported against a soft warning budget
 (`kPipelineStatePermutationSoftBudget`) and logged once per definition.

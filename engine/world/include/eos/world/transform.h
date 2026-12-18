@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <vector>
 
 #include "eos/core/handle.h"
@@ -60,6 +61,7 @@ private:
 	void detach(Node& node, Entity self) noexcept;
 	void rebuildOrder();
 
+	mutable std::recursive_mutex mutex_;
 	std::vector<Node> nodes_;
 	std::vector<uint32_t> order_;
 	std::size_t alive_ = 0;

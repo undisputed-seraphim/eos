@@ -27,6 +27,7 @@ struct DrawStateFilter {
 	wgpu::BindGroup materialGroup;
 	uint32_t stencilReference = 0;
 	std::array<wgpu::Buffer, kVertexStreamCount> vertexBuffers{};
+	std::array<uint64_t, kVertexStreamCount> vertexBufferOffsets{};
 	std::array<uint64_t, kVertexStreamCount> vertexBufferSizes{};
 	std::array<bool, kVertexStreamCount> vertexStreamSet{};
 	wgpu::Buffer indexBuffer;

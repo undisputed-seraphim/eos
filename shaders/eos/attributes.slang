@@ -51,14 +51,16 @@ struct eosShadow {
     int self;
 };
 
-// Declared feature axes for variant generation.
+// Declared feature axes. Skinning and morph declare deforming-mesh support and
+// select engine pre-deform compute variants; alphaMask/shadowReceive generate
+// material draw variants.
 [__AttributeUsage(_AttributeTargets.Var)]
 struct eosVariants {
     // Comma-separated feature axes, e.g. "skinning,morph".
     string value;
 };
 
-// Widen one pass beyond the default axes (deformation for non-forward passes).
+// Add material draw axes to one pass.
 // The value is a comma-separated axis list.
 [__AttributeUsage(_AttributeTargets.Var)]
 struct eosPassVariants {

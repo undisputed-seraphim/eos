@@ -26,11 +26,9 @@ struct FeatureVariantMaterial : IMaterial {
         SurfaceData surface = {};
         surface.normal = normalize(input.normal);
         surface.geometricNormal = surface.normal;
-#if EOS_SKINNING
-        surface.baseColor = float3(0.9, 0.05, 0.05);
-#else
+        // Deformation selects a pre-deform compute variant; the draw shader
+        // has one projection path for static and deforming meshes.
         surface.baseColor = float3(0.05, 0.05, 0.9);
-#endif
         surface.worldPosition = input.worldPosition;
         surface.viewDir = normalize(view.cameraPosExposure.xyz - input.worldPosition);
         surface.uv = input.uv0;

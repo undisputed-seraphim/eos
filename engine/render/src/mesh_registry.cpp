@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <utility>
 
 #include "eos/gpu/upload_ring.h"
 #include "eos/material/package.h"
@@ -22,31 +23,50 @@ createBuffer(const wgpu::Device& device, uint64_t size, wgpu::BufferUsage usage,
 	return buffer;
 }
 
-struct MeshStream1Vertex {
+struct NormalTangentVertex {
 	eos::math::Vec3f normal{0.0f, 1.0f, 0.0f};
 	eos::math::Vec4f tangent{0.0f, 0.0f, 0.0f, 1.0f};
+};
+static_assert(sizeof(NormalTangentVertex) == kNormalTangentStreamStride);
+
+struct UVVertex {
 	eos::math::Vec2f uv{};
 	eos::math::Vec2f uv1{};
 };
-static_assert(sizeof(MeshStream1Vertex) == kAttributeStreamStride);
-
-struct MeshStream2Vertex {
-	std::array<uint16_t, 4> joints{};
-	std::array<uint16_t, 4> weights{};
-};
-static_assert(sizeof(MeshStream2Vertex) == kSkinStreamStride);
-
-struct MeshStream3Vertex {
-	eos::math::Vec3f outlineNormal{};
-	eos::math::Vec4f color{1.0f, 1.0f, 1.0f, 1.0f};
-};
-static_assert(sizeof(MeshStream3Vertex) == kOutlineStreamStride);
+static_assert(sizeof(UVVertex) == kUVStreamStride);
 
 } // namespace
 
-void MeshRegistry::initialize(const wgpu::Device& device, uint64_t maxStorageBufferBindingSize) noexcept {
+void MeshRegistry::initialize(
+	const wgpu::Device& device,
+	const wgpu::Queue& queue,
+	uint64_t maxStorageBufferBindingSize) noexcept {
 	device_ = device;
+	queue_ = queue;
 	maxStorageBufferBindingSize_ = maxStorageBufferBindingSize;
+	// Keep minimal placeholder storage buffers so a static scene still builds a
+	// valid pre-deform bind group.
+	const auto ensurePlaceholder =
+		[&](wgpu::Buffer& buffer, uint32_t& capacity, uint32_t& count, uint64_t elementSize, const char* label) {
+			wgpu::BufferDescriptor descriptor{};
+			descriptor.label = label;
+			descriptor.size = elementSize;
+			descriptor.usage = static_cast<wgpu::BufferUsage>(
+				static_cast<uint64_t>(wgpu::BufferUsage::Storage) | static_cast<uint64_t>(wgpu::BufferUsage::CopyDst) |
+				static_cast<uint64_t>(wgpu::BufferUsage::CopySrc));
+			buffer = device_.CreateBuffer(&descriptor);
+			capacity = buffer ? 1u : 0u;
+			count = 0;
+		};
+	ensurePlaceholder(
+		deformSourceBuffer_,
+		deformSourceCapacity_,
+		deformSourceCount_,
+		sizeof(DeformSourceVertex),
+		"deform source vertices");
+	ensurePlaceholder(
+		sparseMorphBuffer_, sparseMorphCapacity_, sparseMorphCount_, sizeof(PackedMorphDelta), "sparse morph deltas");
+	ensurePlaceholder(morphRunBuffer_, morphRunCapacity_, morphRunCount_, sizeof(MorphTargetRun), "morph target runs");
 }
 
 Result<MeshRegistry::Handle> MeshRegistry::add(const MeshDesc& desc, eos::gpu::UploadRing& upload) {
@@ -79,6 +99,8 @@ Result<MeshRegistry::Handle> MeshRegistry::add(const MeshDesc& desc, eos::gpu::U
 		return makeError(result.error().message, result.error().code);
 	if (!desc.joints.empty() != !desc.weights.empty())
 		return makeError("mesh must provide joints and weights together", "eos.render");
+	if (!desc.morphTargets.empty() && !desc.sparseMorphTargets.empty())
+		return makeError("mesh cannot provide both dense and sparse morph targets", "eos.render");
 	for (const MorphTargetDesc& target : desc.morphTargets) {
 		if (target.positions.size() != vertexCount)
 			return makeError("morph target position count does not match positions", "eos.render");
@@ -86,6 +108,12 @@ Result<MeshRegistry::Handle> MeshRegistry::add(const MeshDesc& desc, eos::gpu::U
 			return makeError("morph target normal count does not match positions", "eos.render");
 		if (!target.tangents.empty() && target.tangents.size() != vertexCount)
 			return makeError("morph target tangent count does not match positions", "eos.render");
+	}
+	for (const SparseMorphTargetDesc& target : desc.sparseMorphTargets) {
+		for (const PackedMorphDelta& delta : target.deltas) {
+			if (delta.vertex >= vertexCount)
+				return makeError("sparse morph delta vertex is outside the mesh", "eos.render");
+		}
 	}
 
 	Mesh mesh;
@@ -96,8 +124,6 @@ Result<MeshRegistry::Handle> MeshRegistry::add(const MeshDesc& desc, eos::gpu::U
 			for (const uint16_t index : joint)
 				mesh.maxJointIndex = std::max(mesh.maxJointIndex, static_cast<uint32_t>(index));
 	}
-	if (!desc.morphTargets.empty())
-		mesh.featureMask |= eos::material::featureBit(eos::material::Feature::Morph);
 	const auto createStream = [&](uint32_t stream, const void* data, size_t bytes, uint32_t stride) -> Result<void> {
 		auto buffer =
 			createBuffer(device_, bytes, wgpu::BufferUsage::Vertex | wgpu::BufferUsage::CopyDst, "mesh vertex stream");
@@ -116,45 +142,40 @@ Result<MeshRegistry::Handle> MeshRegistry::add(const MeshDesc& desc, eos::gpu::U
 		return makeError(result.error().message, result.error().code);
 
 	{
-		std::vector<MeshStream1Vertex> data(vertexCount);
+		std::vector<NormalTangentVertex> data(vertexCount);
 		for (size_t index = 0; index < vertexCount; ++index) {
 			if (!desc.normals.empty())
 				data[index].normal = desc.normals[index];
 			if (!desc.tangents.empty())
 				data[index].tangent = desc.tangents[index];
+		}
+		if (auto result =
+				createStream(1, data.data(), data.size() * sizeof(NormalTangentVertex), kNormalTangentStreamStride);
+			!result)
+			return makeError(result.error().message, result.error().code);
+	}
+
+	{
+		std::vector<UVVertex> data(vertexCount);
+		for (size_t index = 0; index < vertexCount; ++index) {
 			if (!desc.uvs.empty())
 				data[index].uv = desc.uvs[index];
 			if (!desc.uv1s.empty())
 				data[index].uv1 = desc.uv1s[index];
 		}
-		if (auto result = createStream(1, data.data(), data.size() * sizeof(MeshStream1Vertex), kAttributeStreamStride);
-			!result)
+		if (auto result = createStream(2, data.data(), data.size() * sizeof(UVVertex), kUVStreamStride); !result)
 			return makeError(result.error().message, result.error().code);
 	}
 
-	if (!desc.joints.empty() || !desc.weights.empty()) {
-		std::vector<MeshStream2Vertex> data(vertexCount);
-		for (size_t index = 0; index < vertexCount; ++index) {
-			if (!desc.joints.empty())
-				data[index].joints = desc.joints[index];
-			if (!desc.weights.empty())
-				data[index].weights = desc.weights[index];
-		}
-		if (auto result = createStream(2, data.data(), data.size() * sizeof(MeshStream2Vertex), kSkinStreamStride);
+	if (!desc.outlineNormals.empty()) {
+		mesh.hasOutlineNormals = true;
+		if (auto result =
+				createStream(3, desc.outlineNormals.data(), desc.outlineNormals.size_bytes(), kOutlineStreamStride);
 			!result)
 			return makeError(result.error().message, result.error().code);
 	}
-
-	if (!desc.outlineNormals.empty() || !desc.colors.empty()) {
-		std::vector<MeshStream3Vertex> data(vertexCount);
-		for (size_t index = 0; index < vertexCount; ++index) {
-			if (!desc.outlineNormals.empty())
-				data[index].outlineNormal = desc.outlineNormals[index];
-			if (!desc.colors.empty())
-				data[index].color = desc.colors[index];
-		}
-		if (auto result = createStream(3, data.data(), data.size() * sizeof(MeshStream3Vertex), kOutlineStreamStride);
-			!result)
+	if (!desc.colors.empty()) {
+		if (auto result = createStream(4, desc.colors.data(), desc.colors.size_bytes(), kColorStreamStride); !result)
 			return makeError(result.error().message, result.error().code);
 	}
 
@@ -181,63 +202,199 @@ Result<MeshRegistry::Handle> MeshRegistry::add(const MeshDesc& desc, eos::gpu::U
 	mesh.bounds = eos::math::AABB::empty();
 	for (const eos::math::Vec3f& position : desc.positions)
 		mesh.bounds = mesh.bounds.merged({position, position});
-	// Morph-only meshes are culled with the same AABB in M3.2 until GPU
-	// reduced bounds land; inflate it by the extreme morph deltas so an
-	// unskinned morph mesh cannot pop out at the frustum edge.
-	if (!desc.morphTargets.empty()) {
+	// Inflate the bind-pose bound by the extreme dense or sparse morph deltas so
+	// fallback culling before the first GPU bounds readback cannot pop.
+	{
 		eos::math::Vec3f minimumDelta{0.0f, 0.0f, 0.0f};
 		eos::math::Vec3f maximumDelta{0.0f, 0.0f, 0.0f};
-		for (const MorphTargetDesc& target : desc.morphTargets) {
-			for (const eos::math::Vec3f& delta : target.positions) {
-				minimumDelta = eos::math::min(minimumDelta, delta);
-				maximumDelta = eos::math::max(maximumDelta, delta);
-			}
+		const auto includeDelta = [&](const eos::math::Vec3f& delta) {
+			minimumDelta = eos::math::min(minimumDelta, delta);
+			maximumDelta = eos::math::max(maximumDelta, delta);
+		};
+		for (const MorphTargetDesc& target : desc.morphTargets)
+			for (const eos::math::Vec3f& delta : target.positions)
+				includeDelta(delta);
+		const auto unpackHalf3 = [](uint32_t xy, uint32_t z) {
+			return eos::math::Vec3f{
+				halfToFloat(static_cast<uint16_t>(xy & 0xFFFFu)),
+				halfToFloat(static_cast<uint16_t>(xy >> 16)),
+				halfToFloat(static_cast<uint16_t>(z & 0xFFFFu))};
+		};
+		for (const SparseMorphTargetDesc& target : desc.sparseMorphTargets) {
+			for (const PackedMorphDelta& delta : target.deltas)
+				includeDelta(unpackHalf3(delta.positionXY, delta.positionZ));
 		}
 		mesh.bounds.min += minimumDelta;
 		mesh.bounds.max += maximumDelta;
 	}
 
+	// Lift the mesh into the compute source pool.
+	std::vector<DeformSourceVertex> source(vertexCount);
+	for (size_t index = 0; index < vertexCount; ++index) {
+		DeformSourceVertex& vertex = source[index];
+		const eos::math::Vec3f position = desc.positions[index];
+		const eos::math::Vec3f normal = desc.normals.empty() ? eos::math::Vec3f{0.0f, 1.0f, 0.0f} : desc.normals[index];
+		const eos::math::Vec4f tangent =
+			desc.tangents.empty() ? eos::math::Vec4f{0.0f, 0.0f, 0.0f, 1.0f} : desc.tangents[index];
+		const eos::math::Vec3f outline =
+			desc.outlineNormals.empty() ? eos::math::Vec3f{0.0f, 0.0f, 0.0f} : desc.outlineNormals[index];
+		vertex.position[0] = position.x;
+		vertex.position[1] = position.y;
+		vertex.position[2] = position.z;
+		vertex.normal[0] = normal.x;
+		vertex.normal[1] = normal.y;
+		vertex.normal[2] = normal.z;
+		vertex.tangent[0] = tangent.x;
+		vertex.tangent[1] = tangent.y;
+		vertex.tangent[2] = tangent.z;
+		vertex.tangent[3] = tangent.w;
+		vertex.outlineNormal[0] = outline.x;
+		vertex.outlineNormal[1] = outline.y;
+		vertex.outlineNormal[2] = outline.z;
+		if (!desc.joints.empty()) {
+			for (size_t component = 0; component < 4; ++component) {
+				vertex.joints[component] = desc.joints[index][component];
+				vertex.weights[component] = static_cast<float>(desc.weights[index][component]) / 65535.0f;
+			}
+		}
+	}
+	const auto sourceOffset = allocateRange(
+		freeSourceRanges_,
+		deformSourceCount_,
+		vertexCount,
+		maxStorageBufferBindingSize_,
+		sizeof(DeformSourceVertex),
+		"mesh deform source data exceeds the storage buffer binding limit");
+	if (!sourceOffset)
+		return makeError(sourceOffset.error().message, sourceOffset.error().code);
+	if (auto result = ensurePoolBuffer(
+			deformSourceBuffer_,
+			deformSourceCapacity_,
+			static_cast<uint32_t>(deformSourceCount_),
+			sizeof(DeformSourceVertex),
+			wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::CopySrc,
+			"deform source vertices");
+		!result) {
+		releaseRange(freeSourceRanges_, deformSourceCount_, *sourceOffset, vertexCount);
+		return makeError(result.error().message, result.error().code);
+	}
+	if (auto result = upload.write(
+			deformSourceBuffer_,
+			static_cast<uint64_t>(*sourceOffset) * sizeof(DeformSourceVertex),
+			source.data(),
+			source.size() * sizeof(DeformSourceVertex));
+		!result) {
+		releaseRange(freeSourceRanges_, deformSourceCount_, *sourceOffset, vertexCount);
+		return makeError(result.error().message, result.error().code);
+	}
+	mesh.deformSourceOffset = static_cast<uint32_t>(*sourceOffset);
+
+	// Build sparse morph runs: either pre-built by AssetResources or converted
+	// from the dense convenience path. Dense deltas are never retained.
+	std::vector<std::vector<PackedMorphDelta>> denseConverted;
+	std::vector<SparseMorphTargetDesc> sparseTargets(desc.sparseMorphTargets.begin(), desc.sparseMorphTargets.end());
 	if (!desc.morphTargets.empty()) {
-		mesh.morphVertexCount = static_cast<uint32_t>(vertexCount);
-		mesh.morphTargetCount = static_cast<uint32_t>(desc.morphTargets.size());
+		denseConverted.reserve(desc.morphTargets.size());
+		for (const MorphTargetDesc& target : desc.morphTargets) {
+			auto built = buildSparseMorphTarget(target.positions, target.normals, target.tangents);
+			if (!built)
+				return makeError(built.error().message, built.error().code);
+			denseConverted.push_back(std::move(*built));
+		}
+		sparseTargets.clear();
+		for (const std::vector<PackedMorphDelta>& target : denseConverted)
+			sparseTargets.push_back({std::span<const PackedMorphDelta>(target.data(), target.size())});
+	}
+	if (!sparseTargets.empty()) {
+		mesh.featureMask |= eos::material::featureBit(eos::material::Feature::Morph);
+		mesh.morphTargetCount = static_cast<uint32_t>(sparseTargets.size());
 		mesh.morphWeights.assign(mesh.morphTargetCount, 0.0f);
 		const size_t copyCount = std::min(mesh.morphWeights.size(), desc.morphWeights.size());
 		std::copy_n(desc.morphWeights.begin(), copyCount, mesh.morphWeights.begin());
-		const size_t added = static_cast<size_t>(mesh.morphTargetCount) * vertexCount;
-		auto allocated = allocateMorph(added, maxStorageBufferBindingSize_);
-		if (!allocated)
-			return makeError(allocated.error().message, allocated.error().code);
-		const size_t offset = *allocated;
-		mesh.morphOffset = static_cast<uint32_t>(offset);
-		auto morphData = this->morphData();
-		for (size_t target = 0; target < desc.morphTargets.size(); ++target) {
-			const MorphTargetDesc& source = desc.morphTargets[target];
-			for (size_t vertex = 0; vertex < vertexCount; ++vertex) {
-				MorphDeltaVertex& delta = morphData[offset + target * vertexCount + vertex];
-				delta = {};
-				delta.position = {source.positions[vertex], 0.0f};
-				if (!source.normals.empty())
-					delta.normal = {source.normals[vertex], 0.0f};
-				if (!source.tangents.empty())
-					delta.tangent = {source.tangents[vertex], 0.0f};
+
+		size_t totalDeltas = 0;
+		for (const SparseMorphTargetDesc& target : sparseTargets)
+			totalDeltas += target.deltas.size();
+		const auto deltaOffset = allocateRange(
+			freeDeltaRanges_,
+			sparseMorphCount_,
+			totalDeltas,
+			maxStorageBufferBindingSize_,
+			sizeof(PackedMorphDelta),
+			"mesh sparse morph deltas exceed the storage buffer binding limit");
+		if (!deltaOffset)
+			return makeError(deltaOffset.error().message, deltaOffset.error().code);
+		const auto runOffset = allocateRange(
+			freeRunRanges_,
+			morphRunCount_,
+			sparseTargets.size(),
+			maxStorageBufferBindingSize_,
+			sizeof(MorphTargetRun),
+			"mesh morph target runs exceed the storage buffer binding limit");
+		if (!runOffset) {
+			releaseRange(freeDeltaRanges_, sparseMorphCount_, *deltaOffset, totalDeltas);
+			return makeError(runOffset.error().message, runOffset.error().code);
+		}
+		std::vector<MorphTargetRun> runs;
+		runs.reserve(sparseTargets.size());
+		std::vector<PackedMorphDelta> deltas;
+		deltas.reserve(totalDeltas);
+		for (const SparseMorphTargetDesc& target : sparseTargets) {
+			MorphTargetRun run;
+			run.deltaStart = static_cast<uint32_t>(*deltaOffset + deltas.size());
+			run.deltaCount = static_cast<uint32_t>(target.deltas.size());
+			runs.push_back(run);
+			deltas.insert(deltas.end(), target.deltas.begin(), target.deltas.end());
+		}
+		const auto ensureAll = [&]() -> Result<void> {
+			if (auto result = ensurePoolBuffer(
+					sparseMorphBuffer_,
+					sparseMorphCapacity_,
+					sparseMorphCount_,
+					sizeof(PackedMorphDelta),
+					wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::CopySrc,
+					"sparse morph deltas");
+				!result) {
+				return result;
+			}
+			return ensurePoolBuffer(
+				morphRunBuffer_,
+				morphRunCapacity_,
+				morphRunCount_,
+				sizeof(MorphTargetRun),
+				wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::CopySrc,
+				"morph target runs");
+		};
+		if (auto result = ensureAll(); !result) {
+			releaseRange(freeDeltaRanges_, sparseMorphCount_, *deltaOffset, totalDeltas);
+			releaseRange(freeRunRanges_, morphRunCount_, *runOffset, sparseTargets.size());
+			return makeError(result.error().message, result.error().code);
+		}
+		if (!deltas.empty()) {
+			if (auto result = upload.write(
+					sparseMorphBuffer_,
+					static_cast<uint64_t>(*deltaOffset) * sizeof(PackedMorphDelta),
+					deltas.data(),
+					deltas.size() * sizeof(PackedMorphDelta));
+				!result) {
+				releaseRange(freeDeltaRanges_, sparseMorphCount_, *deltaOffset, totalDeltas);
+				releaseRange(freeRunRanges_, morphRunCount_, *runOffset, sparseTargets.size());
+				return makeError(result.error().message, result.error().code);
 			}
 		}
-		const uint32_t previousMorphCapacity = morphCapacity_;
-		const bool hadMorphBuffer = static_cast<bool>(morphBuffer_);
-		if (auto result = ensureMorphBuffer(static_cast<uint32_t>(morphEntryCount())); !result) {
-			releaseMorph(offset, added);
-			return makeError(result.error().message, result.error().code);
-		}
-		morphData = this->morphData();
-		const bool fullUpload = !hadMorphBuffer || morphCapacity_ != previousMorphCapacity;
-		const size_t uploadOffset = fullUpload ? 0 : offset * sizeof(MorphDeltaVertex);
-		const size_t uploadCount = fullUpload ? morphData.size() : added;
-		const MorphDeltaVertex* uploadData = morphData.data() + (fullUpload ? 0 : offset);
-		if (auto result = upload.write(morphBuffer_, uploadOffset, uploadData, uploadCount * sizeof(MorphDeltaVertex));
+		if (auto result = upload.write(
+				morphRunBuffer_,
+				static_cast<uint64_t>(*runOffset) * sizeof(MorphTargetRun),
+				runs.data(),
+				runs.size() * sizeof(MorphTargetRun));
 			!result) {
-			releaseMorph(offset, added);
+			releaseRange(freeDeltaRanges_, sparseMorphCount_, *deltaOffset, totalDeltas);
+			releaseRange(freeRunRanges_, morphRunCount_, *runOffset, sparseTargets.size());
 			return makeError(result.error().message, result.error().code);
 		}
+		mesh.morphRunOffset = static_cast<uint32_t>(*runOffset);
+		mesh.morphDeltaOffset = static_cast<uint32_t>(*deltaOffset);
+		mesh.morphDeltaCount = static_cast<uint32_t>(totalDeltas);
 	}
 	return insert(std::move(mesh));
 }
@@ -248,9 +405,9 @@ bool MeshRegistry::destroy(Handle handle) noexcept {
 	const Mesh* mesh = meshes_.get(handle);
 	if (mesh == nullptr)
 		return false;
-	const size_t morphCount = static_cast<size_t>(mesh->morphTargetCount) * static_cast<size_t>(mesh->morphVertexCount);
-	if (morphCount != 0)
-		releaseMorph(mesh->morphOffset, morphCount);
+	releaseRange(freeSourceRanges_, deformSourceCount_, mesh->deformSourceOffset, mesh->streams[0].count);
+	releaseRange(freeRunRanges_, morphRunCount_, mesh->morphRunOffset, mesh->morphTargetCount);
+	releaseRange(freeDeltaRanges_, sparseMorphCount_, mesh->morphDeltaOffset, mesh->morphDeltaCount);
 	return meshes_.destroy(handle);
 }
 
@@ -258,92 +415,116 @@ Mesh* MeshRegistry::get(Handle handle) noexcept { return meshes_.get(handle); }
 
 const Mesh* MeshRegistry::get(Handle handle) const noexcept { return meshes_.get(handle); }
 
-Result<size_t> MeshRegistry::allocateMorph(size_t count, uint64_t maxStorageBytes) {
+Result<size_t> MeshRegistry::allocateRange(
+	std::vector<Range>& freeRanges,
+	uint32_t& totalCount,
+	size_t count,
+	uint64_t maxBytes,
+	uint64_t elementSize,
+	const char* errorMessage) {
 	if (count == 0)
 		return size_t{0};
-	const size_t previousSize = morphData_.size();
-	const auto previousRanges = freeMorphRanges_;
-	size_t offset = previousSize;
+	size_t offset = totalCount;
 	bool reused = false;
-	for (size_t rangeIndex = 0; rangeIndex < freeMorphRanges_.size(); ++rangeIndex) {
-		MorphRange& range = freeMorphRanges_[rangeIndex];
+	for (size_t rangeIndex = 0; rangeIndex < freeRanges.size(); ++rangeIndex) {
+		Range& range = freeRanges[rangeIndex];
 		if (range.count < count)
 			continue;
 		offset = range.offset;
 		reused = true;
 		if (range.count == count) {
-			freeMorphRanges_.erase(freeMorphRanges_.begin() + static_cast<std::ptrdiff_t>(rangeIndex));
+			freeRanges.erase(freeRanges.begin() + static_cast<std::ptrdiff_t>(rangeIndex));
 		} else {
 			range.offset += count;
 			range.count -= count;
 		}
 		break;
 	}
+	const size_t nextTotal = reused ? totalCount : totalCount + count;
+	if (static_cast<uint64_t>(nextTotal) * elementSize > maxBytes)
+		return makeError(errorMessage, "eos.render");
 	if (!reused)
-		morphData_.resize(previousSize + count);
-	const uint64_t requiredBytes = static_cast<uint64_t>(morphData_.size()) * sizeof(MorphDeltaVertex);
-	if (requiredBytes > maxStorageBytes) {
-		morphData_.resize(previousSize);
-		freeMorphRanges_ = previousRanges;
-		return makeError("mesh morph deltas exceed the storage buffer binding limit", "eos.render");
-	}
+		totalCount = static_cast<uint32_t>(nextTotal);
 	return offset;
 }
 
-void MeshRegistry::releaseMorph(size_t offset, size_t count) noexcept {
+void MeshRegistry::releaseRange(
+	std::vector<Range>& freeRanges,
+	uint32_t& totalCount,
+	size_t offset,
+	size_t count) noexcept {
 	if (count == 0)
 		return;
-	freeMorphRanges_.push_back({offset, count});
-	std::sort(freeMorphRanges_.begin(), freeMorphRanges_.end(), [](const MorphRange& a, const MorphRange& b) {
-		return a.offset < b.offset;
-	});
-	for (size_t range = 1; range < freeMorphRanges_.size();) {
-		MorphRange& previous = freeMorphRanges_[range - 1];
-		const MorphRange& current = freeMorphRanges_[range];
+	freeRanges.push_back({offset, count});
+	std::sort(freeRanges.begin(), freeRanges.end(), [](const Range& a, const Range& b) { return a.offset < b.offset; });
+	for (size_t index = 1; index < freeRanges.size();) {
+		Range& previous = freeRanges[index - 1];
+		const Range& current = freeRanges[index];
 		if (previous.offset + previous.count == current.offset) {
 			previous.count += current.count;
-			freeMorphRanges_.erase(freeMorphRanges_.begin() + static_cast<std::ptrdiff_t>(range));
+			freeRanges.erase(freeRanges.begin() + static_cast<std::ptrdiff_t>(index));
 		} else {
-			++range;
+			++index;
 		}
 	}
-	while (!freeMorphRanges_.empty() &&
-		   freeMorphRanges_.back().offset + freeMorphRanges_.back().count == morphData_.size()) {
-		morphData_.resize(freeMorphRanges_.back().offset);
-		freeMorphRanges_.pop_back();
+	while (!freeRanges.empty() && freeRanges.back().offset + freeRanges.back().count == totalCount) {
+		totalCount = static_cast<uint32_t>(freeRanges.back().offset);
+		freeRanges.pop_back();
 	}
 }
 
-Result<void> MeshRegistry::ensureMorphBuffer(uint32_t count) {
-	const uint32_t required = std::max(1u, count);
-	if (required <= morphCapacity_ && morphBuffer_)
+Result<void> MeshRegistry::ensurePoolBuffer(
+	wgpu::Buffer& buffer,
+	uint32_t& capacity,
+	uint32_t required,
+	uint64_t elementSize,
+	wgpu::BufferUsage usage,
+	const char* label) {
+	const uint32_t wanted = std::max(1u, required);
+	if (buffer && wanted <= capacity)
 		return {};
 	if (!device_)
 		return makeError("renderer is not initialized", "eos.render");
-	const uint64_t maxBytes = maxStorageBufferBindingSize_;
-	const uint64_t maxEntries = maxBytes / sizeof(MorphDeltaVertex);
-	if (required > maxEntries)
-		return makeError("morph delta data exceeds the storage buffer binding limit", "eos.render");
-	const uint32_t capacity = static_cast<uint32_t>(
-		std::min<uint64_t>(static_cast<uint64_t>(std::max(required, morphCapacity_ * 2)), maxEntries));
+	const uint64_t maxEntries = maxStorageBufferBindingSize_ / elementSize;
+	if (wanted > maxEntries)
+		return makeError(std::string(label) + " exceed the storage buffer binding limit", "eos.render");
+	const uint32_t nextCapacity = static_cast<uint32_t>(
+		std::min<uint64_t>(std::max<uint64_t>(wanted, static_cast<uint64_t>(capacity) * 2u), maxEntries));
 	wgpu::BufferDescriptor descriptor{};
-	descriptor.label = "morph deltas";
-	descriptor.size = static_cast<uint64_t>(capacity) * sizeof(MorphDeltaVertex);
-	descriptor.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst;
-	morphBuffer_ = device_.CreateBuffer(&descriptor);
-	if (!morphBuffer_)
-		return makeError("failed to grow the morph delta buffer", "eos.render");
-	morphCapacity_ = capacity;
+	descriptor.label = label;
+	descriptor.size = static_cast<uint64_t>(nextCapacity) * elementSize;
+	descriptor.usage = usage;
+	wgpu::Buffer next = device_.CreateBuffer(&descriptor);
+	if (!next)
+		return makeError(std::string("failed to grow ") + label, "eos.render");
+	if (buffer && capacity > 0 && queue_) {
+		wgpu::CommandEncoder encoder = device_.CreateCommandEncoder();
+		encoder.CopyBufferToBuffer(buffer, 0, next, 0, static_cast<uint64_t>(capacity) * elementSize);
+		wgpu::CommandBuffer commands = encoder.Finish();
+		if (commands)
+			queue_.Submit(1, &commands);
+	}
+	buffer = next;
+	capacity = nextCapacity;
 	return {};
 }
 
 void MeshRegistry::clear() noexcept {
 	meshes_.clear();
-	morphData_.clear();
-	freeMorphRanges_.clear();
-	morphBuffer_ = {};
-	morphCapacity_ = 0;
+	freeSourceRanges_.clear();
+	freeDeltaRanges_.clear();
+	freeRunRanges_.clear();
+	deformSourceBuffer_ = {};
+	sparseMorphBuffer_ = {};
+	morphRunBuffer_ = {};
+	deformSourceCapacity_ = 0;
+	deformSourceCount_ = 0;
+	sparseMorphCapacity_ = 0;
+	sparseMorphCount_ = 0;
+	morphRunCapacity_ = 0;
+	morphRunCount_ = 0;
 	device_ = {};
+	queue_ = {};
 	maxStorageBufferBindingSize_ = 0;
 }
 

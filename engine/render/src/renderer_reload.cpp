@@ -210,7 +210,9 @@ Result<void> Renderer::reloadMaterialPack(std::string_view json) {
 			return makeError(featureMask.error().message, featureMask.error().code);
 		for (const eos::material::PassKind kind : requiredPasses(definition, instance)) {
 			const uint32_t passMask = resolvePassFeatureMask(
-				mesh->featureMask, instance.specializations, materialVariantMaskFor(definition, kind));
+				mesh->featureMask & ~eos::material::kDeformationFeatureMask,
+				instance.specializations,
+				materialVariantMaskFor(definition, kind));
 			if (auto result = validatePassRequirement(definition, kind, passMask, mesh, item.mesh.index); !result)
 				return makeError(result.error().message, result.error().code);
 			const PassVariantKey key{kind, passMask};

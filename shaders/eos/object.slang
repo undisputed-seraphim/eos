@@ -2,27 +2,15 @@
 
 #include "eos/view.slang"
 
-struct MorphDelta {
-    float4 position;
-    float4 normal;
-    float4 tangent;
-};
-
 struct ObjectData {
     float4x4 model;
     float4x4 normalMatrix;
     // id: entity id; edgeGroup: screen-space edge group (0 = none);
-    // characterIndex: per-character overrides (0 = none);
-    // skinOffset: first joint matrix (0 = identity);
-    // morphOffset/morphWeightOffset: target-major delta base and weight base.
+    // characterIndex: per-character overrides (0 = none).
     uint id;
     uint edgeGroup;
     uint characterIndex;
-    uint skinOffset;
-    uint morphOffset;
-    uint morphWeightOffset;
-    uint morphVertexCount;
-    uint morphTargetCount;
+    uint pad;
 };
 
 struct CharacterData {
@@ -34,12 +22,10 @@ struct CharacterData {
 };
 
 [[vk::binding(0, 3)]] StructuredBuffer<ObjectData> objects;
-[[vk::binding(2, 3)]] StructuredBuffer<MorphDelta> morphDeltas;
-[[vk::binding(3, 3)]] StructuredBuffer<float> morphWeights;
 // Per-frame instance index -> persistent ObjectData slot. Draw instance ids
 // stay dense while a renderable keeps the same slot across frames.
-[[vk::binding(4, 3)]] StructuredBuffer<uint> instanceObjects;
-[[vk::binding(5, 3)]] StructuredBuffer<CharacterData> characters;
+[[vk::binding(1, 3)]] StructuredBuffer<uint> instanceObjects;
+[[vk::binding(2, 3)]] StructuredBuffer<CharacterData> characters;
 
 ObjectData objectForInstance(uint instance) {
     return objects[instanceObjects[instance]];

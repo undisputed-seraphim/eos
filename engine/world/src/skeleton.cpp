@@ -1,5 +1,9 @@
 #include "eos/world/skeleton.h"
 
+#include <vector>
+
+#include "eos/core/jobs.h"
+
 namespace eos::world {
 
 void SkeletonManager::add(Entity owner, SkinHandle skin, std::span<const SkinJoint> joints) {
@@ -43,25 +47,41 @@ void SkeletonManager::clear() noexcept {
 std::span<const SkeletonUpdate> SkeletonManager::update(TransformManager& transforms) {
 	transforms.update();
 	updates_.clear();
-	for (Slot& slot : slots_) {
-		if (!slot.alive || slot.joints.empty())
-			continue;
-		if (slot.jointRevisions.size() != slot.joints.size())
-			slot.jointRevisions.assign(slot.joints.size(), UINT64_MAX);
-		bool changed = false;
-		for (size_t joint = 0; joint < slot.joints.size(); ++joint) {
-			const uint64_t revision = transforms.worldRevision(slot.joints[joint].entity);
-			if (revision != slot.jointRevisions[joint]) {
-				slot.jointRevisions[joint] = revision;
-				changed = true;
+	if (slots_.empty())
+		return updates_;
+	// Native builds rebuild independent skeleton palettes on the job system
+	// (one job per skeleton/instance); the wasm fallback runs inline because
+	// defaultThreadCount() is zero there.
+	static eos::jobs::System jobs(eos::jobs::defaultThreadCount());
+	const TransformManager& readOnly = transforms;
+	std::vector<uint8_t> changed(slots_.size(), 0);
+	jobs.parallelFor(slots_.size(), 1, [&](size_t begin, size_t end) {
+		for (size_t index = begin; index < end; ++index) {
+			Slot& slot = slots_[index];
+			if (!slot.alive || slot.joints.empty())
+				continue;
+			if (slot.jointRevisions.size() != slot.joints.size())
+				slot.jointRevisions.assign(slot.joints.size(), UINT64_MAX);
+			bool slotChanged = false;
+			for (size_t joint = 0; joint < slot.joints.size(); ++joint) {
+				const uint64_t revision = readOnly.worldRevision(slot.joints[joint].entity);
+				if (revision != slot.jointRevisions[joint]) {
+					slot.jointRevisions[joint] = revision;
+					slotChanged = true;
+				}
 			}
+			if (!slotChanged)
+				continue;
+			slot.palette.resize(slot.joints.size());
+			for (size_t joint = 0; joint < slot.joints.size(); ++joint) {
+				slot.palette[joint] = readOnly.world(slot.joints[joint].entity) * slot.joints[joint].inverseBind;
+			}
+			changed[index] = 1;
 		}
-		if (!changed)
-			continue;
-		slot.palette.resize(slot.joints.size());
-		for (size_t joint = 0; joint < slot.joints.size(); ++joint)
-			slot.palette[joint] = transforms.world(slot.joints[joint].entity) * slot.joints[joint].inverseBind;
-		updates_.push_back({slot.skin, slot.palette});
+	});
+	for (size_t index = 0; index < slots_.size(); ++index) {
+		if (changed[index] != 0)
+			updates_.push_back({slots_[index].skin, slots_[index].palette});
 	}
 	return updates_;
 }

@@ -74,6 +74,10 @@ Result<void> Renderer::updateFrameData(const View& view, uint32_t width, uint32_
 	++objectFrame_;
 	instanceIndices_.assign(drawList_.instanceCount(), 0);
 	deform_.beginFrame();
+	activeMorphTargets_.clear();
+	deformDraws_.assign(drawList_.instanceCount(), DeformDrawInfo{});
+	std::vector<PendingDeform> pendingDeforms;
+	pendingDeforms.reserve(drawList_.entries().size());
 	FlatMap<uint32_t, uint32_t> skinOffsets;
 	for (const DrawListEntry& entry : drawList_.entries()) {
 		const RenderItem& item = entry.item;
@@ -120,35 +124,53 @@ Result<void> Renderer::updateFrameData(const View& view, uint32_t width, uint32_
 		object.id = item.objectId;
 		object.edgeGroup = edgeGroups_.resolve(item.edgeGroup);
 		object.characterIndex = characters_.resolve(item.character);
+		uint32_t skinOffset = 0;
 		if (skinned) {
 			const auto existing = skinOffsets.find(skin);
 			if (existing != skinOffsets.end()) {
-				object.skinOffset = existing->second;
+				skinOffset = existing->second;
 			} else {
 				const uint32_t offset = deform_.appendSkinPalette(skinResource->palette);
 				skinOffsets.emplace(skin, offset);
-				object.skinOffset = offset;
+				skinOffset = offset;
 			}
-		} else {
-			object.skinOffset = 0;
 		}
 
-		object.morphOffset = 0;
-		object.morphWeightOffset = 0;
-		object.morphVertexCount = 0;
-		object.morphTargetCount = 0;
-		if (itemMesh != nullptr) {
-			const Mesh& mesh = *itemMesh;
-			if (mesh.morphTargetCount != 0) {
-				const std::span<const float> weights =
-					item.morphWeights.empty() ? std::span<const float>(mesh.morphWeights) : item.morphWeights;
-				const uint32_t targetCount = std::min(mesh.morphTargetCount, static_cast<uint32_t>(weights.size()));
-				object.morphOffset = mesh.morphOffset;
-				object.morphVertexCount = mesh.morphVertexCount;
-				object.morphTargetCount = targetCount;
-				object.morphWeightOffset =
-					deform_.appendMorphWeights(std::span<const float>(weights.data(), targetCount));
+		uint32_t activeMorphOffset = 0;
+		uint32_t activeMorphCount = 0;
+		if (itemMesh != nullptr && itemMesh->morphTargetCount != 0) {
+			const std::span<const float> weights =
+				item.morphWeights.empty() ? std::span<const float>(itemMesh->morphWeights) : item.morphWeights;
+			const uint32_t targetCount = std::min(itemMesh->morphTargetCount, static_cast<uint32_t>(weights.size()));
+			activeMorphOffset = static_cast<uint32_t>(activeMorphTargets_.size());
+			for (uint32_t target = 0; target < targetCount; ++target) {
+				const float weight = weights[target];
+				if (weight == 0.0f || !std::isfinite(weight))
+					continue;
+				ActiveMorphTarget active;
+				active.runIndex = itemMesh->morphRunOffset + target;
+				active.weight = weight;
+				activeMorphTargets_.push_back(active);
 			}
+			activeMorphCount = static_cast<uint32_t>(activeMorphTargets_.size()) - activeMorphOffset;
+		}
+
+		const uint32_t variant = (skinned ? kDeformFlagSkinning : 0u) | (activeMorphCount != 0 ? kDeformFlagMorph : 0u);
+		if (itemMesh != nullptr && variant != 0) {
+			if (entry.instanceIndex < deformDraws_.size())
+				deformDraws_[entry.instanceIndex].requiresDeform = true;
+			PendingDeform pending;
+			pending.instanceIndex = entry.instanceIndex;
+			pending.objectId = item.objectId;
+			pending.mesh = itemMesh;
+			pending.variant = variant;
+			pending.paletteBase = skinned ? skinOffset : 0;
+			pending.activeMorphOffset = activeMorphOffset;
+			pending.activeMorphCount = activeMorphCount;
+			pending.skinned = skinned;
+			pending.hasOutline = itemMesh->hasOutlineNormals;
+			pending.transform = skinned ? eos::math::Mat4f::identity() : item.transform;
+			pendingDeforms.push_back(pending);
 		}
 	}
 	for (size_t slot = 0; slot < objectSlotKeys_.size(); ++slot) {
@@ -164,10 +186,7 @@ Result<void> Renderer::updateFrameData(const View& view, uint32_t width, uint32_
 	if (auto result = ensureObjectBuffer(static_cast<uint32_t>(objectData_.size())); !result)
 		return result;
 	const std::span<const eos::math::Mat4f> skinData = deform_.skinData();
-	const std::span<const float> morphWeightData = deform_.morphWeightData();
 	if (auto result = ensureSkinBuffer(static_cast<uint32_t>(skinData.size())); !result)
-		return result;
-	if (auto result = ensureMorphWeightBuffer(static_cast<uint32_t>(morphWeightData.size())); !result)
 		return result;
 	if (auto result = ensureInstanceIndexBuffer(static_cast<uint32_t>(instanceIndices_.size())); !result)
 		return result;
@@ -175,13 +194,6 @@ Result<void> Renderer::updateFrameData(const View& view, uint32_t width, uint32_
 		if (auto result = upload_.write(skinBuffer_, 0, skinData.data(), skinData.size() * sizeof(eos::math::Mat4f));
 			!result)
 			return result;
-	}
-	if (!morphWeightData.empty()) {
-		if (auto result =
-				upload_.write(morphWeightBuffer_, 0, morphWeightData.data(), morphWeightData.size() * sizeof(float));
-			!result) {
-			return result;
-		}
 	}
 	if (!instanceIndices_.empty()) {
 		if (auto result = upload_.write(
@@ -194,6 +206,8 @@ Result<void> Renderer::updateFrameData(const View& view, uint32_t width, uint32_
 			!result)
 			return result;
 	}
+	if (auto result = updateDeformFrame(pendingDeforms); !result)
+		return result;
 
 	if (auto result = post_.updateFrameData(view, width, height, edgeGroups_, upload_); !result)
 		return result;
@@ -215,7 +229,6 @@ Result<void> Renderer::render(
 		return makeError("render target has zero size", "eos.render");
 	stats_.reset();
 	timings_.reset();
-	skinBoundsCache_.advanceFrame();
 	const auto phaseTimer = [&](double* slot) { return eos::core::ScopedTimer(timingsEnabled_ ? slot : nullptr); };
 	const eos::core::ScopedTimer renderTimer = phaseTimer(&timings_.renderMs);
 	const uint64_t frameNumber = ++renderFrame_;
@@ -357,6 +370,12 @@ Result<void> Renderer::render(
 		const auto finalTarget = frameGraph_.importTexture({}, target, "final");
 		const auto csm =
 			frameGraph_.importTexture(shadowSystem_.arrayTexture(), shadowSystem_.arrayView(), "shadow cascades");
+		FrameBufferHandle deformArena;
+		FrameBufferHandle deformBounds;
+		if (deformFrameActive_) {
+			deformArena = frameGraph_.importBuffer(deformArena_, "deformed vertex arena");
+			deformBounds = frameGraph_.importBuffer(deformBoundsBuffer_, "deform bounds");
+		}
 
 		const bool edgesActive = post_.edgesActive(edgeGroups_);
 		if (edgesActive) {
@@ -369,6 +388,28 @@ Result<void> Renderer::render(
 
 		DrawRecorder* const drawRecorder = this;
 		const std::span<const uint32_t> passOffsets(passParamsOffsets_.data(), passParamsOffsets_.size());
+		if (deformFrameActive_) {
+			PreDeformPassInputs inputs;
+			inputs.arena = deformArena;
+			inputs.bindGroup = deformBindGroup_;
+			inputs.workgroupsX = deformMaxWorkgroups_;
+			inputs.stats = &stats_;
+			for (uint32_t variant = 1; variant <= 3; ++variant) {
+				inputs.pipelines[variant] = deformPipelines_.get(variant);
+				inputs.groupCounts[variant] = deformGroupCounts_[variant];
+				inputs.dispatchOffsets[variant] = deformDispatchOffsets_[variant];
+			}
+			PreDeformPass{}.addToFrameGraph(frameGraph_, std::move(inputs));
+			DeformBoundsPassInputs boundsInputs;
+			boundsInputs.arena = deformArena;
+			boundsInputs.bounds = deformBounds;
+			boundsInputs.bindGroup = deformBindGroup_;
+			boundsInputs.pipeline = deformPipelines_.get(4);
+			boundsInputs.dispatchOffset = deformDispatchOffsets_[0];
+			boundsInputs.instanceCount = static_cast<uint32_t>(deformInstances_.size());
+			boundsInputs.stats = &stats_;
+			DeformBoundsPass{}.addToFrameGraph(frameGraph_, std::move(boundsInputs));
+		}
 		if (view.shadows) {
 			std::array<std::span<const Batch>, kShadowCascadeCount> shadowBatches{};
 			for (uint32_t cascade = 0; cascade < kShadowCascadeCount; ++cascade)
@@ -381,13 +422,15 @@ Result<void> Renderer::render(
 					objectBindGroup_,
 					shadowBatches,
 					drawRecorder,
-					&stats_);
+					&stats_,
+					deformArena);
 				!result) {
 				return result;
 			}
 		}
 		{
 			PrepassPassInputs inputs;
+			inputs.deformArena = deformArena;
 			inputs.depth = prepassDepth;
 			inputs.normal = prepassNormal;
 			inputs.id = prepassId;
@@ -416,6 +459,7 @@ Result<void> Renderer::render(
 			return makeError(postPasses.error().message, postPasses.error().code);
 		if (view.depthPrepass) {
 			DepthPrepassPassInputs inputs;
+			inputs.deformArena = deformArena;
 			inputs.depth = depthMsaa;
 			inputs.viewBindGroup = viewBindGroup_;
 			inputs.passParamsBindGroup = passParamsBindGroup_;
@@ -428,6 +472,7 @@ Result<void> Renderer::render(
 		}
 		{
 			ForwardPassInputs inputs;
+			inputs.deformArena = deformArena;
 			inputs.color = hdrMsaa;
 			inputs.resolved = hdrResolved;
 			inputs.depth = depthMsaa;
@@ -450,6 +495,8 @@ Result<void> Renderer::render(
 		frameGraph_.compile();
 		(void)timestamps_.beginFrame(frameNumber);
 		frameGraph_.execute(encoder);
+		if (deformFrameActive_)
+			issueBoundsReadback(encoder, static_cast<uint32_t>(deformInstances_.size()));
 		++stats_.wgpuCalls;
 		commands = encoder.Finish();
 	}
@@ -460,6 +507,8 @@ Result<void> Renderer::render(
 		++stats_.wgpuCalls;
 		shadowSystem_.commitPasses();
 		timestamps_.afterSubmit(queue_);
+		if (deformFrameActive_)
+			afterBoundsSubmit();
 	}
 	return {};
 }

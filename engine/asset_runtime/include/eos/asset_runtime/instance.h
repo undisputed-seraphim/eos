@@ -73,6 +73,9 @@ public:
 	// Applies an animation clip into the clip source of the instance pose and
 	// writes the resulting local TRS and morph weights.
 	eos::Result<void> applyAnimation(eos::world::Scene& scene, size_t clipIndex, float time);
+	// Samples a clip into the instance pose without touching the scene. Batch
+	// playback uses this on the job system, one job per instance.
+	eos::Result<void> sampleAnimation(size_t clipIndex, float time);
 	eos::Result<void> applyPose(eos::world::Scene& scene);
 
 	[[nodiscard]] eos::world::Entity humanoidBone(std::string_view name) const noexcept;
@@ -140,5 +143,10 @@ private:
 	const InstanceOptions& options = {});
 
 void destroyInstance(eos::world::Scene& scene, eos::render::Renderer& renderer, Instance& instance);
+
+// Native builds sample clips and step spring bones on the job system (one job
+// per instance); wasm stays on the inline single-thread fallback.
+void sampleAnimations(eos::world::Scene& scene, std::span<Instance*> instances, size_t clipIndex, float time);
+void stepSpringBones(eos::world::Scene& scene, std::span<Instance*> instances, float deltaSeconds);
 
 } // namespace eos::asset_runtime

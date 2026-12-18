@@ -453,7 +453,7 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 	textureRegistry_.initialize(device_, queue_);
 	capabilities_ = context.capabilities();
 	debugDisableCulling_ = config.debugDisableCulling;
-	meshes_.initialize(device_, capabilities_.maxStorageBufferBindingSize);
+	meshes_.initialize(device_, queue_, capabilities_.maxStorageBufferBindingSize);
 	const ForwardDepthStencilSelection depthSelection = selectForwardDepthStencilPath(capabilities_);
 	depthStencilFormat_ = depthSelection.format;
 	EOS_LOG_INFO(
@@ -619,13 +619,11 @@ Result<void> Renderer::initialize(const gpu::Context& context, const RendererCon
 			return makeError("failed to create pass params bind group", "eos.render");
 	}
 
+	if (auto result = initializeDeformSystem(); !result)
+		return result;
 	if (auto result = ensureObjectBuffer(1); !result)
 		return result;
 	if (auto result = ensureSkinBuffer(1); !result)
-		return result;
-	if (auto result = meshes_.ensureMorphBuffer(1); !result)
-		return result;
-	if (auto result = ensureMorphWeightBuffer(1); !result)
 		return result;
 	if (auto result = ensureCharacterBuffer(1); !result)
 		return result;
@@ -697,7 +695,10 @@ Result<void> Renderer::createEngineLayouts() {
 		passLayout_ = device_.CreateBindGroupLayout(&descriptor);
 	}
 	{
-		wgpu::BindGroupLayoutEntry entries[6]{};
+		// Bind groups v3: group 3 owns ObjectData, the per-frame instance-index
+		// map and CharacterData. Deformation resources live in the pre-deform
+		// compute bind group instead.
+		wgpu::BindGroupLayoutEntry entries[3]{};
 		entries[0].binding = 0;
 		entries[0].visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
 		entries[0].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
@@ -705,26 +706,14 @@ Result<void> Renderer::createEngineLayouts() {
 		entries[1].binding = 1;
 		entries[1].visibility = wgpu::ShaderStage::Vertex;
 		entries[1].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
-		entries[1].buffer.minBindingSize = sizeof(eos::math::Mat4f);
+		entries[1].buffer.minBindingSize = sizeof(uint32_t);
 		entries[2].binding = 2;
-		entries[2].visibility = wgpu::ShaderStage::Vertex;
+		entries[2].visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
 		entries[2].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
-		entries[2].buffer.minBindingSize = sizeof(MorphDeltaVertex);
-		entries[3].binding = 3;
-		entries[3].visibility = wgpu::ShaderStage::Vertex;
-		entries[3].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
-		entries[3].buffer.minBindingSize = sizeof(float);
-		entries[4].binding = 4;
-		entries[4].visibility = wgpu::ShaderStage::Vertex;
-		entries[4].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
-		entries[4].buffer.minBindingSize = sizeof(uint32_t);
-		entries[5].binding = 5;
-		entries[5].visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
-		entries[5].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
-		entries[5].buffer.minBindingSize = sizeof(CharacterData);
+		entries[2].buffer.minBindingSize = sizeof(CharacterData);
 		wgpu::BindGroupLayoutDescriptor descriptor{};
 		descriptor.label = "engine object layout";
-		descriptor.entryCount = 6;
+		descriptor.entryCount = 3;
 		descriptor.entries = entries;
 		objectLayout_ = device_.CreateBindGroupLayout(&descriptor);
 	}
@@ -807,7 +796,11 @@ std::vector<DefinitionPipelineSummary> Renderer::pipelineSummaries() const {
 		const MaterialDefinition& definition = definitions_[index];
 		const PipelineRegistry::CountSummary counts = pipelineRegistry_.countForDefinition(index);
 		summaries.push_back(
-			{definition.name, declaredPipelinesFor(definition), counts.variants, counts.statePermutations});
+			{definition.name,
+			 declaredPipelinesFor(definition),
+			 counts.variants,
+			 counts.statePermutations,
+			 computePipelineVariants_});
 	}
 	return summaries;
 }
@@ -884,23 +877,6 @@ Result<void> Renderer::ensureInstanceIndexBuffer(uint32_t count) {
 	return {};
 }
 
-Result<void> Renderer::ensureMorphWeightBuffer(uint32_t count) {
-	const uint32_t required = std::max(1u, count);
-	if (required <= morphWeightCapacity_ && morphWeightBuffer_)
-		return {};
-	const uint32_t capacity = std::max(required, morphWeightCapacity_ * 2);
-	wgpu::BufferDescriptor descriptor{};
-	descriptor.label = "morph weights";
-	descriptor.size = static_cast<uint64_t>(capacity) * sizeof(float);
-	descriptor.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst;
-	morphWeightBuffer_ = device_.CreateBuffer(&descriptor);
-	if (!morphWeightBuffer_)
-		return makeError("failed to grow the morph weight buffer", "eos.render");
-	morphWeightCapacity_ = capacity;
-	rebuildObjectBindGroup();
-	return {};
-}
-
 Result<void> Renderer::ensureCharacterBuffer(uint32_t count) {
 	const uint32_t required = std::max(1u, count);
 	if (required <= characterCapacity_ && characterBuffer_)
@@ -919,64 +895,25 @@ Result<void> Renderer::ensureCharacterBuffer(uint32_t count) {
 }
 
 void Renderer::rebuildObjectBindGroup() {
-	if (!objectLayout_ || !objectBuffer_ || !skinBuffer_ || !meshes_.morphBuffer() || !morphWeightBuffer_ ||
-		!characterBuffer_ || !instanceIndexBuffer_) {
+	if (!objectLayout_ || !objectBuffer_ || !characterBuffer_ || !instanceIndexBuffer_) {
 		return;
 	}
-	wgpu::BindGroupEntry entries[6]{};
+	wgpu::BindGroupEntry entries[3]{};
 	entries[0].binding = 0;
 	entries[0].buffer = objectBuffer_;
 	entries[0].size = wgpu::kWholeSize;
 	entries[1].binding = 1;
-	entries[1].buffer = skinBuffer_;
+	entries[1].buffer = instanceIndexBuffer_;
 	entries[1].size = wgpu::kWholeSize;
 	entries[2].binding = 2;
-	entries[2].buffer = meshes_.morphBuffer();
+	entries[2].buffer = characterBuffer_;
 	entries[2].size = wgpu::kWholeSize;
-	entries[3].binding = 3;
-	entries[3].buffer = morphWeightBuffer_;
-	entries[3].size = wgpu::kWholeSize;
-	entries[4].binding = 4;
-	entries[4].buffer = instanceIndexBuffer_;
-	entries[4].size = wgpu::kWholeSize;
-	entries[5].binding = 5;
-	entries[5].buffer = characterBuffer_;
-	entries[5].size = wgpu::kWholeSize;
 	wgpu::BindGroupDescriptor descriptor{};
 	descriptor.label = "object bind group";
 	descriptor.layout = objectLayout_;
-	descriptor.entryCount = 6;
+	descriptor.entryCount = 3;
 	descriptor.entries = entries;
 	objectBindGroup_ = device_.CreateBindGroup(&descriptor);
-}
-
-void SkinnedBoundsCache::advanceFrame() noexcept {
-	++frame_;
-	if (frame_ == 0)
-		frame_ = 1;
-	entries_.clear();
-}
-
-eos::math::AABB SkinnedBoundsCache::query(
-	uint32_t skin,
-	uint32_t mesh,
-	const eos::math::AABB& meshBounds,
-	std::span<const eos::math::Mat4f> palette) noexcept {
-	const uint64_t key = (static_cast<uint64_t>(skin) << 32) | mesh;
-	for (const auto& entry : entries_) {
-		if (entry.first == key)
-			return entry.second;
-	}
-	eos::math::AABB bounds = eos::math::AABB::empty();
-	for (const eos::math::Mat4f& joint : palette)
-		bounds = bounds.merged(eos::math::transformed(meshBounds, joint));
-	entries_.emplace_back(key, bounds);
-	return bounds;
-}
-
-void SkinnedBoundsCache::clear() noexcept {
-	frame_ = 0;
-	entries_.clear();
 }
 
 bool Renderer::meshAlive(uint32_t index) const noexcept { return meshes_.occupied(index); }
@@ -1059,16 +996,14 @@ Result<void> Renderer::ensureDefaultVertexBuffer(uint32_t vertexCount) {
 		if (!buffer)
 			return makeError(buffer.error().message, buffer.error().code);
 		std::vector<std::byte> data(static_cast<size_t>(capacity), std::byte{0});
-		if (stream == 3) {
-			// Missing vertex colour defaults to white; the outline normal stays
-			// zero so the shader falls back to the shading normal.
+		if (stream == 4) {
+			// Missing vertex colour defaults to white; the outline normal stream
+			// stays zero so the shader falls back to the shading normal.
+			const float white = 1.0f;
 			for (uint32_t index = 0; index < vertexCount; ++index) {
 				const size_t base = static_cast<size_t>(index) * stride;
-				const float white = 1.0f;
-				std::memcpy(data.data() + base + 12, &white, sizeof(float));
-				std::memcpy(data.data() + base + 16, &white, sizeof(float));
-				std::memcpy(data.data() + base + 20, &white, sizeof(float));
-				std::memcpy(data.data() + base + 24, &white, sizeof(float));
+				for (uint32_t component = 0; component < 4; ++component)
+					std::memcpy(data.data() + base + component * sizeof(float), &white, sizeof(float));
 			}
 		}
 		queue_.WriteBuffer(*buffer, 0, data.data(), data.size());
@@ -1332,7 +1267,9 @@ Result<void> Renderer::validateRenderable(const eos::world::RenderableDesc& desc
 		return makeError(featureMask.error().message, featureMask.error().code);
 	for (const eos::material::PassKind kind : requiredPasses(definition, *material)) {
 		const uint32_t passMask = resolvePassFeatureMask(
-			mesh->featureMask, material->specializations, materialVariantMaskFor(definition, kind));
+			mesh->featureMask & ~eos::material::kDeformationFeatureMask,
+			material->specializations,
+			materialVariantMaskFor(definition, kind));
 		if (auto result = validatePassRequirement(definition, kind, passMask, mesh, desc.mesh.index); !result)
 			return makeError(result.error().message, result.error().code);
 	}
@@ -1440,6 +1377,8 @@ Result<bool> Renderer::resolveDrawItem(
 	if (cached != memo.end()) {
 		const ResolveMemoValue& value = cached->second;
 		entry.mesh = value.mesh;
+		entry.deforming =
+			value.mesh != nullptr && (value.mesh->featureMask & eos::material::kDeformationFeatureMask) != 0;
 		entry.passes = value.passes;
 		entry.transparent = value.transparent;
 		entry.depthWrite = value.depthWrite;
@@ -1481,10 +1420,11 @@ Result<bool> Renderer::resolveDrawItem(
 		return false;
 	}
 	item.featureMask = *featureMask;
-	item.requiredFeatureMask = mesh->featureMask;
+	item.requiredFeatureMask = mesh->featureMask & ~eos::material::kDeformationFeatureMask;
 	item.specializationMask = material->specializations;
 	item.drawable = true;
 	entry.mesh = mesh;
+	entry.deforming = (mesh->featureMask & eos::material::kDeformationFeatureMask) != 0;
 	entry.transparent = transparent(*material);
 	entry.depthWrite = material->renderState.depthWrite;
 	entry.stencilReference = stencil;
@@ -1638,9 +1578,11 @@ void Renderer::eraseOwnerPipelines(PipelineOwner owner) {
 }
 
 Result<void> Renderer::prepareScene(world::Scene& scene, wgpu::TextureFormat format, bool failFast) {
+	drainBoundsReadback();
 	preparedFormat_ = format;
 	if (applicationFrameCaching_ && sceneSnapshotValid_ && sceneSnapshotFrame_ == applicationFrame_ &&
-		sceneSnapshotScene_ == &scene && sceneSnapshotFormat_ == format) {
+		sceneSnapshotScene_ == &scene && sceneSnapshotFormat_ == format &&
+		sceneSnapshotBoundsGeneration_ == deformedBoundsGeneration_) {
 		stats_.preparedItems = static_cast<uint32_t>(drawList_.entries().size());
 		stats_.preparedRequirements = static_cast<uint32_t>(preparedRequirements_.size());
 		return {};
@@ -1653,7 +1595,6 @@ Result<void> Renderer::prepareScene(world::Scene& scene, wgpu::TextureFormat for
 	preparedRequirements_.clear();
 	if (auto result = post_.requestPipelines(format, pipelineRegistry_, pipelines_); !result)
 		return result;
-	skinBoundsCache_.clear();
 	resolvedMaterialCache_.clear();
 	materialPassCache_.clear();
 	resolveMemo_.clear();
@@ -1683,6 +1624,7 @@ Result<void> Renderer::prepareScene(world::Scene& scene, wgpu::TextureFormat for
 	sceneSnapshotFrame_ = applicationFrame_;
 	sceneSnapshotScene_ = &scene;
 	sceneSnapshotFormat_ = format;
+	sceneSnapshotBoundsGeneration_ = deformedBoundsGeneration_;
 	sceneSnapshotValid_ = true;
 	return {};
 }
@@ -1696,6 +1638,12 @@ Result<void> Renderer::prepare(world::Scene& scene, wgpu::TextureFormat targetFo
 bool Renderer::ready(wgpu::TextureFormat targetFormat) const {
 	if (!initialized() || preparedFormat_ != targetFormat)
 		return false;
+	if (!deformSystemReady_)
+		return false;
+	for (uint64_t key = 0; key <= 4; ++key) {
+		if (!deformPipelines_.get(key))
+			return false;
+	}
 	if (!post_.ready(targetFormat, pipelines_, edgeGroups_.anyEnabled()))
 		return false;
 	for (const PreparedRequirement& requirement : preparedRequirements_) {
@@ -1819,8 +1767,6 @@ void Renderer::shutdown() {
 	instanceIndices_.clear();
 	instanceIndexBuffer_ = {};
 	instanceIndexCapacity_ = 0;
-	morphWeightBuffer_ = {};
-	morphWeightCapacity_ = 0;
 	characterData_.clear();
 	characterBuffer_ = {};
 	characterCapacity_ = 0;
@@ -1830,11 +1776,11 @@ void Renderer::shutdown() {
 	objectSlotLastFrame_.clear();
 	freeObjectSlots_.clear();
 	objectFrame_ = 0;
-	skinBoundsCache_.clear();
 	requestedOutputFormats_.clear();
 	meshes_.clear();
 	materials_.clear();
 	textureRegistry_.clear();
+	releaseDeformSystem();
 	objectData_.clear();
 	objectCapacity_ = 0;
 	overrideValues_.clear();
