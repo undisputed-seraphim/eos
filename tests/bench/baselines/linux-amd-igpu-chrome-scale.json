@@ -8,106 +8,106 @@
   "timestampResolutionNs": 10,
   "gpuMsPerPass": {
     "forward": {
-      "median": 9.8887,
-      "p95": 10.3504,
-      "max": 10.6004,
+      "median": 9.0192,
+      "p95": 9.6689,
+      "max": 10.0781,
       "samples": 600
     },
     "frame": {
-      "median": 10.4391,
-      "p95": 10.9018,
-      "max": 11.2035,
+      "median": 9.6059,
+      "p95": 10.2682,
+      "max": 10.7053,
       "samples": 600
     },
     "output": {
-      "median": 0.1277,
-      "p95": 0.133,
-      "max": 0.1487,
+      "median": 0.1262,
+      "p95": 0.1346,
+      "max": 0.1514,
       "samples": 600
     },
     "shadow 1": {
-      "median": 0.021,
-      "p95": 0.0259,
-      "max": 0.0625,
+      "median": 0.0209,
+      "p95": 0.0336,
+      "max": 0.0481,
       "samples": 600
     },
     "shadow 2": {
-      "median": 0.2957,
-      "p95": 0.3558,
-      "max": 0.8855,
+      "median": 0.3002,
+      "p95": 0.6894,
+      "max": 0.9214,
       "samples": 600
     },
     "shadow 3": {
-      "median": 0.0943,
-      "p95": 0.1062,
-      "max": 0.2501,
+      "median": 0.0906,
+      "p95": 0.2461,
+      "max": 0.2923,
       "samples": 600
     }
   },
   "cpuMs": {
     "batch": {
-      "median": 0.185,
-      "p95": 0.295,
-      "max": 0.685,
+      "median": 0.22,
+      "p95": 0.41,
+      "max": 0.79,
       "samples": 600
     },
     "cull": {
-      "median": 1.03,
-      "p95": 1.24,
-      "max": 2.14,
+      "median": 1.28,
+      "p95": 1.9815,
+      "max": 4.895,
       "samples": 600
     },
     "encode": {
-      "median": 0.11,
-      "p95": 0.16,
-      "max": 4.53,
+      "median": 0.095,
+      "p95": 0.155,
+      "max": 7.27,
       "samples": 600
     },
     "prepare": {
-      "median": 2.065,
-      "p95": 2.4752,
-      "max": 3.705,
+      "median": 2.17,
+      "p95": 2.7007,
+      "max": 5.175,
       "samples": 600
     },
     "sort": {
-      "median": 0.53,
-      "p95": 0.695,
-      "max": 1.37,
+      "median": 0.85,
+      "p95": 1.2005,
+      "max": 2.625,
       "samples": 600
     },
     "submit": {
-      "median": 0.04,
+      "median": 0.035,
       "p95": 0.06,
-      "max": 0.115,
+      "max": 0.12,
       "samples": 600
     },
     "upload": {
-      "median": 0.975,
-      "p95": 1.215,
-      "max": 3.695,
+      "median": 0.89,
+      "p95": 1.34,
+      "max": 2.96,
       "samples": 600
     }
   },
   "renderMs": {
-    "median": 4.995,
-    "p95": 5.8505,
-    "max": 9.415,
+    "median": 5.625,
+    "p95": 7.305,
+    "max": 13.32,
     "samples": 600
   },
   "frameTimeMs": {
-    "median": 10.345,
-    "p95": 11.605,
-    "max": 20.99,
+    "median": 9.53,
+    "p95": 11.45,
+    "max": 16.725,
     "samples": 600
   },
   "latencyMs": {
-    "median": 20.982,
-    "p95": 22.601,
-    "max": 31.385,
+    "median": 19.398,
+    "p95": 22.092,
+    "max": 26.995,
     "samples": 600
   },
-  "gpuClockCanary": 6.227,
-  "gpuBusyFraction": 1.009,
+  "gpuClockCanary": 6.155,
+  "gpuBusyFraction": 1.008,
   "stats": {
     "passes": 2,
     "draws": 2,
@@ -118,17 +118,17 @@
     "depthPrepassInstances": 0,
     "forwardDraws": 1,
     "forwardInstances": 10000,
-    "shadowDraws": 31,
-    "shadowInstances": 19964,
+    "shadowDraws": 10,
+    "shadowInstances": 20315,
     "bindGroups": 18,
     "bindGroupsCreated": 0,
     "pipelineBinds": 5,
-    "wgpuCalls": 99,
-    "skippedPipelineBinds": 28,
-    "skippedBindGroups": 28,
-    "skippedStencilReferences": 28,
-    "skippedVertexStreams": 56,
-    "skippedIndexBindings": 28,
+    "wgpuCalls": 78,
+    "skippedPipelineBinds": 7,
+    "skippedBindGroups": 7,
+    "skippedStencilReferences": 7,
+    "skippedVertexStreams": 14,
+    "skippedIndexBindings": 7,
     "bufferWrites": 14,
     "bytesUploaded": 1641620,
     "preparedItems": 10000,
