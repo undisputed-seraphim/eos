@@ -1,0 +1,139 @@
+{
+  "scene": "scale",
+  "width": 1920,
+  "height": 1080,
+  "warmupFrames": 120,
+  "measuredFrames": 600,
+  "timestampQuery": true,
+  "gpuMsPerPass": {
+    "forward": {
+      "median": 3.4493,
+      "p95": 5.2574,
+      "max": 6.5556,
+      "samples": 600
+    },
+    "frame": {
+      "median": 4.5624,
+      "p95": 6.6529,
+      "max": 10.2031,
+      "samples": 600
+    },
+    "output": {
+      "median": 0.0481,
+      "p95": 0.1249,
+      "max": 0.6472,
+      "samples": 600
+    },
+    "shadow 0": {
+      "median": 0.1976,
+      "p95": 0.2151,
+      "max": 0.2202,
+      "samples": 600
+    },
+    "shadow 1": {
+      "median": 0.1946,
+      "p95": 0.2089,
+      "max": 0.2191,
+      "samples": 600
+    },
+    "shadow 2": {
+      "median": 0.2447,
+      "p95": 0.2857,
+      "max": 2.1821,
+      "samples": 600
+    },
+    "shadow 3": {
+      "median": 0.1362,
+      "p95": 0.1608,
+      "max": 2.2815,
+      "samples": 600
+    }
+  },
+  "cpuMs": {
+    "batch": {
+      "median": 1.15,
+      "p95": 1.61,
+      "max": 1.725,
+      "samples": 600
+    },
+    "encode": {
+      "median": 0.12,
+      "p95": 0.155,
+      "max": 0.57,
+      "samples": 600
+    },
+    "prepare": {
+      "median": 3.6025,
+      "p95": 4.6955,
+      "max": 5.61,
+      "samples": 600
+    },
+    "sort": {
+      "median": 0.97,
+      "p95": 1.185,
+      "max": 1.365,
+      "samples": 600
+    },
+    "submit": {
+      "median": 0.045,
+      "p95": 0.065,
+      "max": 0.185,
+      "samples": 600
+    },
+    "upload": {
+      "median": 1.73,
+      "p95": 2.1875,
+      "max": 3.665,
+      "samples": 600
+    }
+  },
+  "renderMs": {
+    "median": 7.975,
+    "p95": 9.2452,
+    "max": 10.65,
+    "samples": 600
+  },
+  "frameTimeMs": {
+    "median": 15.02,
+    "p95": 25.709,
+    "max": 27.97,
+    "samples": 600
+  },
+  "stats": {
+    "passes": 2,
+    "draws": 2,
+    "instances": 10000,
+    "prepassDraws": 0,
+    "prepassInstances": 0,
+    "forwardDraws": 1,
+    "forwardInstances": 10000,
+    "shadowDraws": 4,
+    "shadowInstances": 40000,
+    "bindGroups": 22,
+    "bindGroupsCreated": 0,
+    "pipelineBinds": 6,
+    "wgpuCalls": 83,
+    "skippedPipelineBinds": 0,
+    "skippedBindGroups": 0,
+    "skippedStencilReferences": 0,
+    "skippedVertexStreams": 0,
+    "skippedIndexBindings": 0,
+    "bufferWrites": 14,
+    "bytesUploaded": 1641620,
+    "preparedItems": 10000,
+    "preparedRequirements": 3
+  },
+  "droppedFrames": 0,
+  "adapter": {
+    "vendor": "nvidia",
+    "device": "0x2482",
+    "description": "NVIDIA GeForce RTX 3070 Ti",
+    "architecture": "ampere",
+    "vendorID": 0,
+    "deviceID": 0,
+    "backend": 2
+  },
+  "machine": "",
+  "driver": "",
+  "browser": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"
+}

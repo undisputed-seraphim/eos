@@ -1,0 +1,18 @@
+{
+  "scene": "characters",
+  "width": 1920,
+  "height": 1080,
+  "warmupFrames": 120,
+  "measuredFrames": 600,
+  "timestampQuery": true,
+  "gpuMsPerPass": {"forward": {"median": 0.3277, "p95": 0.3932, "max": 0.3932, "samples": 600}, "frame": {"median": 0.5243, "p95": 0.5898, "max": 0.5898, "samples": 600}, "output": {"median": 0.0000, "p95": 0.0655, "max": 0.0655, "samples": 600}, "shadow 0": {"median": 0.0655, "p95": 0.0655, "max": 0.0655, "samples": 600}, "shadow 1": {"median": 0.0328, "p95": 0.0655, "max": 0.0655, "samples": 600}, "shadow 2": {"median": 0.0655, "p95": 0.0655, "max": 0.0655, "samples": 600}, "shadow 3": {"median": 0.0655, "p95": 0.0655, "max": 0.0655, "samples": 600}},
+  "cpuMs": {"batch": {"median": 0.0276, "p95": 0.0374, "max": 0.1208, "samples": 600}, "encode": {"median": 0.4285, "p95": 0.5223, "max": 1.0219, "samples": 600}, "prepare": {"median": 0.5901, "p95": 0.6529, "max": 0.9045, "samples": 600}, "sort": {"median": 0.0045, "p95": 0.0065, "max": 0.0493, "samples": 600}, "submit": {"median": 0.2359, "p95": 0.3182, "max": 0.9491, "samples": 600}, "upload": {"median": 0.0454, "p95": 0.0605, "max": 0.2072, "samples": 600}},
+  "renderMs": {"median": 1.3357, "p95": 1.5811, "max": 2.7579, "samples": 600},
+  "frameTimeMs": {"median": 2.843, "p95": 3.334, "max": 5.686, "samples": 600},
+  "stats": {"passes": 2, "draws": 38, "instances": 124, "prepassDraws": 0, "prepassInstances": 0, "forwardDraws": 37, "forwardInstances": 124, "shadowDraws": 76, "shadowInstances": 304, "bindGroups": 113, "bindGroupsCreated": 0, "pipelineBinds": 26, "wgpuCalls": 750, "skippedPipelineBinds": 88, "skippedBindGroups": 17, "skippedStencilReferences": 108, "skippedVertexStreams": 0, "skippedIndexBindings": 0, "bufferWrites": 15, "bytesUploaded": 51444, "preparedItems": 84, "preparedRequirements": 58},
+  "droppedFrames": 0,
+  "adapter": {"vendor": "nvidia", "device": "NVIDIA GeForce RTX 3070 Ti", "description": "NVIDIA: 617.42 617.42.0.0", "architecture": "ampere", "vendorID": 4318, "deviceID": 9346, "backend": 6},
+  "machine": "windows-desktop",
+  "driver": "617.42",
+  "browser": ""
+}
