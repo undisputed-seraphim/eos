@@ -8,127 +8,140 @@
   "timestampResolutionNs": 1024,
   "gpuMsPerPass": {
     "forward": {
-      "median": 1.322,
-      "p95": 1.3875,
-      "max": 1.8401,
+      "median": 1.4817,
+      "p95": 1.829,
+      "max": 2.1094,
       "samples": 600
     },
     "frame": {
-      "median": 1.919,
-      "p95": 1.9959,
-      "max": 2.4371,
+      "median": 1.9,
+      "p95": 2.2427,
+      "max": 2.6184,
       "samples": 600
     },
     "output": {
-      "median": 0.0195,
-      "p95": 0.0215,
-      "max": 0.0225,
-      "samples": 600
-    },
-    "shadow 0": {
-      "median": 0.1106,
-      "p95": 0.1198,
-      "max": 0.1219,
+      "median": 0.0225,
+      "p95": 0.0266,
+      "max": 0.3389,
       "samples": 600
     },
     "shadow 1": {
-      "median": 0.1096,
-      "p95": 0.1178,
-      "max": 0.1208,
+      "median": 0.0092,
+      "p95": 0.0133,
+      "max": 0.0164,
       "samples": 600
     },
     "shadow 2": {
-      "median": 0.1311,
-      "p95": 0.1485,
-      "max": 0.1567,
+      "median": 0.1423,
+      "p95": 0.1823,
+      "max": 0.1976,
       "samples": 600
     },
     "shadow 3": {
-      "median": 0.0799,
-      "p95": 0.1024,
-      "max": 0.1055,
+      "median": 0.0829,
+      "p95": 0.1116,
+      "max": 0.1188,
       "samples": 600
     }
   },
   "cpuMs": {
     "batch": {
-      "median": 0.395,
-      "p95": 0.47,
-      "max": 1.37,
+      "median": 0.21,
+      "p95": 0.345,
+      "max": 0.85,
+      "samples": 600
+    },
+    "cull": {
+      "median": 1.2,
+      "p95": 1.4503,
+      "max": 2.3,
       "samples": 600
     },
     "encode": {
-      "median": 0.13,
-      "p95": 0.16,
-      "max": 0.64,
+      "median": 0.135,
+      "p95": 0.2,
+      "max": 3.21,
       "samples": 600
     },
     "prepare": {
-      "median": 2.215,
-      "p95": 2.4402,
-      "max": 3.945,
+      "median": 2.515,
+      "p95": 3.0602,
+      "max": 4.11,
       "samples": 600
     },
     "sort": {
-      "median": 0.99,
-      "p95": 1.14,
-      "max": 1.765,
+      "median": 0.66,
+      "p95": 0.7902,
+      "max": 1.26,
       "samples": 600
     },
     "submit": {
       "median": 0.055,
-      "p95": 0.065,
-      "max": 2.82,
+      "p95": 0.085,
+      "max": 0.32,
       "samples": 600
     },
     "upload": {
-      "median": 1.48,
-      "p95": 2.9622,
-      "max": 3.77,
+      "median": 1.145,
+      "p95": 1.5665,
+      "max": 2.655,
       "samples": 600
     }
   },
   "renderMs": {
-    "median": 5.31,
-    "p95": 7.0757,
-    "max": 8.17,
+    "median": 5.97,
+    "p95": 7.0662,
+    "max": 9.325,
     "samples": 600
   },
   "frameTimeMs": {
-    "median": 5.55,
-    "p95": 7.341,
-    "max": 8.475,
+    "median": 6.24,
+    "p95": 7.403,
+    "max": 10.175,
     "samples": 600
   },
   "latencyMs": {
-    "median": 11.147,
-    "p95": 13.421,
-    "max": 15.405,
+    "median": 12.66,
+    "p95": 14.265,
+    "max": 18.435,
     "samples": 600
   },
+  "gpuClockCanary": 1.099,
+  "gpuBusyFraction": 0.304,
   "stats": {
     "passes": 2,
     "draws": 2,
     "instances": 10000,
     "prepassDraws": 0,
     "prepassInstances": 0,
+    "depthPrepassDraws": 0,
+    "depthPrepassInstances": 0,
     "forwardDraws": 1,
     "forwardInstances": 10000,
-    "shadowDraws": 4,
-    "shadowInstances": 40000,
-    "bindGroups": 22,
+    "shadowDraws": 31,
+    "shadowInstances": 19964,
+    "bindGroups": 18,
     "bindGroupsCreated": 0,
-    "pipelineBinds": 6,
-    "wgpuCalls": 83,
-    "skippedPipelineBinds": 0,
-    "skippedBindGroups": 0,
-    "skippedStencilReferences": 0,
-    "skippedVertexStreams": 0,
-    "skippedIndexBindings": 0,
+    "pipelineBinds": 5,
+    "wgpuCalls": 99,
+    "skippedPipelineBinds": 28,
+    "skippedBindGroups": 28,
+    "skippedStencilReferences": 28,
+    "skippedVertexStreams": 56,
+    "skippedIndexBindings": 28,
     "bufferWrites": 14,
     "bytesUploaded": 1641620,
     "preparedItems": 10000,
-    "preparedRequirements": 3
+    "preparedRequirements": 3,
+    "unresolvedItems": 0,
+    "culledItems": 81,
+    "culledCasters": 22020,
+    "culledCastersPerCascade": [
+      10000,
+      9952,
+      2006,
+      62
+    ]
   },
   "droppedFrames": 0,
   "adapter": {
@@ -140,12 +153,14 @@
     "deviceID": 0,
     "backend": "webgpu"
   },
+  "gpuClockPolicy": "default",
   "pacing": "setimmediate",
   "framesInFlight": 2,
   "paceMs": 0,
   "compiler": "Clang 24.0.0",
   "buildType": "Release",
   "cxxFlags": "-O3 -DNDEBUG",
+  "linkerFlags": "",
   "machine": "windows-desktop",
   "driver": "617.42",
   "browser": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"
