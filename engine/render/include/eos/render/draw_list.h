@@ -60,6 +60,10 @@ struct Batch {
 	// activate; otherwise forward falls back to the normal pipeline.
 	PipelineRef depthPrepassPipeline{};
 	PipelineRef depthEqualForwardPipeline{};
+	// Snapshot of the readiness decision taken during batch(): the prepass and
+	// forward recorders read the same value, so a pipeline becoming ready
+	// between recordings cannot make one skip what the other tests at Equal.
+	bool depthPrepassActive = false;
 };
 
 struct ForwardDraw {
@@ -93,8 +97,13 @@ struct DrawListEntry {
 	bool transparent = false;
 	bool depthWrite = true;
 	// Conservative world-space pad for outline hulls that can extend beyond
-	// the mesh AABB.
+	// the mesh AABB. World-space outline widths are scaled by the character's
+	// outline scale.
 	float cullPadding = 0.0f;
+	// Screen-space outline width in NDC units (already scaled by the
+	// character's outline scale). The camera frustum's lateral planes are
+	// expanded by the maximum active value for the view.
+	float cullNdcPadding = 0.0f;
 	// Per-view camera frustum result. Hidden entries stay in the resolved list
 	// so another view or cascade selection can re-evaluate them without
 	// re-extracting the scene snapshot.
@@ -120,9 +129,13 @@ struct DrawListResolver {
 	// Optional conservative world-space bounds pad (for example outline hulls).
 	std::function<float(const DrawListEntry&)> cullPadding;
 	// Optional scene-level rejection hook: returning false drops the resolved
-	// entry before static slots or camera culling are evaluated. Null keeps
-	// every item.
+	// entry before camera culling is evaluated. A culled static item leaves an
+	// unmapped gap in the persistent static segment and is never bridged.
 	std::function<bool(const DrawListEntry&)> cull;
+	// Monotonic token bumped whenever cached pipeline identities can change.
+	// Used to invalidate the cached static shadow order without rehashing
+	// every static entry.
+	uint64_t pipelineRevision = 0;
 };
 
 struct DrawListStats {
@@ -157,7 +170,11 @@ public:
 	void sort();
 	// buildPrepass=false skips building edge-prepass batches when no edge group
 	// is active; the frame graph would cull that pass anyway.
-	void batch(bool buildPrepass = true);
+	// depthPrepassReady snapshots whether a forward batch's depth-prepss pair is
+	// resident; an empty callback leaves the optional path inactive.
+	void batch(
+		bool buildPrepass = true,
+		const std::function<bool(const PipelineRef&, const PipelineRef&)>& depthPrepassReady = {});
 	[[nodiscard]] Result<void> build(
 		std::span<const RenderItem> items,
 		const eos::world::Camera& camera,
@@ -234,7 +251,8 @@ private:
 	};
 
 	bool updateStaticSlots(uint64_t sceneKey, uint64_t frame);
-	void updateShadowOrderCache(uint64_t sceneKey);
+	void rebuildStaticSlotLive();
+	void updateShadowOrderCache(uint64_t sceneKey, bool membershipChanged, uint64_t pipelineRevision);
 	void rebuildShadowStaticOrder();
 	void rebuildShadowBatchStats() noexcept;
 
@@ -250,9 +268,13 @@ private:
 	uint32_t cameraCulledItems_ = 0;
 	uint64_t currentSceneKey_ = 0;
 	bool shadowOrderValid_ = false;
-	uint64_t shadowOrderHash_ = 0;
+	uint64_t shadowOrderPipelineRevision_ = 0;
 	std::vector<uint32_t> shadowStaticOrder_;
 	std::vector<uint8_t> shadowCascadeMask_;
+	// Prefix count of unmapped static slots at each boundary: staticDeadPrefix_[i]
+	// counts dead slots in [0, i). A span is safe to bridge only when both
+	// prefix entries are equal.
+	std::vector<uint32_t> staticDeadPrefix_;
 	std::vector<StaticKey> activeStaticKeys_;
 	std::vector<uint32_t> indexScratch_;
 	std::vector<uint32_t> sortedScratch_;

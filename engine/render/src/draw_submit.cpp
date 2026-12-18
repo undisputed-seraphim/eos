@@ -67,18 +67,7 @@ void Renderer::drawBatches(
 			continue;
 		if (depthMode == ForwardDepthMode::DepthPrepass && kind != eos::material::PassKind::Forward)
 			continue;
-		const auto depthPairReady = [&]() {
-			const PipelineRef& depth = batch.depthPrepassPipeline;
-			const PipelineRef& equal = batch.depthEqualForwardPipeline;
-			if (!depth || !equal)
-				return false;
-			if (pipelineRegistry_.generation(depth.pipelineId) != depth.generation ||
-				pipelineRegistry_.generation(equal.pipelineId) != equal.generation) {
-				return false;
-			}
-			return pipelines_.get(depth.pipelineId) && pipelines_.get(equal.pipelineId);
-		};
-		const bool depthActive = kind == eos::material::PassKind::Forward && depthPairReady();
+		const bool depthActive = kind == eos::material::PassKind::Forward && batch.depthPrepassActive;
 		if (depthMode == ForwardDepthMode::DepthPrepass && !depthActive)
 			continue;
 		const PipelineRef* runtime = &batch.pipeline;

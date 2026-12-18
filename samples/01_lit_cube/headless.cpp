@@ -658,6 +658,18 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;
 	}
+	if (auto result = harness.waitReady("lit cube"); !result) {
+		std::fprintf(stderr, "%s\n", result.error().message.c_str());
+		return 1;
+	}
+	if (options.depthPrepass) {
+		// Trigger the lazy opt-in request with a fallback frame, then wait for
+		// the optional pipelines before capturing the measured frame.
+		if (auto result = harness.render(scene, renderView); !result) {
+			std::fprintf(stderr, "%s\n", result.error().message.c_str());
+			return 1;
+		}
+	}
 	if (auto result = harness.waitReady("lit cube", renderView); !result) {
 		std::fprintf(stderr, "%s\n", result.error().message.c_str());
 		return 1;

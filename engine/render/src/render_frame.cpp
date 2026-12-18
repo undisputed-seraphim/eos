@@ -226,6 +226,13 @@ Result<void> Renderer::render(
 		rendersSincePostFrame_ = 0;
 	}
 	++rendersSincePostFrame_;
+	if (view.depthPrepass && !depthPrepassRequested_) {
+		// Depth-prepss pipelines are opt-in and compiled lazily the first time
+		// a view enables the flag. Invalidate the cached snapshot so resolve
+		// requests the optional pipeline pair.
+		depthPrepassRequested_ = true;
+		sceneSnapshotValid_ = false;
+	}
 	{
 		EOS_TRACY_ZONE("render.prepare");
 		const eos::core::ScopedTimer timer = phaseTimer(&timings_.prepareMs);
@@ -275,7 +282,14 @@ Result<void> Renderer::render(
 	{
 		EOS_TRACY_ZONE("render.batch");
 		const eos::core::ScopedTimer timer = phaseTimer(&timings_.batchMs);
-		drawList_.batch(post_.edgesActive(edgeGroups_));
+		drawList_.batch(post_.edgesActive(edgeGroups_), [&](const PipelineRef& depth, const PipelineRef& equal) {
+			if (pipelineRegistry_.generation(depth.pipelineId) != depth.generation ||
+				pipelineRegistry_.generation(equal.pipelineId) != equal.generation) {
+				return false;
+			}
+			return static_cast<bool>(pipelines_.get(depth.pipelineId)) &&
+				   static_cast<bool>(pipelines_.get(equal.pipelineId));
+		});
 	}
 	{
 		EOS_TRACY_ZONE("render.upload");

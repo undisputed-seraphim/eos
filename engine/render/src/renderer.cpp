@@ -241,6 +241,55 @@ Result<void> validateMeshDeformationAttributes(bool hasJoints, bool hasWeights) 
 	return {};
 }
 
+bool hasInvariantClipPosition(std::string_view vertexWgsl) noexcept {
+	const auto isSpace = [](char character) {
+		return character == ' ' || character == '\t' || character == '\n' || character == '\r';
+	};
+	constexpr std::string_view kBuiltin = "@builtin";
+	constexpr std::string_view kInvariant = "@invariant";
+	constexpr std::string_view kPosition = "position";
+	bool foundPosition = false;
+	size_t offset = 0;
+	while ((offset = vertexWgsl.find(kBuiltin, offset)) != std::string_view::npos) {
+		size_t cursor = offset + kBuiltin.size();
+		while (cursor < vertexWgsl.size() && isSpace(vertexWgsl[cursor]))
+			++cursor;
+		if (cursor >= vertexWgsl.size() || vertexWgsl[cursor] != '(') {
+			offset = cursor;
+			continue;
+		}
+		++cursor;
+		while (cursor < vertexWgsl.size() && isSpace(vertexWgsl[cursor]))
+			++cursor;
+		if (vertexWgsl.substr(cursor, kPosition.size()) != kPosition) {
+			offset = cursor;
+			continue;
+		}
+		cursor += kPosition.size();
+		while (cursor < vertexWgsl.size() && isSpace(vertexWgsl[cursor]))
+			++cursor;
+		if (cursor >= vertexWgsl.size() || vertexWgsl[cursor] != ')') {
+			offset = cursor;
+			continue;
+		}
+		foundPosition = true;
+		size_t before = offset;
+		while (before > 0 && isSpace(vertexWgsl[before - 1]))
+			--before;
+		const bool prefixed = before >= kInvariant.size() &&
+							  vertexWgsl.substr(before - kInvariant.size(), kInvariant.size()) == kInvariant;
+		if (!prefixed) {
+			size_t after = cursor + 1;
+			while (after < vertexWgsl.size() && isSpace(vertexWgsl[after]))
+				++after;
+			if (vertexWgsl.substr(after, kInvariant.size()) != kInvariant)
+				return false;
+		}
+		offset = cursor + 1;
+	}
+	return foundPosition;
+}
+
 ForwardDepthStencilSelection selectForwardDepthStencilPath(const eos::gpu::Capabilities& capabilities) noexcept {
 	// Qualcomm D3D12 (and the same vendor on the web, where the backend type is
 	// not reliable) uses the portable 24-bit depth-stencil format.
@@ -1376,12 +1425,16 @@ Result<bool> Renderer::resolveDrawItem(
 	MaterialPassCache& materialPasses,
 	ResolveMemo& memo) {
 	const uint32_t stencil = resolvedStencilReference(source);
+	const float outlineScale = characterOutlineScale(source);
+	uint32_t outlineScaleBits = 0;
+	std::memcpy(&outlineScaleBits, &outlineScale, sizeof(outlineScaleBits));
 	const ResolveMemoKey memoKey{
 		source.mesh.index,
 		source.material.index,
 		source.queue,
 		source.priority,
 		stencil,
+		outlineScaleBits,
 	};
 	const auto cached = memo.find(memoKey);
 	if (cached != memo.end()) {
@@ -1391,6 +1444,7 @@ Result<bool> Renderer::resolveDrawItem(
 		entry.transparent = value.transparent;
 		entry.depthWrite = value.depthWrite;
 		entry.cullPadding = value.cullPadding;
+		entry.cullNdcPadding = value.cullNdcPadding;
 		RenderItem& item = entry.item;
 		item.featureMask = value.featureMask;
 		item.requiredFeatureMask = value.requiredFeatureMask;
@@ -1500,7 +1554,8 @@ Result<bool> Renderer::resolveDrawItem(
 		const bool transparentPass =
 			kind == eos::material::PassKind::Forward || kind == eos::material::PassKind::Outline;
 		fillState(kind, transparentPass, passMask, *ref);
-		if (kind == eos::material::PassKind::Forward && depthPrepassEligible(*material)) {
+		if (kind == eos::material::PassKind::Forward && depthPrepassRequested_ && definition.depthPrepassCapable &&
+			depthPrepassEligible(*material)) {
 			auto depthRef =
 				requestPassPipeline(*material, kind, passMask, mesh, meshIndex, ForwardDepthMode::DepthPrepass);
 			auto equalRef =
@@ -1509,9 +1564,6 @@ Result<bool> Renderer::resolveDrawItem(
 				DrawPassState& forward = entry.pass(eos::material::PassKind::Forward);
 				forward.depthPrepassPipeline = *depthRef;
 				forward.depthEqualForwardPipeline = *equalRef;
-			} else if (failFast) {
-				const Error& error = !depthRef ? depthRef.error() : equalRef.error();
-				return makeError(error.message, error.code);
 			} else {
 				const Error& error = !depthRef ? depthRef.error() : equalRef.error();
 				const uint64_t pair = (static_cast<uint64_t>(materialIndex) << 32) | meshIndex;
@@ -1520,14 +1572,22 @@ Result<bool> Renderer::resolveDrawItem(
 			}
 		}
 	}
-	if (entry.pass(eos::material::PassKind::Outline).eligible)
-		entry.cullPadding = std::max(0.0f, material->outlineWidth);
+	if (entry.pass(eos::material::PassKind::Outline).eligible) {
+		const float width = std::max(0.0f, material->outlineWidth) * outlineScale;
+		const bool screenSpace =
+			materialFloatParameter(material->parameters, *definition.desc, "outlineWidthMode", 0.0f) > 0.5f;
+		if (screenSpace)
+			entry.cullNdcPadding = width;
+		else
+			entry.cullPadding = width;
+	}
 	ResolveMemoValue& value = memo[memoKey];
 	value.passes = entry.passes;
 	value.mesh = mesh;
 	value.transparent = entry.transparent;
 	value.depthWrite = entry.depthWrite;
 	value.cullPadding = entry.cullPadding;
+	value.cullNdcPadding = entry.cullNdcPadding;
 	value.featureMask = item.featureMask;
 	value.requiredFeatureMask = item.requiredFeatureMask;
 	value.specializationMask = item.specializationMask;
@@ -1610,6 +1670,7 @@ Result<void> Renderer::prepareScene(world::Scene& scene, wgpu::TextureFormat for
 		return (mesh->featureMask & (eos::material::featureBit(eos::material::Feature::Skinning) |
 									 eos::material::featureBit(eos::material::Feature::Morph))) == 0;
 	};
+	resolver.pipelineRevision = pipelineRegistry_.revision();
 	if (auto result =
 			drawList_.resolve(sceneExtractor_.items(), sceneExtractor_.camera(), scene.id(), resolver, failFast);
 		!result) {
@@ -1666,6 +1727,12 @@ bool Renderer::ready(const View& view, wgpu::TextureFormat targetFormat) const {
 		}
 	}
 	return true;
+}
+
+float Renderer::characterOutlineScale(const RenderItem& item) const noexcept {
+	if (const CharacterResource* character = characters_.get(item.character); character != nullptr)
+		return std::max(0.0f, character->desc.outlineWidthScale);
+	return 1.0f;
 }
 
 uint32_t Renderer::resolvedStencilReference(const RenderItem& item) const noexcept {
@@ -1772,8 +1839,10 @@ void Renderer::shutdown() {
 	objectCapacity_ = 0;
 	overrideValues_.clear();
 	reportedInvalidPairs_.clear();
+	reportedDepthPrepassErrors_.clear();
 	reportedStaleRenderables_.clear();
 	reportedStateBudget_.clear();
+	depthPrepassRequested_ = false;
 	debugInstanceMaterials_ = 0;
 	debugInstanceSkins_ = 0;
 	debugInstanceCharacters_ = 0;

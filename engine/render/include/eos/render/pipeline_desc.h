@@ -185,6 +185,9 @@ public:
 	[[nodiscard]] std::vector<uint32_t> takeOwner(PipelineOwner owner);
 
 	[[nodiscard]] uint32_t generation(uint32_t id) const noexcept;
+	// Monotonic token bumped whenever an entry is added or removed. Consumers
+	// cache derived pipeline ids and compare this to detect invalidation.
+	[[nodiscard]] uint64_t revision() const noexcept { return revision_; }
 	[[nodiscard]] CountSummary countForDefinition(uint32_t definition) const noexcept;
 	[[nodiscard]] size_t size() const noexcept { return byDesc_.size(); }
 	[[nodiscard]] size_t slotCount() const noexcept { return slots_.size(); }
@@ -199,6 +202,7 @@ private:
 	std::vector<Slot> slots_;
 	std::vector<uint32_t> freeSlots_;
 	FlatMap<PipelineDesc, uint32_t> byDesc_;
+	uint64_t revision_ = 0;
 };
 
 } // namespace eos::render

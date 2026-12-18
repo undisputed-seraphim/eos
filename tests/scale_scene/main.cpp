@@ -241,6 +241,25 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 	const auto pipelineDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while (!renderer.ready(wgpu::TextureFormat::RGBA8Unorm) && std::chrono::steady_clock::now() < pipelineDeadline) {
+		context.poll();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	if (!renderer.ready(wgpu::TextureFormat::RGBA8Unorm)) {
+		std::fprintf(stderr, "base pipelines did not become ready\n");
+		return 1;
+	}
+	if (options.depthPrepass) {
+		// The first view with the opt-in flag requests the optional depth-prepass
+		// pipelines during resolve; render one fallback frame to trigger them,
+		// then wait for readiness before capturing the measured frame.
+		if (auto result = renderer.render(
+				scene, renderView, view, wgpu::TextureFormat::RGBA8Unorm, options.width, options.height);
+			!result) {
+			std::fprintf(stderr, "depth-prepass trigger render failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+	}
 	while (!renderer.ready(renderView, wgpu::TextureFormat::RGBA8Unorm) &&
 		   std::chrono::steady_clock::now() < pipelineDeadline) {
 		context.poll();

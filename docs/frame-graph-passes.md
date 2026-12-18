@@ -76,15 +76,23 @@ Key rules:
    depth/normal/ID and writes an `R32Uint` mask before forward; its lifetime
    ends there. `EdgePass` later dilates/blends edge colour into `hdrResolved`
    after forward. Skipped when no edge group is enabled.
-4. **Optional depth prepass** — enabled by `View::depthPrepass`. A 4x MSAA
-   depth-only pass clears `depthMsaa` with opaque forward draws; forward then
-   loads that depth and tests at `Equal` without writing depth. Alpha-masked
-   (checked from the instance specialization), stencil and blended forward
-   draws stay on the normal forward path. Forward vertex WGSL marks
-   `@builtin(position)` `@invariant` so the two pipelines cannot disagree by an
-   ULP. Depth pipelines are requested while resolving items; while either is
-   pending or failed, both passes fall back to the normal forward pipeline, so
-   enabling the flag never fails a frame or drops a draw.
+4. **Optional depth prepass** — enabled by `View::depthPrepass` (off by
+   default). A 4x MSAA depth-only pass clears `depthMsaa` with opaque forward
+   draws; forward then loads that depth and tests at `Equal` without writing
+   depth. Alpha-masked (checked from the instance specialization), stencil and
+   blended forward draws stay on the normal forward path. Forward vertex WGSL
+   marks `@builtin(position)` `@invariant` so the two pipelines cannot disagree
+   by an ULP; packs whose forward vertex shader lacks the marker (for example
+   older `eos_matc` output or third-party packs) are marked
+   depth-prepass-ineligible and log once at definition load. Depth pipelines
+   are opt-in: they are requested during resolve only after the first view with
+   `depthPrepass` enters, which invalidates the cached scene snapshot so a
+   normal view never compiles them. While either pipeline is pending or failed
+   (including under fail-fast explicit `prepare()`), both passes fall back to
+   the normal forward pipeline and log once, so enabling the flag never fails a
+   frame or drops a draw. `batch()` snapshots the pair-readiness decision into
+   each forward batch so the prepass and forward recorders cannot disagree if a
+   pipeline becomes ready between them.
 5. **Forward** — 4x MSAA `RGBA16Float` colour resolved to `hdrResolved` and
    4x MSAA forward depth-stencil. MSAA colour and depth are `StoreOp::Discard`
    (the resolved colour is what later passes read); stencil is cleared and
@@ -124,9 +132,9 @@ the scale scene with lavapipe (median of 5 measured frames): at 1920x1080 the
 GPU frame span is 281.5 ms without the prepass and 219.3 ms with it (forward
 247.7 -> 154.8 ms, depth prepass 30.1 ms); at 512x512 it is 121.1 -> 112.6 ms.
 A same-clock quick check on Windows D3D12 also showed the prepass reducing the
-scale GPU frame (0.87 ms vs 3.62 ms). The flag stays opt-in/off by default
-until a full clock-controlled Windows baseline and characters prepass check
-confirm the tradeoff.
+scale GPU frame (0.87 ms vs 3.62 ms). The flag stays opt-in/off by default, and
+the optional prepass/equal pipelines compile lazily the first time a view opts
+in rather than for every opaque material loaded.
 
 ### Render-pass types vs pipeline pass kinds
 
@@ -167,14 +175,23 @@ lines). Systems are standalone classes, never friends of `Renderer`:
   Camera culling uses `math::Frustum` against world AABBs; a view draw distance
   replaces the disabled far plane of the infinite reverse-Z projection and also
   bounds cascade fitting. Morph-only mesh bounds are inflated by extreme morph
-  deltas and outline-eligible entries pad their bounds by the material outline
-  width. Batch building never recomputes resolved values. Static non-deforming
-  renderables own a persistent segment of the instance-index map; dynamic items
-  receive the per-frame segment after it, so culling leaves static gaps and a
-  sort change leaves static ranges in place. Per-cascade shadow batches are
-  built separately from the same resolved entries using a per-entry extrusion
-  result, affine cascade slice tests, camera-frustum quick accept, a cached
-  static shadow-key order and per-frame sorting only for dynamic casters.
+  deltas. Outline-eligible entries scale their world-space bounds pad by the
+  character's outline scale; screen-space (NDC) outlines instead expand the
+  view frustum's lateral planes by the maximum outline NDC width, accounting for
+  distance and aspect. Batch building never recomputes resolved values. Static
+  non-deforming renderables own a persistent segment of the instance-index map,
+  assigned from the pre-cull static set; dynamic items receive the per-frame
+  segment after it, so culling leaves static gaps and a sort change leaves
+  static ranges in place. Bridging never spans a static slot whose entry was
+  rejected by the resolver cull hook (its instance index remains unmapped).
+  Opaque/transparent sorting uses a deterministic index tie-break. Per-cascade
+  shadow batches are built separately from the same resolved entries using a
+  per-entry extrusion result, affine cascade slice tests, camera-frustum quick
+  accept, empty-cascade skipping, a cached static shadow-key order invalidated
+  by static membership and pipeline-registry revision, and per-frame sorting
+  only for dynamic casters. Shadow gap bridging is cost-aware: a gap is merged
+  only while `gap * indexCount` stays within a small index budget and contains
+  no unmapped static slot.
 - `PostStack` (`post_stack.h`) owns the fullscreen post passes, buffers, edge
   group packing, bloom parameter upload, output transform upload, bind groups
   and post frame-graph pass wiring.

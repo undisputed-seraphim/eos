@@ -201,6 +201,11 @@ struct MaterialDefinition {
 	wgpu::PipelineLayout pipelineLayout;
 	wgpu::PipelineLayout shadowPipelineLayout;
 	uint32_t overrideRevision = 0;
+	// Forward vertex shaders must mark clip position @invariant for the
+	// depth-prepass and forward-at-Equal pipelines to agree bit-for-bit. Packs
+	// built by an older compiler without the marker stay on the normal forward
+	// path.
+	bool depthPrepassCapable = true;
 };
 
 [[nodiscard]] const eos::material::PassDesc* materialForwardPass(const MaterialDefinition& definition) noexcept;

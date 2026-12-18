@@ -236,6 +236,27 @@ std::string withForwardCull(std::string_view cull) {
 	return boost::json::serialize(document);
 }
 
+std::string withoutVertexInvariant() {
+	boost::json::value document = boost::json::parse(eos::generated::kFeatureVariantsMaterialJson());
+	boost::json::object& material = document.as_object()["materials"].as_array()[0].as_object();
+	for (boost::json::value& passValue : material["passes"].as_array()) {
+		boost::json::object& pass = passValue.as_object();
+		if (pass.at("kind").as_string() != "forward")
+			continue;
+		for (boost::json::value& variantValue : pass["variants"].as_array()) {
+			boost::json::object& variant = variantValue.as_object();
+			std::string vertex = std::string(variant.at("vertexWgsl").as_string());
+			const std::string marker = "@invariant @builtin(position)";
+			const size_t found = vertex.find(marker);
+			if (found == std::string::npos)
+				continue;
+			vertex.replace(found, marker.size(), "@builtin(position)");
+			variant["vertexWgsl"] = std::move(vertex);
+		}
+	}
+	return boost::json::serialize(document);
+}
+
 bool everySkinningVariantReadsTheJointPalette() {
 	const boost::json::value document = boost::json::parse(eos::generated::kFeatureVariantsMaterialJson());
 	const boost::json::object& material = document.as_object().at("materials").as_array()[0].as_object();
@@ -2071,6 +2092,50 @@ int main() {
 				"pipeline summaries did not exercise expected contracts: feature=%d mtoonState=%d\n",
 				sawFeature ? 1 : 0,
 				sawMToonStatePressure ? 1 : 0);
+			return 1;
+		}
+	}
+
+	// A pack compiled without @invariant on the forward clip position must
+	// stay usable on the normal forward path; the optional depth prepass is
+	// disabled for that definition instead of risking an Equal-depth mismatch.
+	{
+		const std::string stale = withoutVertexInvariant();
+		if (stale.empty()) {
+			std::fprintf(stderr, "could not construct stale-invariant material pack\n");
+			return 1;
+		}
+		if (auto result = renderer.reloadMaterialPack(stale); !result) {
+			std::fprintf(stderr, "stale-invariant pack reload failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		eos::world::Scene invariantScene;
+		invariantScene.camera = scene.camera;
+		invariantScene.lights = scene.lights;
+		const eos::world::Entity entity = invariantScene.create();
+		invariantScene.renderables().add(entity, {.mesh = *staticMesh, .material = materialValue});
+		eos::render::View depthView = renderView;
+		depthView.depthPrepass = true;
+		if (auto result = renderer.prepare(invariantScene, kColorFormat); !result) {
+			std::fprintf(stderr, "stale-invariant prepare failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (!waitUntilReady(context, renderer)) {
+			std::fprintf(stderr, "stale-invariant pipelines did not become ready\n");
+			return 1;
+		}
+		if (auto result = renderer.render(invariantScene, depthView, view, kColorFormat, kWidth, kHeight); !result) {
+			std::fprintf(stderr, "stale-invariant render failed: %s\n", result.error().message.c_str());
+			return 1;
+		}
+		if (renderer.stats().forwardDraws == 0 || renderer.stats().depthPrepassDraws != 0 ||
+			renderer.stats().depthPrepassInstances != 0) {
+			std::fprintf(
+				stderr,
+				"stale-invariant depth prepass was not disabled: forward=%u prepass=%u/%u\n",
+				renderer.stats().forwardDraws,
+				renderer.stats().depthPrepassDraws,
+				renderer.stats().depthPrepassInstances);
 			return 1;
 		}
 	}

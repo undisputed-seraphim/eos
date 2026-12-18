@@ -132,3 +132,14 @@ not set `VK_ICD_FILENAMES` to `lvp_icd.json`, and use `--hardware-gpu` for the
 browser runs. The files were produced with `--machine linux-amd-igpu --driver
 "Mesa 25.0.7 RADV" --gpu-clock-policy default` using the same 120+600 frame
 1080p settings and 7-file layout as the Windows set.
+
+After a run on a machine with a committed baseline, check the cull CPU phase
+against that baseline's median (same machine/scene, default limit +25%):
+
+```sh
+python3 tests/bench/check_bench_regression.py candidate.json \
+  tests/bench/baselines/<machine>-native-<scene>.json
+```
+
+The check is manual because it compares wall-clock CPU timings; CI gates only on
+counters.

@@ -6,6 +6,7 @@
 #include "eos/core/math.h"
 #include "eos/render/renderer.h"
 #include "eos/render/scene_extractor.h"
+#include "eos/world/camera.h"
 #include "eos/world/scene.h"
 
 namespace {
@@ -304,6 +305,35 @@ BOOST_AUTO_TEST_CASE(skinned_bounds_cache_keys_by_skin_and_mesh) {
 	cache.advanceFrame();
 	const eos::math::AABB refreshed = cache.query(1, 11, small, moved);
 	BOOST_CHECK_CLOSE(refreshed.center().x, 20.5f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(vertex_clip_position_invariant_detection) {
+	BOOST_CHECK(
+		eos::render::hasInvariantClipPosition("struct Out { @invariant @builtin(position) position : vec4<f32>, };\n"));
+	BOOST_CHECK(
+		eos::render::hasInvariantClipPosition(
+			"struct Out { @invariant\n@builtin( position ) position : vec4<f32>, };\n"));
+	BOOST_CHECK(
+		eos::render::hasInvariantClipPosition("struct Out { @builtin(position) @invariant position : vec4<f32>, };\n"));
+	BOOST_CHECK(!eos::render::hasInvariantClipPosition("struct Out { @builtin(position) position : vec4<f32>, };\n"));
+	BOOST_CHECK(!eos::render::hasInvariantClipPosition(
+		"struct Out { @invariant @builtin(position) position : vec4<f32>, @builtin(position) other : vec4<f32>, };\n"));
+	BOOST_CHECK(!eos::render::hasInvariantClipPosition("fn vsMain() -> vec4<f32> { return vec4<f32>(); }\n"));
+}
+
+BOOST_AUTO_TEST_CASE(frustum_side_padding_accepts_ndc_offsets_beyond_the_planes) {
+	eos::world::Camera camera;
+	camera.position = {0.0f, 0.0f, 10.0f};
+	camera.target = {0.0f, 0.0f, 0.0f};
+	const eos::math::Mat4f viewProj = camera.viewProjection(1.0f);
+	const eos::math::AABB box{{7.0f, -0.5f, -0.5f}, {8.0f, 0.5f, 0.5f}};
+	const eos::math::Frustum base = eos::math::Frustum::fromViewProj(viewProj);
+	BOOST_CHECK(!base.intersects(box));
+	const eos::math::Frustum expanded = eos::math::Frustum::fromViewProjExpanded(viewProj, 0.5f, 0.5f);
+	BOOST_CHECK(expanded.intersects(box));
+	// Near/far planes are unchanged by lateral expansion.
+	const eos::math::AABB behind{{-0.5f, -0.5f, 12.0f}, {0.5f, 0.5f, 13.0f}};
+	BOOST_CHECK(!expanded.intersects(behind));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

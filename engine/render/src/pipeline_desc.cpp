@@ -47,6 +47,7 @@ PipelineRegistry::Entry PipelineRegistry::intern(PipelineDesc desc) {
 	slot.live = true;
 	++slot.generation;
 	byDesc_.emplace(slot.desc, index);
+	++revision_;
 	return {index, slot.generation};
 }
 
@@ -69,6 +70,7 @@ std::optional<uint32_t> PipelineRegistry::erase(const PipelineDesc& desc) {
 	byDesc_.erase(found);
 	slots_[index].live = false;
 	freeSlots_.push_back(index);
+	++revision_;
 	return index;
 }
 
@@ -84,6 +86,8 @@ std::vector<uint32_t> PipelineRegistry::takeDefinition(uint32_t definition) {
 		slots_[index].live = false;
 		freeSlots_.push_back(index);
 	}
+	if (!ids.empty())
+		++revision_;
 	std::sort(ids.begin(), ids.end());
 	return ids;
 }
@@ -100,6 +104,8 @@ std::vector<uint32_t> PipelineRegistry::takeOwner(PipelineOwner owner) {
 		slots_[index].live = false;
 		freeSlots_.push_back(index);
 	}
+	if (!ids.empty())
+		++revision_;
 	std::sort(ids.begin(), ids.end());
 	return ids;
 }

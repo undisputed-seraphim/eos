@@ -27,22 +27,30 @@ struct Plane {
 struct Frustum {
 	Plane planes[6]{};
 
-	[[nodiscard]] static Frustum fromViewProj(const Mat4f& m) noexcept {
+	// Expands the four lateral planes by the given world-space-aligned NDC
+	// offsets: a clip-space xy offset of up to sidePad * w is accepted. This
+	// keeps screen-space outline hulls visible when their base mesh leaves the
+	// viewport even though the offset is applied in NDC rather than world space.
+	[[nodiscard]] static Frustum fromViewProjExpanded(const Mat4f& m, float sidePadX, float sidePadY) noexcept {
 		auto row = [&](size_t index) { return Vec4f{m(0, index), m(1, index), m(2, index), m(3, index)}; };
 		const Vec4f r0 = row(0);
 		const Vec4f r1 = row(1);
 		const Vec4f r2 = row(2);
 		const Vec4f r3 = row(3);
+		const Vec4f r3x = r3 * (1.0f + sidePadX);
+		const Vec4f r3y = r3 * (1.0f + sidePadY);
 
 		Frustum result;
-		result.planes[0] = Plane::fromEquation(r3 + r0); // left
-		result.planes[1] = Plane::fromEquation(r3 - r0); // right
-		result.planes[2] = Plane::fromEquation(r3 + r1); // bottom
-		result.planes[3] = Plane::fromEquation(r3 - r1); // top
-		result.planes[4] = Plane::fromEquation(r3 - r2); // near
-		result.planes[5] = Plane::fromEquation(r2);		 // far
+		result.planes[0] = Plane::fromEquation(r3x + r0); // left
+		result.planes[1] = Plane::fromEquation(r3x - r0); // right
+		result.planes[2] = Plane::fromEquation(r3y + r1); // bottom
+		result.planes[3] = Plane::fromEquation(r3y - r1); // top
+		result.planes[4] = Plane::fromEquation(r3 - r2);  // near
+		result.planes[5] = Plane::fromEquation(r2);		  // far
 		return result;
 	}
+
+	[[nodiscard]] static Frustum fromViewProj(const Mat4f& m) noexcept { return fromViewProjExpanded(m, 0.0f, 0.0f); }
 
 	[[nodiscard]] bool intersects(const AABB& box) const noexcept {
 		if (!box.valid())

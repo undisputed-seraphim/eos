@@ -3,6 +3,8 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include "eos/core/math.h"
 #include "eos/render/draw_list.h"
@@ -190,6 +192,19 @@ BOOST_AUTO_TEST_CASE(cull_toggling_keeps_static_indices_stable) {
 		BOOST_CHECK_EQUAL(entry->instanceIndex, staticBefore[id - 1]);
 	}
 	BOOST_CHECK_EQUAL(fixture.builder.stats().culledItems, 1u);
+
+	// The removed object's static slot is now unmapped and must never be
+	// bridged into a draw span (that would paint instance slot 0 in its place).
+	uint32_t drawnInstances = 0;
+	bool spansRemovedSlot = false;
+	for (const eos::render::ForwardDraw& draw : fixture.builder.forwardDraws()) {
+		drawnInstances += draw.batch.instanceCount;
+		if (draw.batch.firstInstance <= 1u && draw.batch.firstInstance + draw.batch.instanceCount > 1u) {
+			spansRemovedSlot = true;
+		}
+	}
+	BOOST_CHECK_EQUAL(drawnInstances, 4u);
+	BOOST_CHECK(!spansRemovedSlot);
 
 	// Dynamic draws still occupy the per-frame segment after the static one.
 	const DrawListEntry* dynamic = fixture.find(4);
@@ -401,6 +416,171 @@ BOOST_AUTO_TEST_CASE(prepass_batches_can_be_skipped_when_edges_are_inactive) {
 	BOOST_CHECK(fixture.builder.prepassBatches().empty());
 	fixture.builder.batch(true);
 	BOOST_CHECK(!fixture.builder.prepassBatches().empty());
+}
+
+BOOST_AUTO_TEST_CASE(screen_space_outline_padding_expands_the_frustum_sides) {
+	DrawListFixture fixture(1);
+	fixture.sceneData->scene.transforms().setLocal(
+		fixture.sceneData->entities[0], eos::math::translationMatrix({7.5f, 0.0f, 0.0f}));
+	const auto buildWithPad = [&](float pad) {
+		DrawListResolver hooks = fixture.resolver();
+		hooks.resolveItem = [pad](const eos::render::RenderItem&, DrawListEntry& entry) -> eos::Result<bool> {
+			entry.transparent = false;
+			entry.depthWrite = true;
+			auto& forward = entry.pass(PassKind::Forward);
+			forward.eligible = true;
+			forward.featureMask = 0;
+			forward.pipeline = PipelineRef{1, 1};
+			forward.queue = 2000;
+			forward.priority = 0;
+			entry.cullNdcPadding = pad;
+			return true;
+		};
+		return fixture.build(hooks);
+	};
+	// The cube sits outside the right frustum plane at z=0 (NDC x ~1.2).
+	BOOST_REQUIRE(buildWithPad(0.1f));
+	fixture.builder.cull(fixture.sceneData->scene.camera, 1.0f, 50.0f);
+	BOOST_REQUIRE(fixture.find(1) != nullptr);
+	BOOST_CHECK(!fixture.find(1)->inView);
+
+	BOOST_REQUIRE(buildWithPad(0.5f));
+	fixture.builder.cull(fixture.sceneData->scene.camera, 1.0f, 50.0f);
+	BOOST_REQUIRE(fixture.find(1) != nullptr);
+	BOOST_CHECK(fixture.find(1)->inView);
+}
+
+BOOST_AUTO_TEST_CASE(shadow_bridging_is_limited_by_index_count) {
+	DrawListFixture fixture(12);
+	Mesh mesh;
+	DrawListResolver hooks = fixture.resolver();
+	hooks.isStatic = [](const eos::render::RenderItem&, const Mesh*) { return true; };
+	hooks.resolveItem = [&mesh](const eos::render::RenderItem&, DrawListEntry& entry) -> eos::Result<bool> {
+		entry.mesh = &mesh;
+		entry.transparent = false;
+		entry.depthWrite = true;
+		auto& forward = entry.pass(PassKind::Forward);
+		forward.eligible = true;
+		forward.pipeline = PipelineRef{1, 1};
+		forward.queue = 2000;
+		auto& shadow = entry.pass(PassKind::Shadow);
+		shadow.eligible = true;
+		shadow.pipeline = PipelineRef{2, 1};
+		shadow.queue = 2000;
+		return true;
+	};
+	eos::render::ShadowCascades cascades;
+	cascades.count = 1;
+	cascades.mapSize = 1024;
+	cascades.cascades[0].lightViewProjection =
+		eos::math::orthographicReverseZ(-100.0f, 100.0f, -100.0f, 100.0f, -100.0f, 100.0f);
+
+	const auto check = [&](uint32_t indexCount, size_t expectedBatches) {
+		mesh.indexCount = indexCount;
+		BOOST_REQUIRE(fixture.build(hooks));
+		BOOST_REQUIRE_EQUAL(fixture.builder.entries().size(), 12u);
+		std::vector<uint8_t> hits(fixture.builder.entries().size(), 0);
+		for (size_t index = 0; index < fixture.builder.entries().size(); ++index) {
+			const uint32_t objectId = fixture.builder.entries()[index].item.objectId;
+			hits[index] = (objectId == 1u || objectId == 12u) ? 1u : 0u;
+		}
+		fixture.builder.buildShadowBatches(cascades, hits, true);
+		const auto batches = fixture.builder.shadowBatches(0);
+		BOOST_CHECK_EQUAL(batches.size(), expectedBatches);
+		uint32_t drawn = 0;
+		for (const eos::render::Batch& batch : batches) {
+			drawn += batch.instanceCount;
+			BOOST_CHECK(batch.firstInstance == 0u || batch.firstInstance == 11u);
+		}
+		if (expectedBatches == 1u) {
+			BOOST_CHECK_EQUAL(batches.front().firstInstance, 0u);
+			BOOST_CHECK_EQUAL(batches.front().instanceCount, 12u);
+		} else {
+			BOOST_CHECK_EQUAL(drawn, 2u);
+		}
+	};
+	// Gap of 10 slots: 10 * 36 = 360 indices <= budget, but 10 * 1000 = 10000
+	// exceeds it, so the large mesh keeps two draws instead of overdrawing.
+	check(36u, 1u);
+	check(1000u, 2u);
+}
+
+BOOST_AUTO_TEST_CASE(shadow_static_order_rebuilds_when_pipeline_revision_changes) {
+	DrawListFixture fixture(2);
+	uint64_t firstPipeline = 2;
+	uint64_t secondPipeline = 1;
+	DrawListResolver hooks = fixture.resolver();
+	hooks.isStatic = [](const eos::render::RenderItem&, const Mesh*) { return true; };
+	hooks.resolveItem = [&](const eos::render::RenderItem& item, DrawListEntry& entry) -> eos::Result<bool> {
+		entry.transparent = false;
+		entry.depthWrite = true;
+		auto& forward = entry.pass(PassKind::Forward);
+		forward.eligible = true;
+		forward.pipeline = PipelineRef{1, 1};
+		forward.queue = 2000;
+		auto& shadow = entry.pass(PassKind::Shadow);
+		shadow.eligible = true;
+		shadow.pipeline = PipelineRef{static_cast<uint32_t>(item.objectId == 1u ? firstPipeline : secondPipeline), 1};
+		shadow.queue = 2000;
+		return true;
+	};
+	eos::render::ShadowCascades cascades;
+	cascades.count = 1;
+	cascades.mapSize = 1024;
+	cascades.cascades[0].lightViewProjection =
+		eos::math::orthographicReverseZ(-100.0f, 100.0f, -100.0f, 100.0f, -100.0f, 100.0f);
+	const std::array<uint8_t, 2> hits{1u, 1u};
+
+	hooks.pipelineRevision = 1;
+	BOOST_REQUIRE(fixture.build(hooks));
+	fixture.builder.buildShadowBatches(cascades, hits, true);
+	BOOST_REQUIRE_EQUAL(fixture.builder.shadowBatches(0).size(), 2u);
+	BOOST_CHECK_EQUAL(fixture.builder.shadowBatches(0)[0].firstInstance, 1u);
+	BOOST_CHECK_EQUAL(fixture.builder.shadowBatches(0)[1].firstInstance, 0u);
+
+	std::swap(firstPipeline, secondPipeline);
+	hooks.pipelineRevision = 2;
+	BOOST_REQUIRE(fixture.build(hooks));
+	fixture.builder.buildShadowBatches(cascades, hits, true);
+	BOOST_REQUIRE_EQUAL(fixture.builder.shadowBatches(0).size(), 2u);
+	BOOST_CHECK_EQUAL(fixture.builder.shadowBatches(0)[0].firstInstance, 0u);
+	BOOST_CHECK_EQUAL(fixture.builder.shadowBatches(0)[1].firstInstance, 1u);
+}
+
+BOOST_AUTO_TEST_CASE(batch_snapshots_depth_prepass_readiness) {
+	DrawListFixture fixture(1);
+	DrawListResolver hooks = fixture.resolver();
+	hooks.resolveItem = [](const eos::render::RenderItem&, DrawListEntry& entry) -> eos::Result<bool> {
+		entry.transparent = false;
+		entry.depthWrite = true;
+		auto& forward = entry.pass(PassKind::Forward);
+		forward.eligible = true;
+		forward.pipeline = PipelineRef{1, 1};
+		forward.queue = 2000;
+		forward.depthPrepassPipeline = PipelineRef{10, 1};
+		forward.depthEqualForwardPipeline = PipelineRef{11, 1};
+		return true;
+	};
+	(void)fixture.sceneData->extractor.extract(fixture.sceneData->scene);
+	BOOST_REQUIRE(fixture.builder.resolve(
+		fixture.sceneData->extractor.items(),
+		fixture.sceneData->extractor.camera(),
+		fixture.sceneData->scene.id(),
+		hooks));
+	fixture.builder.sort();
+	bool ready = false;
+	uint32_t queries = 0;
+	const auto predicate = [&](const PipelineRef&, const PipelineRef&) {
+		++queries;
+		return ready;
+	};
+	fixture.builder.batch(false, predicate);
+	BOOST_REQUIRE_EQUAL(fixture.builder.forwardDraws().size(), 1u);
+	BOOST_CHECK(!fixture.builder.forwardDraws().front().batch.depthPrepassActive);
+	ready = true;
+	fixture.builder.batch(false, predicate);
+	BOOST_CHECK(fixture.builder.forwardDraws().front().batch.depthPrepassActive);
+	BOOST_CHECK_GT(queries, 0u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

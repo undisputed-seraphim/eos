@@ -783,6 +783,17 @@ bool testDepthPrepassFallbackAndEligibility(eos::samples::HeadlessHarness& harne
 		std::fprintf(stderr, "depth-prepass base render failed: %s\n", result.error().message.c_str());
 		return false;
 	}
+	const auto totalStatePermutations = [&]() {
+		uint32_t total = 0;
+		for (const eos::render::DefinitionPipelineSummary& summary : renderer.pipelineSummaries())
+			total += summary.statePermutations;
+		return total;
+	};
+	const uint32_t beforeDepthPrepassRequest = totalStatePermutations();
+	if (beforeDepthPrepassRequest == 0) {
+		std::fprintf(stderr, "depth-prepass base left no cached pipelines\n");
+		return false;
+	}
 
 	eos::render::View depthView = view;
 	depthView.depthPrepass = true;
@@ -801,6 +812,16 @@ bool testDepthPrepassFallbackAndEligibility(eos::samples::HeadlessHarness& harne
 			"depth-prepass fallback counters mismatch: forward=%u prepass=%u\n",
 			renderer.stats().forwardInstances,
 			renderer.stats().depthPrepassDraws);
+		return false;
+	}
+	// The optional depth pipelines must not be compiled until the first view
+	// opts into the prepass; this frame's resolve is what requests them.
+	if (totalStatePermutations() <= beforeDepthPrepassRequest) {
+		std::fprintf(
+			stderr,
+			"depth-prepass pipelines were requested before opt-in: before=%u after=%u\n",
+			beforeDepthPrepassRequest,
+			totalStatePermutations());
 		return false;
 	}
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);

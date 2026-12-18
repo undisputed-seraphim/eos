@@ -13,6 +13,8 @@
 namespace eos::render {
 namespace {
 
+constexpr const char* kLogger = "eos.render";
+
 std::string featureMaskHex(uint32_t mask) {
 	constexpr char kHex[] = "0123456789ABCDEF";
 	std::string text = "0x";
@@ -216,8 +218,20 @@ Renderer::buildDefinition(size_t libraryIndex, const eos::material::MaterialDesc
 		definition.passes.push_back(std::move(modules));
 	}
 
-	if (description.findForwardPass() == nullptr)
+	const eos::material::PassDesc* forwardPass = description.findForwardPass();
+	if (forwardPass == nullptr)
 		return makeError("material '" + description.name + "' has no forward pass", "eos.render");
+	for (const eos::material::VariantDesc& variant : forwardPass->variants) {
+		if (hasInvariantClipPosition(variant.vertexWgsl))
+			continue;
+		definition.depthPrepassCapable = false;
+		EOS_LOG_WARN(
+			kLogger,
+			"material '{}' forward vertex WGSL lacks @invariant @builtin(position); depth prepass disabled for this "
+			"definition",
+			description.name);
+		break;
+	}
 
 	auto materialLayout = eos::material::createBindGroupLayout(device_, description, 2);
 	if (!materialLayout)

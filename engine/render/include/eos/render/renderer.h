@@ -59,6 +59,10 @@ resolvePassFeatureMask(uint32_t required, uint32_t specializations, uint32_t var
 // Human-readable bit names for feature-resolution errors.
 [[nodiscard]] std::string featureMaskLabel(uint32_t mask);
 
+// True when every @builtin(position) attribute in a vertex WGSL module is
+// marked @invariant. Used to reject stale material packs for depth prepass.
+[[nodiscard]] bool hasInvariantClipPosition(std::string_view vertexWgsl) noexcept;
+
 // The forward depth-stencil format and the human-readable capability path that
 // selected it, produced together so logs cannot drift from the chosen format.
 struct ForwardDepthStencilSelection {
@@ -334,6 +338,7 @@ private:
 		uint32_t queue = 0;
 		uint32_t priority = 0;
 		uint32_t stencil = 0;
+		uint32_t outlineScaleBits = 0;
 
 		[[nodiscard]] bool operator==(const ResolveMemoKey&) const noexcept = default;
 	};
@@ -346,6 +351,7 @@ private:
 			eos::hashCombine(seed, key.queue);
 			eos::hashCombine(seed, key.priority);
 			eos::hashCombine(seed, key.stencil);
+			eos::hashCombine(seed, key.outlineScaleBits);
 			return seed;
 		}
 	};
@@ -356,6 +362,7 @@ private:
 		bool transparent = false;
 		bool depthWrite = true;
 		float cullPadding = 0.0f;
+		float cullNdcPadding = 0.0f;
 		uint32_t featureMask = 0;
 		uint32_t requiredFeatureMask = 0;
 		uint32_t specializationMask = 0;
@@ -397,6 +404,7 @@ private:
 	requiredPasses(const MaterialDefinition& definition, const MaterialInstance& material) const;
 	[[nodiscard]] static std::string meshDiagnostic(const Mesh* mesh, uint32_t meshIndex);
 	[[nodiscard]] uint32_t resolvedStencilReference(const RenderItem& item) const noexcept;
+	[[nodiscard]] float characterOutlineScale(const RenderItem& item) const noexcept;
 	[[nodiscard]] eos::math::AABB worldBoundsFor(const RenderItem& item, const Mesh* mesh) const noexcept;
 	Result<void> prepareScene(eos::world::Scene& scene, wgpu::TextureFormat format, bool failFast = true);
 	[[nodiscard]] static bool depthPrepassEligible(const MaterialInstance& material) noexcept;
@@ -492,6 +500,8 @@ private:
 	RendererTimings timings_;
 	bool timingsEnabled_ = false;
 	bool debugDisableCulling_ = false;
+	// Depth-prepass pipelines compile lazily the first time a view opts in.
+	bool depthPrepassRequested_ = false;
 
 	wgpu::Buffer viewBuffer_;
 	wgpu::Buffer objectBuffer_;
